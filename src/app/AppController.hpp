@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "DecodeListModel.hpp"
+#include "CountryDatabase.hpp"
+#include "StationStore.hpp"
+#include "shdigi/core/QsoMessagePlan.hpp"
+#include "shdigi/core/QsoSequencer.hpp"
+#include "shdigi/core/TxSequencer.hpp"
+#include "shdigi/core/TxSafetyArbiter.hpp"
+#include "shdigi/core/TxAudioLevel.hpp"
+#include "shdigi/decoder/K4DualDecodePipeline.hpp"
+#include "shdigi/interoperability/WsjtUdpReporter.hpp"
+#include "shdigi/radios/k4/K4NetworkSession.hpp"
+#include "shdigi/radios/k4/K4RoutePlan.hpp"
+#include "shdigi/radios/k4/K4TxAudioPacketizer.hpp"
+
+#include <QObject>
+#include <QStringList>
+#include <QVariantList>
+#include <QTimer>
+
+#include <future>
+#include <vector>
+
+class AppController final : public QObject {
+  friend class DisplayTests;
+  Q_OBJECT
+  Q_PROPERTY(StationStore* stationStore READ stationStore CONSTANT)
+  Q_PROPERTY(CountryDatabase* countries READ countries CONSTANT)
+  Q_PROPERTY(bool profileEditable READ profileEditable NOTIFY connectionStateChanged)
+  Q_PROPERTY(QString savedPassword READ savedPassword NOTIFY profileChanged)
+  Q_PROPERTY(QString selectedCountry READ selectedCountry NOTIFY selectionChanged)
+  Q_PROPERTY(QVariantMap qsoLogDraft READ qsoLogDraft NOTIFY logDraftChanged)
+  Q_PROPERTY(QVariantMap profileLayout READ profileLayout NOTIFY profileChanged)
+  Q_PROPERTY(QString savedMainMode READ savedMainMode NOTIFY profileChanged)
+  Q_PROPERTY(QString savedSubMode READ savedSubMode NOTIFY profileChanged)
+  Q_PROPERTY(QString savedHost READ savedHost NOTIFY profileChanged)
+  Q_PROPERTY(int savedPort READ savedPort NOTIFY profileChanged)
+  Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionStateChanged)
+  Q_PROPERTY(QString errorText READ errorText NOTIFY errorTextChanged)
+  Q_PROPERTY(bool connected READ connected NOTIFY connectionStateChanged)
+  Q_PROPERTY(QString mainFrequency READ mainFrequency NOTIFY radioStateChanged)
+  Q_PROPERTY(QString subFrequency READ subFrequency NOTIFY radioStateChanged)
+  Q_PROPERTY(QString mainRadioMode READ mainRadioMode NOTIFY radioStateChanged)
+  Q_PROPERTY(QString subRadioMode READ subRadioMode NOTIFY radioStateChanged)
+  Q_PROPERTY(int audioPackets READ audioPackets NOTIFY streamHealthChanged)
+  Q_PROPERTY(int droppedPackets READ droppedPackets NOTIFY streamHealthChanged)
+  Q_PROPERTY(QString decodeTiming READ decodeTiming NOTIFY streamHealthChanged)
+  Q_PROPERTY(QString decodeTimingDetail READ decodeTimingDetail NOTIFY streamHealthChanged)
+  Q_PROPERTY(int decodeBatches READ decodeBatches NOTIFY streamHealthChanged)
+  Q_PROPERTY(QString stationCallsign READ stationCallsign NOTIFY stationIdentityChanged)
+  Q_PROPERTY(QString stationGrid READ stationGrid NOTIFY stationIdentityChanged)
+  Q_PROPERTY(bool decodeSelected READ decodeSelected NOTIFY selectionChanged)
+  Q_PROPERTY(QString selectedReceiver READ selectedReceiver NOTIFY selectionChanged)
+  Q_PROPERTY(QString selectedTarget READ selectedTarget NOTIFY selectionChanged)
+  Q_PROPERTY(QString selectedMessage READ selectedMessage NOTIFY selectionChanged)
+  Q_PROPERTY(QString selectedDialFrequency READ selectedDialFrequency NOTIFY selectionChanged)
+  Q_PROPERTY(QString selectedAudioFrequency READ selectedAudioFrequency NOTIFY selectionChanged)
+  Q_PROPERTY(QString selectedTxRoute READ selectedTxRoute NOTIFY selectionChanged)
+  Q_PROPERTY(QStringList qsoMessages READ qsoMessages NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(int qsoMessageIndex READ qsoMessageIndex NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(QString selectedQsoMessage READ selectedQsoMessage NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(bool automaticQso READ automaticQso NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(QString qsoSequenceStatus READ qsoSequenceStatus NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(bool txPreviewRunning READ txPreviewRunning NOTIFY txPreviewChanged)
+  Q_PROPERTY(QString txPreviewStatus READ txPreviewStatus NOTIFY txPreviewChanged)
+  Q_PROPERTY(bool routeTestRunning READ routeTestRunning NOTIFY routeTestChanged)
+  Q_PROPERTY(QString routeTestStatus READ routeTestStatus NOTIFY routeTestChanged)
+  Q_PROPERTY(QString txSafetyStatus READ txSafetyStatus NOTIFY txSafetyChanged)
+  Q_PROPERTY(bool txSafetyArmed READ txSafetyArmed NOTIFY txSafetyChanged)
+  Q_PROPERTY(QString benchSafetyStatus READ benchSafetyStatus NOTIFY benchSafetyChanged)
+  Q_PROPERTY(bool benchCanConfirm READ benchCanConfirm NOTIFY benchSafetyChanged)
+  Q_PROPERTY(bool benchConfirmed READ benchConfirmed NOTIFY benchSafetyChanged)
+  Q_PROPERTY(bool benchTransmitRunning READ benchTransmitRunning NOTIFY txPreviewChanged)
+  Q_PROPERTY(int txAudioLevel READ txAudioLevel NOTIFY txAudioLevelChanged)
+  Q_PROPERTY(QString txAlcStatus READ txAlcStatus NOTIFY txAudioLevelChanged)
+  Q_PROPERTY(QString onAirSafetyStatus READ onAirSafetyStatus NOTIFY onAirSafetyChanged)
+  Q_PROPERTY(bool onAirCanConfirm READ onAirCanConfirm NOTIFY onAirSafetyChanged)
+  Q_PROPERTY(bool onAirConfirmed READ onAirConfirmed NOTIFY onAirSafetyChanged)
+  Q_PROPERTY(QString txWorkflowAction READ txWorkflowAction NOTIFY txWorkflowChanged)
+  Q_PROPERTY(QString txWorkflowStatus READ txWorkflowStatus NOTIFY txWorkflowChanged)
+  Q_PROPERTY(bool txCalibrationCurrent READ txCalibrationCurrent NOTIFY txWorkflowChanged)
+  Q_PROPERTY(int callAttempts READ callAttempts NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(bool wsjtUdpEnabled READ wsjtUdpEnabled NOTIFY wsjtUdpSettingsChanged)
+  Q_PROPERTY(QString wsjtUdpHost READ wsjtUdpHost NOTIFY wsjtUdpSettingsChanged)
+  Q_PROPERTY(int wsjtUdpPort READ wsjtUdpPort NOTIFY wsjtUdpSettingsChanged)
+  Q_PROPERTY(DecodeListModel* mainDecodes READ mainDecodes CONSTANT)
+  Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
+
+  Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
+  Q_PROPERTY(QVariantList mainMeterBars READ mainMeterBars NOTIFY displayChanged)
+  Q_PROPERTY(QVariantList subMeterBars READ subMeterBars NOTIFY displayChanged)
+  Q_PROPERTY(QString mainMeter READ mainMeter NOTIFY displayChanged)
+  Q_PROPERTY(QString subMeter READ subMeter NOTIFY displayChanged)
+ public:
+  bool profileEditable() const;
+  StationStore* stationStore() { return &stationStore_; }
+  CountryDatabase* countries() { return &countries_; }
+  QString savedPassword() const;
+  QString selectedCountry() const;
+  QString savedMainMode() const;
+  QString savedSubMode() const;
+  QVariantMap qsoLogDraft() const { return qsoLogDraft_; }
+  QVariantMap profileLayout() const { return stationStore_.activeProfile().value("layout").toMap(); }
+  Q_INVOKABLE bool activateRadioProfile(const QString& id);
+  Q_INVOKABLE QString saveRadioProfile(QVariantMap profile);
+  Q_INVOKABLE bool deleteRadioProfile(const QString& id);
+  Q_INVOKABLE void saveLayout(const QVariantMap& layout);
+  Q_INVOKABLE bool saveQsoLog(QVariantMap entry);
+  bool automaticQso() const { return qsoSequencer_.automatic(); }
+  QString decodeTiming() const { return mainDecodeTiming_ + (subEnabled_ ? " / " + subDecodeTiming_ : QString{}); }
+  QString decodeTimingDetail() const { return mainDecodeTimingDetail_ + "\n" + subDecodeTimingDetail_; }
+  QVariantList mainMeterBars() const { return meterBars(true); }
+  QVariantList subMeterBars() const { return meterBars(false); }
+  bool subEnabled() const { return subEnabled_; }
+  void setSubEnabled(bool enabled);
+  QString mainMeter() const { return meterText(true); }
+  QString subMeter() const { return meterText(false); }
+  explicit AppController(QObject* parent = nullptr, const QString& databasePath = {});
+  ~AppController() override;
+
+  [[nodiscard]] QString savedHost() const;
+  [[nodiscard]] int savedPort() const;
+  [[nodiscard]] QString connectionState() const { return connectionState_; }
+  [[nodiscard]] QString errorText() const { return errorText_; }
+  [[nodiscard]] bool connected() const;
+  [[nodiscard]] QString mainFrequency() const { return mainFrequency_; }
+  [[nodiscard]] QString subFrequency() const { return subFrequency_; }
+  [[nodiscard]] QString mainRadioMode() const { return mainRadioMode_; }
+  [[nodiscard]] QString subRadioMode() const { return subRadioMode_; }
+  [[nodiscard]] int audioPackets() const { return audioPackets_; }
+  [[nodiscard]] int droppedPackets() const { return droppedPackets_; }
+  [[nodiscard]] int decodeBatches() const { return decodeBatches_; }
+  [[nodiscard]] QString stationCallsign() const { return stationCallsign_; }
+  [[nodiscard]] QString stationGrid() const { return stationGrid_; }
+  [[nodiscard]] bool decodeSelected() const { return decodeSelected_; }
+  [[nodiscard]] QString selectedReceiver() const { return selectedReceiver_; }
+  [[nodiscard]] QString selectedTarget() const { return selectedTarget_; }
+  [[nodiscard]] QString selectedMessage() const { return selectedMessage_; }
+  [[nodiscard]] QString selectedDialFrequency() const;
+  [[nodiscard]] QString selectedAudioFrequency() const { return selectedAudioFrequency_; }
+  [[nodiscard]] QString selectedTxRoute() const { return selectedTxRoute_; }
+  [[nodiscard]] QStringList qsoMessages() const { return qsoMessages_; }
+  [[nodiscard]] int qsoMessageIndex() const { return qsoMessageIndex_; }
+  [[nodiscard]] QString selectedQsoMessage() const;
+  [[nodiscard]] QString qsoSequenceStatus() const;
+  [[nodiscard]] bool txPreviewRunning() const;
+  [[nodiscard]] QString txPreviewStatus() const;
+  [[nodiscard]] bool routeTestRunning() const;
+  [[nodiscard]] QString routeTestStatus() const;
+  [[nodiscard]] QString txSafetyStatus() const;
+  [[nodiscard]] bool txSafetyArmed() const;
+  [[nodiscard]] QString benchSafetyStatus() const;
+  [[nodiscard]] bool benchCanConfirm() const;
+  [[nodiscard]] bool benchConfirmed() const;
+  [[nodiscard]] bool benchTransmitRunning() const { return txBenchPhysical_; }
+  [[nodiscard]] int txAudioLevel() const { return txAudioLevelPercent_; }
+  [[nodiscard]] QString txAlcStatus() const;
+  [[nodiscard]] QString onAirSafetyStatus() const;
+  [[nodiscard]] bool onAirCanConfirm() const;
+  [[nodiscard]] bool onAirConfirmed() const;
+  [[nodiscard]] QString txWorkflowAction() const;
+  [[nodiscard]] QString txWorkflowStatus() const;
+  [[nodiscard]] bool txCalibrationCurrent() const;
+  [[nodiscard]] int callAttempts() const { return maximumCallAttempts_; }
+  [[nodiscard]] bool wsjtUdpEnabled() const { return wsjtUdpEnabled_; }
+  [[nodiscard]] QString wsjtUdpHost() const { return wsjtUdpHost_; }
+  [[nodiscard]] int wsjtUdpPort() const { return wsjtUdpPort_; }
+  [[nodiscard]] DecodeListModel* mainDecodes() { return &mainDecodes_; }
+  [[nodiscard]] DecodeListModel* subDecodes() { return &subDecodes_; }
+
+  Q_INVOKABLE void connectK4(const QString& host, int port,
+                             const QString& password,
+                             const QString& mainMode,
+                             const QString& subMode);
+  Q_INVOKABLE void disconnectK4();
+  Q_INVOKABLE void setMainDecodeMode(const QString& mode);
+  Q_INVOKABLE void setSubDecodeMode(const QString& mode);
+  Q_INVOKABLE void setStationIdentity(const QString& callsign,
+                                      const QString& grid);
+  Q_INVOKABLE void setWsjtUdpSettings(bool enabled, const QString& host,
+                                      int port);
+  Q_INVOKABLE void setCallAttempts(int callAttempts);
+  Q_INVOKABLE void selectDecode(bool mainReceiver, int row);
+  Q_INVOKABLE void clearSelection();
+  Q_INVOKABLE void setQsoMessageIndex(int index);
+  Q_INVOKABLE void startTxPreview();
+  Q_INVOKABLE void cancelTxPreview();
+  Q_INVOKABLE void testSelectedRoute();
+  Q_INVOKABLE void toggleTxSafetyArm();
+  Q_INVOKABLE void haltTx();
+  Q_INVOKABLE void prepareBenchTest();
+  Q_INVOKABLE void confirmBenchTest();
+  Q_INVOKABLE void startBenchTransmission();
+  Q_INVOKABLE void startOnAirTransmission();
+  Q_INVOKABLE void setTxAudioLevel(int percent);
+  Q_INVOKABLE void prepareOnAir();
+  Q_INVOKABLE void confirmOnAir();
+  Q_INVOKABLE void startTxWorkflow();
+  Q_INVOKABLE void clearDecodes();
+
+ signals:
+  void profileChanged();
+  void logDraftChanged();
+  void displayChanged();
+  void spectrumReady(bool mainReceiver, const QVariantList& bins);
+  void connectionStateChanged();
+  void errorTextChanged();
+  void radioStateChanged();
+  void streamHealthChanged();
+  void passwordConsumed();
+  void selectionChanged();
+  void stationIdentityChanged();
+  void qsoMessagePlanChanged();
+  void txPreviewChanged();
+  void routeTestChanged();
+  void txSafetyChanged();
+  void benchSafetyChanged();
+  void txAudioLevelChanged();
+  void onAirSafetyChanged();
+  void txWorkflowChanged();
+  void wsjtUdpSettingsChanged();
+  void operatingSettingsChanged();
+
+ private:
+  QString meterText(bool mainReceiver) const;
+  QVariantList meterBars(bool mainReceiver) const;
+  void updateSpectrum(bool mainReceiver, const std::vector<float>& samples);
+  QString mainDecodeTiming_{"M —"}, subDecodeTiming_{"S —"};
+  QString mainDecodeTimingDetail_{"Main: no completed decode"};
+  QString subDecodeTimingDetail_{"Sub: no completed decode"};
+  bool subEnabled_{true};
+  int signalMain_{-1}, signalSub_{-1}, liveAlc_{-1};
+  double livePower_{-1}, liveSwr_{-1};
+  double powerRangeScale_{1.0};
+  qint64 mainSpectrumAt_{}, subSpectrumAt_{}, mainMeterAt_{}, subMeterAt_{}, txMeterAt_{};
+  std::vector<float> mainSpectrumSamples_, subSpectrumSamples_;
+  struct PendingDecode {
+    std::future<shdigi::DecodeBatch> future;
+    quint64 sessionGeneration{};
+    quint64 modeGeneration{};
+    bool mainReceiver{};
+  };
+
+  static shdigi::DigitalMode digitalMode(const QString& mode);
+  static QString stateName(shdigi::k4::NetworkSession::State state);
+  static QString formatFrequency(const QString& digits);
+  void handleCat(const QString& response);
+  void pollDecodes();
+  void processQsoReceiveBatch(const shdigi::DecodeBatch& batch);
+  void resetSessionData();
+  [[nodiscard]] QString targetCall(const shdigi::DecodedMessage& message) const;
+  void rebuildQsoMessagePlan();
+  [[nodiscard]] int initialQsoMessageIndex() const;
+  void updateTxPreview();
+  void updateRouteTest();
+  void restoreRouteTest();
+  [[nodiscard]] shdigi::k4::RouteSnapshot routeSnapshot() const;
+  [[nodiscard]] shdigi::TxSafetySnapshot txSafetySnapshot() const;
+  void startAutomaticCalibrationPass();
+
+  StationStore stationStore_;
+  CountryDatabase countries_;
+  QVariantMap qsoLogDraft_;
+  bool qsoLogSaved_{};
+  void loadRadioCalibration();
+  void saveRadioCalibration();
+  void captureQsoReply(const QString& message);
+  void noteQsoTransmissionStarted(qint64 milliseconds);
+  shdigi::AsyncDecoder decoder_{2, 6};
+  shdigi::K4DualDecodePipeline pipeline_{decoder_};
+  shdigi::k4::NetworkSession session_;
+  shdigi::wsjt::UdpReporter wsjtUdp_;
+  DecodeListModel mainDecodes_;
+  DecodeListModel subDecodes_;
+  QTimer decodePollTimer_;
+  std::vector<PendingDecode> pending_;
+  QString connectionState_{QStringLiteral("Disconnected")};
+  QString errorText_;
+  QString mainFrequency_{QStringLiteral("—")};
+  QString subFrequency_{QStringLiteral("—")};
+  QString mainRadioMode_{QStringLiteral("—")};
+  QString subRadioMode_{QStringLiteral("—")};
+  int audioPackets_{};
+  int droppedPackets_{};
+  int decodeBatches_{};
+  quint64 generation_{1};
+  quint64 mainModeGeneration_{1};
+  quint64 subModeGeneration_{1};
+  QString stationCallsign_;
+  QString stationGrid_;
+  QString selectedReceiver_;
+  QString selectedTarget_;
+  QString selectedMessage_;
+  QString selectedAudioFrequency_;
+  QString selectedTxRoute_;
+  std::uint64_t mainFrequencyHz_{};
+  std::uint64_t subFrequencyHz_{};
+  std::uint64_t selectedDialFrequencyHz_{};
+  std::uint32_t selectedAudioFrequencyHz_{};
+  std::int64_t selectedRxSlotEpochNanoseconds_{};
+  shdigi::DigitalMode mainDecodeMode_{shdigi::DigitalMode::ft8};
+  shdigi::DigitalMode subDecodeMode_{shdigi::DigitalMode::ft8};
+  bool decodeSelected_{};
+  bool selectedMainReceiver_{};
+  float selectedSnrDb_{};
+  QStringList qsoMessages_;
+  int qsoMessageIndex_{-1};
+  shdigi::QsoSequencer qsoSequencer_;
+  shdigi::DryRunTxSequencer txPreview_;
+  std::vector<float> txPreviewWaveform_;
+  std::vector<shdigi::k4::TxAudioPacket> txPreviewPackets_;
+  std::size_t txPreviewPacketsConsumed_{};
+  std::int64_t txPreviewPacketEpochNanoseconds_{};
+  bool txPreviewGuarded_{};
+  bool txBenchPhysical_{};
+  bool txOnAirPhysical_{};
+  enum class RouteTestPhase { idle, preparing, holding, restoring, complete, fault };
+  RouteTestPhase routeTestPhase_{RouteTestPhase::idle};
+  shdigi::k4::RoutePlan routeTestPlan_;
+  qint64 routeTestDeadlineMilliseconds_{};
+  int mainModeValue_{-1};
+  int subModeValue_{-1};
+  bool splitEnabled_{};
+  bool splitKnown_{};
+  shdigi::TxSafetyArbiter txSafety_;
+  qint64 routeTelemetryMilliseconds_{};
+  qint64 txTelemetryMilliseconds_{};
+  qint64 powerTelemetryMilliseconds_{};
+  bool radioTransmitting_{};
+  std::uint32_t powerWatts_{};
+  double exactPowerWatts_{};
+  bool testModeEnabled_{};
+  qint64 testModeTelemetryMilliseconds_{};
+  qint64 benchConfirmationMilliseconds_{};
+  int txAudioLevelPercent_{20};
+  int benchPeakAlc_{};
+  int benchAlcReports_{};
+  QString txLevelResult_;
+  int calibratedPeakAlc_{};
+  qint64 calibratedAtMilliseconds_{};
+  QString calibratedHost_;
+  int maximumCallAttempts_{3};
+  bool autoCalibrationRunning_{};
+  int autoCalibrationPass_{};
+  bool wsjtUdpEnabled_{};
+  QString wsjtUdpHost_{QStringLiteral("127.0.0.1")};
+  int wsjtUdpPort_{2237};
+};

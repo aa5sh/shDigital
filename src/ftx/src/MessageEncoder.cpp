@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "shdigi/ftx/MessageEncoder.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cctype>
+#include <cstdint>
+#include <sstream>
+
+namespace shdigi::ftx {
+namespace {
+constexpr std::uint64_t tokenCount = 2'063'592;
+constexpr std::uint64_t hash22Count = 4'194'304;
+constexpr int maxGrid4 = 32'400;
+constexpr std::string_view letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+constexpr std::string_view lettersAndDigits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+constexpr std::string_view digits = "0123456789";
+constexpr std::string_view scramble =
+    "01001010010111101000100110110100101100001000101001111001010101011011111000101";
+
+constexpr std::array<std::string_view, 83> generatorRows{{
+    "8329ce11bf31eaf509f27fc", "761c264e25c259335493132", "dc265902fb277c6410a1bdc",
+    "1b3f417858cd2dd33ec7f62", "09fda4fee04195fd034783a", "077cccc11b8873ed5c3d48a",
+    "29b62afe3ca036f4fe1a9da", "6054faf5f35d96d3b0c8c3e", "e20798e4310eed27884ae90",
+    "775c9c08e80e26ddae56318", "b0b811028c2bf997213487c", "18a0c9231fc60adf5c5ea32",
+    "76471e8302a0721e01b12b8", "ffbccb80ca8341fafb47b2e", "66a72a158f9325a2bf67170",
+    "c4243689fe85b1c51363a18", "0dff739414d1a1b34b1c270", "15b48830636c8b99894972e",
+    "29a89c0d3de81d665489b0e", "4f126f37fa51cbe61bd6b94", "99c47239d0d97d3c84e0940",
+    "1919b75119765621bb4f1e8", "09db12d731faee0b86df6b8", "488fc33df43fbdeea4eafb4",
+    "827423ee40b675f756eb5fe", "abe197c484cb74757144a9a", "2b500e4bc0ec5a6d2bdbdd0",
+    "c474aa53d70218761669360", "8eba1a13db3390bd6718cec", "753844673a27782cc42012e",
+    "06ff83a145c37035a5c1268", "3b37417858cc2dd33ec3f62", "9a4a5a28ee17ca9c324842c",
+    "bc29f465309c977e89610a4", "2663ae6ddf8b5ce2bb29488", "46f231efe457034c1814418",
+    "3fb2ce85abe9b0c72e06fbe", "de87481f282c153971a0a2e", "fcd7ccf23c69fa99bba1412",
+    "f0261447e9490ca8e474cec", "4410115818196f95cdd7012", "088fc31df4bfbde2a4eafb4",
+    "b8fef1b6307729fb0a078c0", "5afea7acccb77bbc9d99a90", "49a7016ac653f65ecdc9076",
+    "1944d085be4e7da8d6cc7d0", "251f62adc4032f0ee714002", "56471f8702a0721e00b12b8",
+    "2b8e4923f2dd51e2d537fa0", "6b550a40a66f4755de95c26", "a18ad28d4e27fe92a4f6c84",
+    "10c2e586388cb82a3d80758", "ef34a41817ee02133db2eb0", "7e9c0c54325a9c15836e000",
+    "3693e572d1fde4cdf079e86", "bfb2cec5abe1b0c72e07fbe", "7ee18230c583cccc57d4b08",
+    "a066cb2fedafc9f52664126", "bb23725abc47cc5f4cc4cd2", "ded9dba3bee40c59b5609b4",
+    "d9a7016ac653e6decdc9036", "9ad46aed5f707f280ab5fc4", "e5921c77822587316d7d3c2",
+    "4f14da8242a8b86dca73352", "8b8b507ad467d4441df770e", "22831c9cf1169467ad04b68",
+    "213b838fe2ae54c38ee7180", "5d926b6dd71f085181a4e12", "66ab79d4b29ee6e69509e56",
+    "958148682d748a38dd68baa", "b8ce020cf069c32a723ab14", "f4331d6d461607e95752746",
+    "6da23ba424b9596133cf9c8", "a636bcbc7b30c5fbeae67fe", "5cb0d86a07df654a9089a20",
+    "f11f106848780fc9ecdd80a", "1fbb5364fb8d2c9d730d5ba", "fcb86bc70a50c9d02a5d034",
+    "a534433029eac15f322e34c", "c989d9c7c3d3b8c55d75130", "7bb38b2f0186d46643ae962",
+    "2644ebadeb44b9467d1f42c", "608cc857594bfbb55d69600"}};
+
+void appendBits(std::vector<std::uint8_t>& bits, const std::uint64_t value,
+                const int width) {
+  for (int shift = width - 1; shift >= 0; --shift)
+    bits.push_back(static_cast<std::uint8_t>((value >> shift) & 1U));
+}
+
+std::string normalize(const std::string_view input) {
+  std::string result;
+  bool pendingSpace = false;
+  for (const unsigned char character : input) {
+    if (std::isspace(character)) {
+      pendingSpace = !result.empty();
+    } else {
+      if (pendingSpace) result.push_back(' ');
+      result.push_back(static_cast<char>(std::toupper(character)));
+      pendingSpace = false;
+    }
+  }
+  return result;
+}
+
+std::vector<std::string> words(const std::string& message) {
+  std::istringstream input(message);
+  std::vector<std::string> result;
+  for (std::string word; input >> word;) result.push_back(std::move(word));
+  return result;
+}
+
+std::string baseCall(std::string call, int& suffix, int& type) {
+  suffix = 0;
+  type = 1;
+  if (call.ends_with("/P")) {
+    suffix = 1;
+    type = 2;
+    call.resize(call.size() - 2);
+  } else if (call.ends_with("/R")) {
+    suffix = 1;
+    call.resize(call.size() - 2);
+  } else if (const auto slash = call.find('/'); slash != std::string::npos) {
+    const auto left = call.substr(0, slash);
+    const auto right = call.substr(slash + 1);
+    call = left.size() > right.size() ? left : right;
+  }
+  return call;
+}
+
+bool isStandardCall(const std::string& call) {
+  int suffix = 0;
+  int type = 0;
+  const auto base = baseCall(call, suffix, type);
+  if (base.size() < 3 || base.size() > 6) return false;
+  std::size_t area = std::string::npos;
+  for (std::size_t index = base.size(); index-- > 1;)
+    if (std::isdigit(static_cast<unsigned char>(base[index]))) {
+      area = index;
+      break;
+    }
+  if (area != 1 && area != 2) return false;
+  bool letterBefore = false;
+  for (std::size_t index = 0; index < area; ++index)
+    letterBefore |= std::isalpha(static_cast<unsigned char>(base[index])) != 0;
+  if (!letterBefore) return false;
+  const auto suffixLength = base.size() - area - 1;
+  return suffixLength >= 1 && suffixLength <= 3 &&
+      std::all_of(base.begin() + static_cast<std::ptrdiff_t>(area + 1),
+                  base.end(), [](const unsigned char value) {
+                    return std::isupper(value) != 0;
+                  });
+}
+
+std::uint64_t packCall28(const std::string& input, int& suffix, int& type,
+                         std::string& error) {
+  suffix = 0;
+  type = 1;
+  if (input == "DE") return 0;
+  if (input == "QRZ") return 1;
+  if (input == "CQ") return 2;
+  if (!isStandardCall(input)) {
+    error = "Only standard callsigns are enabled in this guarded encoder stage.";
+    return 0;
+  }
+  auto call = baseCall(input, suffix, type);
+  std::size_t area = std::string::npos;
+  for (std::size_t index = call.size(); index-- > 1;)
+    if (std::isdigit(static_cast<unsigned char>(call[index]))) {
+      area = index;
+      break;
+    }
+  std::string canonical;
+  if (area == 1) canonical = " " + (call + "     ").substr(0, 5);
+  else canonical = (call + "      ").substr(0, 6);
+  const std::string first = " " + std::string(lettersAndDigits);
+  const std::string trailing = " " + std::string(letters);
+  const auto i1 = first.find(canonical[0]);
+  const auto i2 = lettersAndDigits.find(canonical[1]);
+  const auto i3 = digits.find(canonical[2]);
+  const auto i4 = trailing.find(canonical[3]);
+  const auto i5 = trailing.find(canonical[4]);
+  const auto i6 = trailing.find(canonical[5]);
+  if (i1 == std::string::npos || i2 == std::string::npos ||
+      i3 == std::string::npos || i4 == std::string::npos ||
+      i5 == std::string::npos || i6 == std::string::npos) {
+    error = "Callsign cannot be packed: " + input;
+    return 0;
+  }
+  const std::uint64_t packed = 36ULL * 10 * 27 * 27 * 27 * i1 +
+      10ULL * 27 * 27 * 27 * i2 + 27ULL * 27 * 27 * i3 +
+      27ULL * 27 * i4 + 27ULL * i5 + i6;
+  return packed + tokenCount + hash22Count;
+}
+
+bool isGrid4(const std::string& value) {
+  return value.size() == 4 && value[0] >= 'A' && value[0] <= 'R' &&
+      value[1] >= 'A' && value[1] <= 'R' &&
+      std::isdigit(static_cast<unsigned char>(value[2])) &&
+      std::isdigit(static_cast<unsigned char>(value[3]));
+}
+
+bool packStandard77(const std::string& message, std::vector<std::uint8_t>& bits,
+                    std::string& error) {
+  auto fields = words(message);
+  if (fields.size() < 2 || fields.size() > 4) {
+    error = "A standard message needs two callsigns and an optional exchange.";
+    return false;
+  }
+  int suffix1 = 0, suffix2 = 0, type1 = 1, type2 = 1;
+  const auto call1 = packCall28(fields[0], suffix1, type1, error);
+  if (!error.empty()) return false;
+  const auto call2 = packCall28(fields[1], suffix2, type2, error);
+  if (!error.empty()) return false;
+  int reply = 0;
+  int exchange = maxGrid4 + 1;
+  if (fields.size() > 2) {
+    const auto& last = fields.back();
+    if (isGrid4(last)) {
+      if (fields.size() == 4) {
+        if (fields[2] != "R") {
+          error = "Only R may precede a grid locator.";
+          return false;
+        }
+        reply = 1;
+      }
+      exchange = (last[0] - 'A') * 1800 + (last[1] - 'A') * 100 +
+                 (last[2] - '0') * 10 + last[3] - '0';
+    } else if (last == "RRR") exchange = maxGrid4 + 2;
+    else if (last == "RR73") exchange = maxGrid4 + 3;
+    else if (last == "73") exchange = maxGrid4 + 4;
+    else {
+      auto report = last;
+      if (report.starts_with("R+") || report.starts_with("R-")) {
+        reply = 1;
+        report.erase(0, 1);
+      }
+      if (report.size() < 2 || (report[0] != '+' && report[0] != '-')) {
+        error = "Exchange must be a grid, report, R-report, RRR, RR73, or 73.";
+        return false;
+      }
+      int magnitude = 0;
+      const auto parsed = std::from_chars(report.data() + 1,
+                                          report.data() + report.size(), magnitude);
+      const int valueSign = report[0] == '-' ? -1 : 1;
+      int value = valueSign * magnitude;
+      if (parsed.ec != std::errc{} || parsed.ptr != report.data() + report.size() ||
+          value < -50 || value > 49) {
+        error = "Exchange must be a grid, report, R-report, RRR, RR73, or 73.";
+        return false;
+      }
+      if (value <= -31) value += 101;
+      exchange = maxGrid4 + value + 35;
+    }
+  }
+  appendBits(bits, call1, 28);
+  appendBits(bits, suffix1, 1);
+  appendBits(bits, call2, 28);
+  appendBits(bits, suffix2, 1);
+  appendBits(bits, reply, 1);
+  appendBits(bits, exchange, 15);
+  appendBits(bits, type1 == 2 || type2 == 2 ? 2 : 1, 3);
+  return bits.size() == 77;
+}
+
+std::uint16_t crc14(const std::vector<std::uint8_t>& bits) {
+  std::uint16_t value = 0;
+  auto push = [&value](const std::uint8_t bit) {
+    const auto top = static_cast<std::uint16_t>(value >> 13);
+    value = static_cast<std::uint16_t>(((value & 0x1fffU) << 1) | bit);
+    if (top) value ^= 0x2757U;
+  };
+  for (const auto bit : bits) push(bit);
+  for (int index = 0; index < 19; ++index) push(0);
+  return value;
+}
+
+std::vector<std::uint8_t> codeword(std::vector<std::uint8_t> bits,
+                                   const bool ft4) {
+  if (ft4)
+    for (std::size_t index = 0; index < bits.size(); ++index)
+      bits[index] ^= static_cast<std::uint8_t>(scramble[index] - '0');
+  const auto crc = crc14(bits);
+  appendBits(bits, crc, 14);
+  std::vector<std::uint8_t> result = bits;
+  for (const auto row : generatorRows) {
+    std::uint8_t parity = 0;
+    std::size_t column = 0;
+    for (std::size_t hex = 0; hex < row.size(); ++hex) {
+      const auto character = row[hex];
+      const int nibble = character <= '9' ? character - '0' : character - 'a' + 10;
+      const int count = hex == 22 ? 3 : 4;
+      for (int bit = 3; bit >= 4 - count; --bit, ++column)
+        if ((nibble & (1 << bit)) != 0) parity ^= bits[column];
+    }
+    result.push_back(parity);
+  }
+  return result;
+}
+
+std::vector<std::uint8_t> makeTones(const DigitalMode mode,
+                                    const std::vector<std::uint8_t>& code) {
+  std::vector<std::uint8_t> result;
+  if (mode == DigitalMode::ft8) {
+    constexpr std::array<std::uint8_t, 8> gray{0, 1, 3, 2, 5, 6, 4, 7};
+    std::vector<std::uint8_t> data;
+    for (std::size_t bit = 0; bit < 174; bit += 3)
+      data.push_back(gray[4 * code[bit] + 2 * code[bit + 1] + code[bit + 2]]);
+    constexpr std::array<std::uint8_t, 7> sync{3, 1, 4, 0, 6, 5, 2};
+    result.insert(result.end(), sync.begin(), sync.end());
+    result.insert(result.end(), data.begin(), data.begin() + 29);
+    result.insert(result.end(), sync.begin(), sync.end());
+    result.insert(result.end(), data.begin() + 29, data.end());
+    result.insert(result.end(), sync.begin(), sync.end());
+  } else {
+    constexpr std::array<std::uint8_t, 4> gray{0, 1, 3, 2};
+    std::vector<std::uint8_t> data;
+    for (std::size_t bit = 0; bit < 174; bit += 2)
+      data.push_back(gray[2 * code[bit] + code[bit + 1]]);
+    constexpr std::array<std::array<std::uint8_t, 4>, 4> sync{{
+        {{0, 1, 3, 2}}, {{1, 0, 2, 3}}, {{2, 3, 1, 0}}, {{3, 2, 0, 1}}}};
+    for (std::size_t section = 0; section < 3; ++section) {
+      result.insert(result.end(), sync[section].begin(), sync[section].end());
+      result.insert(result.end(), data.begin() + section * 29,
+                    data.begin() + (section + 1) * 29);
+    }
+    result.insert(result.end(), sync[3].begin(), sync[3].end());
+  }
+  return result;
+}
+}  // namespace
+
+EncodedMessage encodeMessage(const DigitalMode mode,
+                             const std::string_view message) {
+  EncodedMessage result{.normalizedMessage = normalize(message),
+                        .tones = {},
+                        .error = {}};
+  std::vector<std::uint8_t> packed;
+  if (result.normalizedMessage.empty() ||
+      !packStandard77(result.normalizedMessage, packed, result.error)) return result;
+  result.tones = makeTones(mode, codeword(std::move(packed),
+                                          mode == DigitalMode::ft4));
+  if (result.tones.size() != (mode == DigitalMode::ft4 ? 103U : 79U)) {
+    result.tones.clear();
+    result.error = "Native tone generation failed.";
+  }
+  return result;
+}
+
+}  // namespace shdigi::ftx

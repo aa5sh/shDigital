@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "shdigi/core/QsoSequencer.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+#include <vector>
+
+namespace shdigi {
+namespace {
+std::string normalized(std::string call) {
+  call.erase(std::remove(call.begin(), call.end(), '<'), call.end());
+  call.erase(std::remove(call.begin(), call.end(), '>'), call.end());
+  std::ranges::transform(call, call.begin(),
+                         [](const unsigned char c) { return std::toupper(c); });
+  const auto slash = call.find('/');
+  if (slash != std::string::npos) call.resize(slash);
+  return call;
+}
+
+std::vector<std::string> fields(const std::string& text) {
+  std::istringstream input(text);
+  std::vector<std::string> result;
+  for (std::string field; input >> field;) result.push_back(normalized(field));
+  return result;
+}
+
+bool signalReport(const std::string& value) {
+  if (value.size() != 3 || (value[0] != '+' && value[0] != '-')) return false;
+  return std::isdigit(static_cast<unsigned char>(value[1])) &&
+         std::isdigit(static_cast<unsigned char>(value[2]));
+}
+
+bool acknowledgedReport(const std::string& value) {
+  return value.size() == 4 && value[0] == 'R' &&
+         signalReport(value.substr(1));
+}
+}  // namespace
+
+bool QsoSequencer::start(std::string myCall, std::string dxCall,
+                         const int messageIndex) {
+  reset();
+  myCall_ = normalized(std::move(myCall));
+  dxCall_ = normalized(std::move(dxCall));
+  if (myCall_.empty() || dxCall_.empty() || messageIndex < 0 ||
+      messageIndex > 4) {
+    reset();
+    return false;
+  }
+  selectedMessage_ = messageIndex;
+  state_ = QsoSequenceState::awaitingTransmit;
+  return true;
+}
+
+void QsoSequencer::selectMessage(const int messageIndex) {
+  if (state_ == QsoSequenceState::idle || messageIndex < 0 || messageIndex > 4)
+    return;
+  selectedMessage_ = messageIndex;
+  state_ = QsoSequenceState::awaitingTransmit;
+}
+
+void QsoSequencer::enableAutomatic(const int maximumAttempts) {
+  if (state_ != QsoSequenceState::awaitingTransmit) return;
+  maximumAttempts_ = std::clamp(maximumAttempts, 1, 10);
+  completedAttempts_ = 0;
+  attemptsExhausted_ = false;
+  automatic_ = true;
+}
+
+void QsoSequencer::stopAutomatic() { automatic_ = false; }
+
+bool QsoSequencer::beginReceivePeriod(const std::int64_t slotStart,
+                                      const std::int64_t slotDuration) {
+  if (!automatic_ || slotDuration <= 0 || slotStart <= lastTransmitSlot_ ||
+      slotStart <= lastReceiveSlot_ ||
+      state_ == QsoSequenceState::awaitingTransmit ||
+      state_ == QsoSequenceState::complete || state_ == QsoSequenceState::idle ||
+      (slotStart / slotDuration) % 2 == (lastTransmitSlot_ / slotDuration) % 2)
+    return false;
+  lastReceiveSlot_ = slotStart;
+  return true;
+}
+
+std::optional<int> QsoSequencer::nextAutomaticMessage() {
+  if (!automatic_ || state_ == QsoSequenceState::idle ||
+      state_ == QsoSequenceState::complete) return std::nullopt;
+  if (completedAttempts_ >= maximumAttempts_) {
+    attemptsExhausted_ = true;
+    automatic_ = false;
+    return std::nullopt;
+  }
+  state_ = QsoSequenceState::awaitingTransmit;
+  return selectedMessage_;
+}
+
+bool QsoSequencer::noteTransmitCompleted(const int messageIndex,
+                                        const std::int64_t slotStart) {
+  if (state_ != QsoSequenceState::awaitingTransmit ||
+      messageIndex != selectedMessage_) return false;
+  lastTransmitSlot_ = slotStart;
+  ++completedAttempts_;
+  switch (messageIndex) {
+    case 0: state_ = QsoSequenceState::waitingForReport; break;
+    case 1: state_ = QsoSequenceState::waitingForRReport; break;
+    case 2: state_ = QsoSequenceState::waitingForRoger; break;
+    case 3: state_ = QsoSequenceState::waitingFor73; break;
+    case 4: state_ = QsoSequenceState::complete; automatic_ = false; break;
+    default: return false;
+  }
+  return true;
+}
+
+std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
+  const auto words = fields(text);
+  if (words.size() < 3 || !directedToUs(words[0], words[1])) return std::nullopt;
+  const auto& response = words[2];
+  std::optional<int> next;
+  if (state_ == QsoSequenceState::waitingForReport && signalReport(response))
+    next = 2;
+  else if (state_ == QsoSequenceState::waitingForRReport) {
+    if (acknowledgedReport(response)) next = 3;
+    else if (signalReport(response)) next = 1;
+  } else if (state_ == QsoSequenceState::waitingForRoger) {
+    if (response == "RRR" || response == "RR73" || response == "73") next = 4;
+    else if (signalReport(response)) next = 2;
+  } else if (state_ == QsoSequenceState::waitingFor73) {
+    if (response == "RR73" || response == "73") next = 4;
+    else if (acknowledgedReport(response)) next = 3;
+  }
+  if (next) {
+    if (*next != selectedMessage_) completedAttempts_ = 0;
+    selectedMessage_ = *next;
+    state_ = QsoSequenceState::awaitingTransmit;
+  }
+  return next;
+}
+
+void QsoSequencer::reset() {
+  automatic_ = false;
+  attemptsExhausted_ = false;
+  completedAttempts_ = 0;
+  lastTransmitSlot_ = 0;
+  lastReceiveSlot_ = -1;
+  myCall_.clear();
+  dxCall_.clear();
+  selectedMessage_ = -1;
+  state_ = QsoSequenceState::idle;
+}
+
+std::string QsoSequencer::status() const {
+  if (attemptsExhausted_) return "TX attempts exhausted";
+  if (automatic_) {
+    const char* phase = state_ == QsoSequenceState::awaitingTransmit ? "message ready" : "waiting for reply";
+    return "Auto QSO · " + std::string(phase) + " · attempt " +
+        std::to_string(std::min(completedAttempts_ + (state_ == QsoSequenceState::awaitingTransmit ? 1 : 0), maximumAttempts_)) +
+        "/" + std::to_string(maximumAttempts_);
+  }
+  switch (state_) {
+    case QsoSequenceState::idle: return "QSO idle";
+    case QsoSequenceState::awaitingTransmit: return "Message ready";
+    case QsoSequenceState::waitingForReport: return "Waiting for report";
+    case QsoSequenceState::waitingForRReport: return "Waiting for R-report";
+    case QsoSequenceState::waitingForRoger: return "Waiting for RRR/RR73";
+    case QsoSequenceState::waitingFor73: return "Waiting for 73";
+    case QsoSequenceState::complete: return "QSO complete";
+  }
+  return {};
+}
+
+bool QsoSequencer::directedToUs(const std::string& first,
+                                const std::string& second) const {
+  return normalized(first) == myCall_ && normalized(second) == dxCall_;
+}
+
+}  // namespace shdigi

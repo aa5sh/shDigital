@@ -1,0 +1,11 @@
+shDigi
+Copyright 2026 Michael Morgan (AA5SH)
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Reference and bundled third-party material retain their respective licenses and
+copyright notices.
+
+The offline country lookup data in src/app/data/cty.csv is from Contest Country
+Files #3617 (10 May 2026). Its permission notice is reproduced in
+src/app/data/country-files-copyright.txt and included in application resources.

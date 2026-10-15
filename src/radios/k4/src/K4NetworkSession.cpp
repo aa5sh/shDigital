@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "shdigi/radios/k4/K4NetworkSession.hpp"
+
+#include "shdigi/radios/k4/K4SessionProtocol.hpp"
+#include "shdigi/radios/k4/K4RoutePlan.hpp"
+
+#include <QCryptographicHash>
+#include <QDateTime>
+
+#include <cmath>
+
+
+namespace shdigi::k4 {
+
+NetworkSession::NetworkSession(QObject* parent) : QObject(parent) {
+  connectionTimer_.setSingleShot(true);
+  authenticationTimer_.setSingleShot(true);
+  retryTimer_.setSingleShot(true);
+  keepaliveTimer_.setInterval(1000);
+  safetyTelemetryTimer_.setInterval(1000);
+  connect(&socket_, &QTcpSocket::connected, this, &NetworkSession::socketConnected);
+  connect(&socket_, &QTcpSocket::readyRead, this, &NetworkSession::socketReadyRead);
+  connect(&socket_, &QTcpSocket::errorOccurred, this, &NetworkSession::socketError);
+  connect(&socket_, &QTcpSocket::disconnected, this,
+          &NetworkSession::socketDisconnected);
+  connect(&connectionTimer_, &QTimer::timeout, this, [this] {
+    socket_.abort();
+    setState(State::error);
+    emit failed("K4 connection timed out");
+  });
+  connect(&authenticationTimer_, &QTimer::timeout, this, [this] {
+    socket_.abort();
+    setState(State::error);
+    emit failed("K4 authentication timed out");
+  });
+  connect(&keepaliveTimer_, &QTimer::timeout, this,
+          [this] { sendCat("PING;"); });
+  connect(&safetyTelemetryTimer_, &QTimer::timeout, this, [this] {
+    // Read-only polling keeps every transmit interlock based on current data.
+    for (const auto command : {"FA;", "FB;", "MD;", "MD$;", "FT;",
+                               "TQ;", "PCX;", "TS;", "SM;", "SM$;"})
+      sendCat(command);
+  });
+  connect(&retryTimer_, &QTimer::timeout, this, [this] {
+    if (userDisconnect_) return;
+    retryPending_ = false;
+    frameCodec_.reset();
+    catCodec_.reset();
+    connectionTimer_.start(10'000);
+    socket_.connectToHost(host_, port_);
+  });
+}
+
+QByteArray NetworkSession::authenticationHash(const QString& password) {
+  return QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha384)
+      .toHex().toLower();
+}
+
+bool NetworkSession::sendRouteCat(const std::string_view command) {
+  if (state_ != State::ready || !isRouteOnlyCatCommand(command)) return false;
+  sendCat(command);
+  return true;
+}
+
+bool NetworkSession::requestBenchTestMode() {
+  if (state_ != State::ready) return false;
+  // Fixed no-RF calibration setup: TEST mode and zero configured power.
+  sendCat("TS1;");
+  sendCat("PC000L;");
+  sendCat("TS;");
+  sendCat("PCX;");
+  return true;
+}
+
+bool NetworkSession::requestOnAirMode() {
+  if (state_ != State::ready || benchAudioActive_) return false;
+  // Exit TEST without changing the operator's front-panel power setting.
+  // This never keys the transmitter.
+  sendCat("TS0;");
+  sendCat("TS;");
+  sendCat("PCX;");
+  sendCat("TQ;");
+  return true;
+}
+
+bool NetworkSession::beginBenchAudioStream() {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (state_ != State::ready || benchAudioActive_ || !observedTestMode_ ||
+      observedTransmitting_ || observedPowerWatts_ != 0.0 ||
+      now - testModeObservedMilliseconds_ > 2500 ||
+      now - txObservedMilliseconds_ > 2500 ||
+      now - powerObservedMilliseconds_ > 2500)
+    return false;
+  benchAudioActive_ = true;
+  benchAudioDeadlineMilliseconds_ = now + 14'000;
+  return true;
+}
+
+bool NetworkSession::sendBenchAudioPacket(
+    const std::span<const std::uint8_t> packet) {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (!benchAudioActive_ || state_ != State::ready ||
+      now > benchAudioDeadlineMilliseconds_ || !observedTestMode_ ||
+      observedPowerWatts_ != 0.0 ||
+      now - testModeObservedMilliseconds_ > 2500 ||
+      now - powerObservedMilliseconds_ > 2500) {
+    endBenchAudioStream();
+    return false;
+  }
+  FrameCodec validator;
+  validator.append(packet);
+  const auto frames = validator.takeFrames();
+  if (frames.size() != 1 || frames.front().size() < 8) {
+    endBenchAudioStream();
+    return false;
+  }
+  const auto& payload = frames.front();
+  if (payload[0] != 1 || payload[1] != 1 || payload[3] != 3 ||
+      payload[4] != 0xd0 || payload[5] != 0x02 || payload[6] != 0) {
+    endBenchAudioStream();
+    return false;
+  }
+  const auto accepted = socket_.write(
+      reinterpret_cast<const char*>(packet.data()),
+      static_cast<qint64>(packet.size()));
+  if (accepted == static_cast<qint64>(packet.size())) return true;
+  endBenchAudioStream();
+  return false;
+}
+
+bool NetworkSession::beginOnAirAudioStream(const double maximumPowerWatts) {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (state_ != State::ready || benchAudioActive_ || onAirAudioActive_ ||
+      observedTestMode_ || observedTransmitting_ || observedPowerWatts_ <= 0.0 ||
+      observedPowerWatts_ > maximumPowerWatts ||
+      now - testModeObservedMilliseconds_ > 2500 ||
+      now - txObservedMilliseconds_ > 2500 ||
+      now - powerObservedMilliseconds_ > 2500)
+    return false;
+  onAirAudioActive_ = true;
+  onAirAuthorizedPowerWatts_ = observedPowerWatts_;
+  benchAudioDeadlineMilliseconds_ = now + 14'000;
+  return true;
+}
+
+bool NetworkSession::sendOnAirAudioPacket(
+    const std::span<const std::uint8_t> packet) {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (!onAirAudioActive_ || state_ != State::ready || observedTestMode_ ||
+      now > benchAudioDeadlineMilliseconds_ || observedPowerWatts_ <= 0.0 ||
+      observedPowerWatts_ > onAirAuthorizedPowerWatts_ ||
+      std::abs(observedPowerWatts_ - onAirAuthorizedPowerWatts_) > 0.001 ||
+      now - testModeObservedMilliseconds_ > 2500 ||
+      now - powerObservedMilliseconds_ > 2500) {
+    endBenchAudioStream();
+    return false;
+  }
+  FrameCodec validator;
+  validator.append(packet);
+  const auto frames = validator.takeFrames();
+  if (frames.size() != 1 || frames.front().size() < 8) {
+    endBenchAudioStream();
+    return false;
+  }
+  const auto& payload = frames.front();
+  if (payload[0] != 1 || payload[1] != 1 || payload[3] != 3 ||
+      payload[4] != 0xd0 || payload[5] != 0x02 || payload[6] != 0) {
+    endBenchAudioStream();
+    return false;
+  }
+  const auto accepted = socket_.write(
+      reinterpret_cast<const char*>(packet.data()),
+      static_cast<qint64>(packet.size()));
+  if (accepted == static_cast<qint64>(packet.size())) return true;
+  endBenchAudioStream();
+  return false;
+}
+
+void NetworkSession::endBenchAudioStream() {
+  if (!benchAudioActive_ && !onAirAudioActive_) return;
+  benchAudioActive_ = false;
+  onAirAudioActive_ = false;
+  onAirAuthorizedPowerWatts_ = 0.0;
+  benchAudioDeadlineMilliseconds_ = 0;
+  sendCat("RX;");
+  sendCat("TQ;");
+  sendCat("PCX;");
+  sendCat("TS;");
+}
+
+void NetworkSession::connectToRadio(const QString& host, const quint16 port,
+                                    const QString& password) {
+  if (state_ != State::disconnected && state_ != State::error) return;
+  if (host.trimmed().isEmpty() || port == 0) {
+    setState(State::error);
+    emit failed("Invalid K4 endpoint");
+    return;
+  }
+  host_ = host.trimmed();
+  port_ = port;
+  password_ = password;
+  userDisconnect_ = false;
+  retryPending_ = false;
+  connectionRetryCount_ = 0;
+  frameCodec_.reset();
+  catCodec_.reset();
+  benchAudioActive_ = false;
+  onAirAudioActive_ = false;
+  onAirAuthorizedPowerWatts_ = 0.0;
+  observedTestMode_ = false;
+  observedTransmitting_ = false;
+  observedPowerWatts_ = -1.0;
+  testModeObservedMilliseconds_ = 0;
+  txObservedMilliseconds_ = 0;
+  powerObservedMilliseconds_ = 0;
+  setState(State::connecting);
+  connectionTimer_.start(10'000);
+  socket_.connectToHost(host_, port_);
+}
+
+void NetworkSession::disconnectFromRadio() {
+  userDisconnect_ = true;
+  connectionTimer_.stop();
+  authenticationTimer_.stop();
+  keepaliveTimer_.stop();
+  safetyTelemetryTimer_.stop();
+  retryTimer_.stop();
+  retryPending_ = false;
+  endBenchAudioStream();
+  if (state_ == State::ready) sendCat("RRN;");
+  socket_.disconnectFromHost();
+  if (socket_.state() == QAbstractSocket::UnconnectedState)
+    setState(State::disconnected);
+}
+
+void NetworkSession::setState(const State state) {
+  if (state_ == state) return;
+  state_ = state;
+  emit stateChanged(state_);
+}
+
+void NetworkSession::socketConnected() {
+  connectionTimer_.stop();
+  setState(State::authenticating);
+  const auto hash = authenticationHash(password_);
+  password_.clear();
+  socket_.write(hash);
+  authenticationTimer_.start(6000);
+}
+
+void NetworkSession::socketReadyRead() {
+  const auto incoming = socket_.readAll();
+  frameCodec_.append(std::span(
+      reinterpret_cast<const std::uint8_t*>(incoming.constData()),
+      static_cast<std::size_t>(incoming.size())));
+  for (const auto& payload : frameCodec_.takeFrames()) processPayload(payload);
+}
+
+void NetworkSession::processPayload(const Bytes& payload) {
+  if (state_ == State::authenticating) {
+    authenticationTimer_.stop();
+    setState(State::initializing);
+    sendInitialization();
+    keepaliveTimer_.start();
+    safetyTelemetryTimer_.start();
+    setState(State::ready);
+    emit ready();
+  }
+  const auto type = SessionProtocol::payloadType(payload);
+  if (!type) return;
+  if (*type == PayloadType::cat && payload.size() > 3) {
+    catCodec_.append(std::string_view(
+        reinterpret_cast<const char*>(payload.data() + 3), payload.size() - 3));
+    for (const auto& response : catCodec_.takeResponses()) {
+      const auto text = QString::fromLatin1(response);
+      observeBenchTelemetry(text);
+      emit catResponse(text);
+    }
+  } else if (*type == PayloadType::audio && payload.size() >= 7) {
+    emit audioPayload(QByteArray(
+        reinterpret_cast<const char*>(payload.data()),
+        static_cast<qsizetype>(payload.size())));
+  }
+}
+
+void NetworkSession::observeBenchTelemetry(const QString& response) {
+  const auto token = CatCodec::decodeToken(response.toStdString());
+  if (!token) return;
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  const auto command = QString::fromStdString(token->command);
+  auto value = QString::fromStdString(token->value);
+  if (command == QStringLiteral("TS")) {
+    observedTestMode_ = value.startsWith(QStringLiteral("1"));
+    testModeObservedMilliseconds_ = now;
+    if ((!observedTestMode_ && benchAudioActive_) ||
+        (observedTestMode_ && onAirAudioActive_)) endBenchAudioStream();
+  } else if (command == QStringLiteral("TQ") ||
+             command == QStringLiteral("TQX")) {
+    observedTransmitting_ = value.startsWith(QStringLiteral("1"));
+    txObservedMilliseconds_ = now;
+  } else if (command == QStringLiteral("PC") ||
+             command == QStringLiteral("PCX")) {
+    QChar range = QLatin1Char('H');
+    if (!value.isEmpty() && value.back().isLetter()) {
+      range = value.back();
+      value.chop(1);
+    }
+    bool ok = false;
+    const auto wire = value.toUInt(&ok);
+    if (!ok) return;
+    observedPowerWatts_ = range == QLatin1Char('L') ? wire / 10.0
+        : range == QLatin1Char('X') ? wire / 10000.0 : wire;
+    powerObservedMilliseconds_ = now;
+    if ((benchAudioActive_ && observedPowerWatts_ != 0.0) ||
+        (onAirAudioActive_ &&
+         (observedPowerWatts_ <= 0.0 ||
+          observedPowerWatts_ > onAirAuthorizedPowerWatts_ ||
+          std::abs(observedPowerWatts_ - onAirAuthorizedPowerWatts_) > 0.001)))
+      endBenchAudioStream();
+  }
+}
+
+void NetworkSession::sendInitialization() {
+  for (const auto command : SessionProtocol::startupCommands()) sendCat(command);
+}
+
+void NetworkSession::sendCat(const std::string_view command) {
+  if (socket_.state() != QAbstractSocket::ConnectedState) return;
+  const auto frame = SessionProtocol::encodeCat(command);
+  if (!frame.empty()) socket_.write(reinterpret_cast<const char*>(frame.data()),
+                                    static_cast<qint64>(frame.size()));
+}
+
+void NetworkSession::socketError(const QAbstractSocket::SocketError error) {
+  const auto failedState = state_;
+  connectionTimer_.stop();
+  authenticationTimer_.stop();
+  keepaliveTimer_.stop();
+  safetyTelemetryTimer_.stop();
+  if (userDisconnect_) return;
+  // macOS can report EHOSTUNREACH on the first connection to a local IPv4
+  // peer while ARP resolution is still completing. The ARP request has been
+  // sent, so a bounded retry succeeds once the cache is populated.
+  if (failedState == State::connecting &&
+      error == QAbstractSocket::NetworkError && connectionRetryCount_ < 2) {
+    ++connectionRetryCount_;
+    retryPending_ = true;
+    retryTimer_.start(500);
+    return;
+  }
+  setState(State::error);
+  if (failedState == State::authenticating &&
+      socket_.error() == QAbstractSocket::RemoteHostClosedError) {
+    emit failed("The K4 closed the connection during authentication. Verify "
+                "the port 9205 server password and close any other or stale "
+                "remote-radio session.");
+  } else {
+    emit failed(socket_.errorString());
+  }
+}
+
+void NetworkSession::socketDisconnected() {
+  connectionTimer_.stop();
+  authenticationTimer_.stop();
+  keepaliveTimer_.stop();
+  safetyTelemetryTimer_.stop();
+  if (retryPending_) return;
+  if (userDisconnect_) setState(State::disconnected);
+  else if (state_ != State::error) {
+    setState(State::error);
+    emit failed("K4 disconnected");
+  }
+}
+
+}  // namespace shdigi::k4

@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: Apache-2.0
+
+add_executable(shdigi_core_tests core/TxRouteTests.cpp)
+target_link_libraries(shdigi_core_tests PRIVATE shdigi_core)
+add_test(NAME shdigi_core_tests COMMAND shdigi_core_tests)
+
+add_executable(shdigi_audio_tests audio/PcmWindowAccumulatorTests.cpp)
+target_link_libraries(shdigi_audio_tests PRIVATE shdigi_audio)
+add_test(NAME shdigi_audio_tests COMMAND shdigi_audio_tests)
+
+add_executable(shdigi_k4_protocol_tests radios/k4/K4ProtocolTests.cpp)
+target_link_libraries(shdigi_k4_protocol_tests PRIVATE shdigi_radio_k4)
+add_test(NAME shdigi_k4_protocol_tests COMMAND shdigi_k4_protocol_tests)
+
+if(TARGET shdigi_radio_k4_audio)
+  add_executable(shdigi_k4_audio_tests radios/k4/K4AudioDecoderTests.cpp)
+  target_link_libraries(shdigi_k4_audio_tests PRIVATE shdigi_radio_k4_audio)
+  add_test(NAME shdigi_k4_audio_tests COMMAND shdigi_k4_audio_tests)
+
+  add_executable(shdigi_k4_tx_audio_tests
+    radios/k4/K4TxAudioPacketizerTests.cpp)
+  target_link_libraries(shdigi_k4_tx_audio_tests PRIVATE
+    shdigi_ftx shdigi_radio_k4_audio)
+  add_test(NAME shdigi_k4_tx_audio_tests COMMAND shdigi_k4_tx_audio_tests)
+endif()
+
+if(TARGET shdigi_radio_k4_qt)
+  add_executable(shdigi_k4_network_tests radios/k4/K4NetworkSessionTests.cpp)
+  target_link_libraries(shdigi_k4_network_tests PRIVATE
+    shdigi_radio_k4_qt Qt6::Test Qt6::Network)
+  add_test(NAME shdigi_k4_network_tests COMMAND shdigi_k4_network_tests)
+endif()
+
+if(TARGET shdigi_wsjt_udp)
+  add_executable(shdigi_wsjt_udp_tests interoperability/WsjtMessageCodecTests.cpp)
+  target_link_libraries(shdigi_wsjt_udp_tests PRIVATE shdigi_wsjt_udp Qt6::Core)
+  add_test(NAME shdigi_wsjt_udp_tests COMMAND shdigi_wsjt_udp_tests)
+endif()
+
+if(TARGET shdigi_decoder)
+  add_executable(shdigi_ftx_message_tests ftx/MessageEncoderTests.cpp)
+  target_link_libraries(shdigi_ftx_message_tests PRIVATE shdigi_ftx)
+  add_test(NAME shdigi_ftx_message_tests COMMAND shdigi_ftx_message_tests)
+
+  add_executable(shdigi_ftx_waveform_tests ftx/WaveformGeneratorTests.cpp)
+  target_link_libraries(shdigi_ftx_waveform_tests PRIVATE
+    shdigi_ftx ShDigiDecoderCore)
+  add_test(NAME shdigi_ftx_waveform_tests COMMAND shdigi_ftx_waveform_tests)
+
+  add_executable(shdigi_decoder_wrapper_tests decoder/DecoderWrapperTests.cpp)
+  target_link_libraries(shdigi_decoder_wrapper_tests PRIVATE shdigi_decoder)
+  add_test(NAME shdigi_decoder_wrapper_tests COMMAND shdigi_decoder_wrapper_tests)
+
+  if(TARGET shdigi_radio_k4_audio)
+    add_executable(shdigi_k4_dual_decode_tests
+      decoder/K4DualDecodePipelineTests.cpp)
+    target_link_libraries(shdigi_k4_dual_decode_tests PRIVATE shdigi_decoder)
+    add_test(NAME shdigi_k4_dual_decode_tests
+      COMMAND shdigi_k4_dual_decode_tests)
+  endif()
+
+  set(SHDIGI_REFERENCE_FT8_WAV
+      "${PROJECT_SOURCE_DIR}/Reference/last-received-main-ft8.wav")
+  set(SHDIGI_REFERENCE_FT4_WAV
+      "${PROJECT_SOURCE_DIR}/Reference/last-received-sub-ft4.wav")
+  if(EXISTS "${SHDIGI_REFERENCE_FT8_WAV}" AND
+     EXISTS "${SHDIGI_REFERENCE_FT4_WAV}")
+    add_test(NAME shdigi_decoder_recorded_corpus
+      COMMAND ${CMAKE_COMMAND}
+        -DDECODER=$<TARGET_FILE:shdigi_decode_wav>
+        -DFT8_WAV=${SHDIGI_REFERENCE_FT8_WAV}
+        -DFT4_WAV=${SHDIGI_REFERENCE_FT4_WAV}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/DecoderCorpusSmoke.cmake)
+    set_tests_properties(shdigi_decoder_recorded_corpus PROPERTIES TIMEOUT 90)
+  endif()
+endif()
+
+if(TARGET shdigi_app)
+  add_executable(shdigi_display_tests app/DisplayTests.cpp
+    ../src/app/AppController.cpp ../src/app/AppController.hpp
+    ../src/app/DecodeListModel.cpp ../src/app/DecodeListModel.hpp
+    ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
+    ../src/app/StationStore.cpp ../src/app/StationStore.hpp)
+  target_include_directories(shdigi_display_tests PRIVATE ../src/app)
+  target_compile_definitions(shdigi_display_tests PRIVATE
+    SHDIGI_MAIN_QML="${PROJECT_SOURCE_DIR}/src/app/qml/Main.qml")
+  target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_decoder
+    shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp Qt6::Core Qt6::Gui
+    Qt6::Quick Qt6::QuickControls2 Qt6::Test Qt6::Sql ZLIB::ZLIB)
+  qt_add_resources(shdigi_display_tests country_data_test PREFIX "/countries"
+    BASE ../src/app/data FILES ../src/app/data/cty.csv)
+  add_test(NAME shdigi_display_tests COMMAND shdigi_display_tests)
+  set_tests_properties(shdigi_display_tests PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+endif()
+
+add_executable(shdigi_qso_sequencer_tests core/QsoSequencerTests.cpp)
+target_link_libraries(shdigi_qso_sequencer_tests PRIVATE shdigi_core)
+add_test(NAME shdigi_qso_sequencer_tests COMMAND shdigi_qso_sequencer_tests)
+
+if(TARGET shdigi_app)
+  add_executable(shdigi_station_services_tests app/StationServicesTests.cpp
+    ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
+    ../src/app/StationStore.cpp ../src/app/StationStore.hpp)
+  target_include_directories(shdigi_station_services_tests PRIVATE ../src/app)
+  target_link_libraries(shdigi_station_services_tests PRIVATE
+    Qt6::Core Qt6::Network Qt6::Sql Qt6::Test ZLIB::ZLIB)
+  qt_add_resources(shdigi_station_services_tests country_data_services PREFIX "/countries"
+    BASE ../src/app/data FILES ../src/app/data/cty.csv)
+  add_test(NAME shdigi_station_services_tests COMMAND shdigi_station_services_tests)
+endif()

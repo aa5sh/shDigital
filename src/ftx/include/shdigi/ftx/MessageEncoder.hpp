@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "shdigi/core/TxRoute.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace shdigi::ftx {
+
+struct EncodedMessage {
+  std::string normalizedMessage;
+  std::vector<std::uint8_t> tones;
+  std::string error;
+
+  [[nodiscard]] bool succeeded() const { return error.empty(); }
+};
+
+[[nodiscard]] EncodedMessage encodeMessage(DigitalMode mode,
+                                           std::string_view message);
+
+}  // namespace shdigi::ftx

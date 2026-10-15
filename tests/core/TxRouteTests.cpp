@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "shdigi/core/TxRoute.hpp"
+#include "shdigi/core/QsoMessagePlan.hpp"
+#include "shdigi/core/QsoSequencer.hpp"
+#include "shdigi/core/TxSequencer.hpp"
+#include "shdigi/core/TxSafetyArbiter.hpp"
+#include "shdigi/core/TxAudioLevel.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+
+namespace {
+
+void require(const bool condition, const char* message) {
+  if (condition) return;
+  std::cerr << "FAILED: " << message << '\n';
+  std::exit(EXIT_FAILURE);
+}
+
+}  // namespace
+
+int main() {
+  require(std::abs(shdigi::txAudioGain(20) - 0.008) < 1.0e-12,
+          "20 percent TX audio must use the original cubic gain curve");
+  require(shdigi::nextK4TxAudioLevel(20, 7) == 17 &&
+              shdigi::nextK4TxAudioLevel(20, 3) == 22 &&
+              shdigi::nextK4TxAudioLevel(20, 5) == 20,
+          "K4 automatic level must target ALC 4 through 5");
+  require(shdigi::amateurEmissionAllowed(14'074'000, 1'500) &&
+              !shdigi::amateurEmissionAllowed(14'349'950, 1'500),
+          "the complete digital emission must remain inside an amateur band");
+  shdigi::DryRunTxSequencer sequencer;
+  const shdigi::TxRouteIntent previewRoute{
+      .radio = "home-k4", .receiver = "main", .vfoOrSlice = "A",
+      .dialFrequencyHz = 14'074'000, .audioFrequencyHz = 1'500,
+      .mode = shdigi::DigitalMode::ft8};
+  require(sequencer.arm(16'000'000'000LL, previewRoute, "K1ABC AA5SH -09"),
+          "a complete plan must arm the dry-run sequencer");
+  require(sequencer.plan()->slotStartEpochNanoseconds == 30'000'000'000LL,
+          "FT8 must wait for the next 15-second boundary");
+  sequencer.update(30'000'000'000LL);
+  require(sequencer.state() == shdigi::TxSequenceState::active,
+          "sequencer must become active at its slot boundary");
+  sequencer.update(42'640'000'000LL);
+  require(sequencer.state() == shdigi::TxSequenceState::active,
+          "FT8 must retain its final 500 ms after adding WSJT-X lead silence");
+  sequencer.update(43'140'000'000LL);
+  require(sequencer.state() == shdigi::TxSequenceState::complete,
+          "FT8 dry run must end after its bounded waveform duration");
+  require(!sequencer.arm(43'000'000'000LL, previewRoute, ""),
+          "an empty message must never arm");
+  auto ft4Route = previewRoute;
+  ft4Route.mode = shdigi::DigitalMode::ft4;
+  sequencer.reset();
+  require(sequencer.arm(7'600'000'000LL, ft4Route, "K1ABC AA5SH -09", 1),
+          "FT4 partial transmission must arm");
+  require(sequencer.nanosecondsUntilTransition(7'600'000'000LL) ==
+              5'240'000'000LL,
+          "FT4 dry-run duration must include the WSJT-X 300 ms start delay");
+  sequencer.reset();
+  require(sequencer.arm(46'000'000'000LL, previewRoute,
+                        "K1ABC AA5SH -09", 1),
+          "an opposite-slot parity constraint must arm");
+  require(sequencer.state() == shdigi::TxSequenceState::active &&
+              sequencer.plan()->slotStartEpochNanoseconds == 45'000'000'000LL &&
+              sequencer.plan()->waveformOffsetNanoseconds == 1'000'000'000LL,
+          "arming in the correct slot must resume at the current waveform offset");
+  sequencer.reset();
+  require(sequencer.arm(61'000'000'000LL, previewRoute,
+                        "K1ABC AA5SH -09", 1),
+          "a delayed wrong-parity selection must arm");
+  require(sequencer.plan()->slotStartEpochNanoseconds == 75'000'000'000LL,
+          "a wrong-parity current slot must wait for the next requested slot");
+  sequencer.reset();
+  require(sequencer.arm(58'200'000'000LL, previewRoute,
+                        "K1ABC AA5SH -09", 1),
+          "arming after the waveform tail must remain safe");
+  require(sequencer.state() == shdigi::TxSequenceState::waiting &&
+              sequencer.plan()->slotStartEpochNanoseconds == 75'000'000'000LL,
+          "the silent tail must not begin an unusable partial transmission");
+
+  const auto messages = shdigi::buildQsoMessagePlan(
+      {.callsign = "AA5SH", .grid = "EM13"}, "9J2FI", -8.6F);
+  require(messages.size() == 5, "selected decode must create five QSO stages");
+  require(messages[0].text == "9J2FI AA5SH EM13",
+          "call stage must address the selected station with our grid");
+  require(messages[1].text == "9J2FI AA5SH -09" &&
+              messages[2].text == "9J2FI AA5SH R-09" &&
+              messages[3].text == "9J2FI AA5SH RR73",
+          "report and acknowledgement stages must use a bounded signed report");
+  require(shdigi::buildQsoMessagePlan({}, "9J2FI", -5.0F).empty(),
+          "missing station identity must block QSO message construction");
+
+  shdigi::QsoSequencer qso;
+  require(qso.start("AA5SH", "K1ABC", 0) &&
+              qso.noteTransmitCompleted(0),
+          "QSO call must enter report wait");
+  require(!qso.observeDecode("W1XYZ K1ABC -10"),
+          "unrelated traffic must not advance the QSO");
+  require(qso.observeDecode("AA5SH K1ABC -08") == 2,
+          "a directed report must prepare our R-report");
+  require(qso.noteTransmitCompleted(2) &&
+              qso.observeDecode("AA5SH K1ABC RR73") == 4,
+          "RR73 must prepare our final 73");
+  require(qso.noteTransmitCompleted(4) &&
+              qso.state() == shdigi::QsoSequenceState::complete,
+          "the final transmitted 73 must complete the QSO");
+  require(qso.start("AA5SH", "W3EWL/QRP", 0) &&
+              qso.noteTransmitCompleted(0) &&
+              qso.observeDecode("AA5SH W3EWL -12") == 2,
+          "portable calls must match their decoded base call");
+  const shdigi::RadioCapabilities capabilities{
+      .receivers = {{"main", "Main/A", shdigi::ReceiverRole::main},
+                    {"sub", "Sub/B", shdigi::ReceiverRole::sub}},
+      .independentReceiverTuning = true,
+      .networkRxAudio = true,
+      .networkTxAudio = true,
+      .meters = true,
+      .split = true};
+
+  const shdigi::TxRouteIntent subFt4{
+      .radio = "home-k4",
+      .receiver = "sub",
+      .vfoOrSlice = "B",
+      .dialFrequencyHz = 14'080'000,
+      .audioFrequencyHz = 1'500,
+      .mode = shdigi::DigitalMode::ft4};
+
+  require(!shdigi::TxRoutePolicy::validate(
+               "home-k4", capabilities, subFt4, false),
+          "valid Sub/B FT4 route should be accepted");
+  require(shdigi::TxRoutePolicy::validate(
+              "home-k4", capabilities, subFt4, true) ==
+              shdigi::TxRouteError::routeChangeWhileTransmitting,
+          "route changes must wait until RX");
+
+  auto unknownReceiver = subFt4;
+  unknownReceiver.receiver = "slice-7";
+  require(shdigi::TxRoutePolicy::validate(
+              "home-k4", capabilities, unknownReceiver, false) ==
+              shdigi::TxRouteError::unknownReceiver,
+          "unknown receiver must be rejected");
+
+  auto invalidAudio = subFt4;
+  invalidAudio.audioFrequencyHz = 2'951;
+  require(shdigi::TxRoutePolicy::validate(
+              "home-k4", capabilities, invalidAudio, false) ==
+              shdigi::TxRouteError::invalidAudioFrequency,
+          "out-of-passband audio must be rejected");
+
+  shdigi::TxSafetySnapshot safe{
+      .connected = true,
+      .telemetryFresh = true,
+      .routeConfirmed = true,
+      .radioTransmitting = false,
+      .clockHealthy = true,
+      .payloadReady = true,
+      .powerFresh = true,
+      .powerWatts = 10,
+      .maximumPowerWatts = 20,
+      .route = subFt4};
+  shdigi::TxSafetyArbiter arbiter;
+  require(arbiter.arm(safe), "all guards must permit explicit arming");
+  require(arbiter.beginStreaming(safe, 3),
+          "an armed owner may begin one bounded stream");
+  require(!arbiter.beginStreaming(safe, 3),
+          "a second stream owner must be rejected");
+  require(arbiter.authorizePacket(safe) && arbiter.authorizePacket(safe),
+          "healthy guards must authorize mock packets");
+  auto expectedTx = safe;
+  expectedTx.radioTransmitting = true;
+  require(arbiter.authorizePacket(expectedTx),
+          "owned streaming must accept the radio's expected TX confirmation");
+  require(!arbiter.authorizePacket(expectedTx),
+          "a mock stream must authorize exactly its bounded packet count");
+  auto disconnected = safe;
+  disconnected.connected = false;
+  require(!arbiter.authorizePacket(disconnected) &&
+              arbiter.state() == shdigi::TxSafetyState::stopping,
+          "disconnect must immediately stop packet authorization");
+  arbiter.restorationComplete(true);
+  require(arbiter.state() == shdigi::TxSafetyState::disarmed,
+          "successful restoration must return to disarmed RX");
+
+  shdigi::TxSafetyArbiter armedOnly;
+  require(armedOnly.arm(safe), "safe snapshot must arm before monitoring");
+  auto unexpectedlyTransmitting = safe;
+  unexpectedlyTransmitting.radioTransmitting = true;
+  require(!armedOnly.revalidate(unexpectedlyTransmitting) &&
+              armedOnly.state() == shdigi::TxSafetyState::stopping,
+          "live TX telemetry must revoke an armed authorization");
+
+  shdigi::TxSafetyArbiter preKeyed;
+  require(!preKeyed.arm(unexpectedlyTransmitting),
+          "an externally keyed radio must never arm a new stream");
+
+  auto highPower = safe;
+  highPower.powerWatts = 30;
+  require(!arbiter.arm(highPower) &&
+              arbiter.failures().front() ==
+                  shdigi::TxGuardFailure::excessivePower,
+          "power above the operator limit must fail closed");
+
+  std::cout << "shdigi_core_tests: PASS\n";
+  return EXIT_SUCCESS;
+}

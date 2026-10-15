@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "StationStore.hpp"
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QSettings>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QStandardPaths>
+#include <QTimeZone>
+#include <QUuid>
+#include <QRegularExpression>
+
+StationStore::StationStore(QObject* parent, const QString& databasePath) : QObject(parent) {
+  if (profiles().isEmpty()) {
+    const QSettings settings;
+    saveProfile({{"name", "K4"}, {"radioType", "Elecraft K4"}, {"connectionMethod", "Network"},
+                 {"host", settings.value("k4/host")}, {"port", settings.value("k4/port", 9205)},
+                 {"password", settings.value("k4/password")}, {"mainMode", "FT8"}, {"subMode", "FT8"}});
+  }
+  connectionName_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  db_ = QSqlDatabase::addDatabase("QSQLITE", connectionName_);
+  const auto path = databasePath.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logbook.sqlite" : databasePath;
+  if (path != ":memory:") QDir().mkpath(QFileInfo(path).absolutePath());
+  db_.setDatabaseName(path);
+  if (!db_.open()) { fail("Cannot open logbook: " + db_.lastError().text()); return; }
+  QSqlQuery query(db_);
+  if (!query.exec("CREATE TABLE IF NOT EXISTS qsos (id INTEGER PRIMARY KEY, event_key TEXT UNIQUE NOT NULL, started INTEGER NOT NULL, call TEXT NOT NULL, band TEXT NOT NULL, mode TEXT NOT NULL, data TEXT NOT NULL)")) {
+    fail("Cannot initialize logbook: " + query.lastError().text()); return;
+  }
+  query.exec("CREATE INDEX IF NOT EXISTS worked_idx ON qsos(call, band, mode)");
+  status_ = "Local logbook ready";
+}
+StationStore::~StationStore() { db_.close(); db_ = {}; QSqlDatabase::removeDatabase(connectionName_); }
+bool StationStore::fail(const QString& text) { status_ = text; emit statusChanged(); return false; }
+QVariantList StationStore::profiles() const { return QSettings().value("radio/profiles").toList(); }
+QVariantMap StationStore::activeProfile() const {
+  const auto id = QSettings().value("radio/activeProfile").toString();
+  const auto list = profiles();
+  for (const auto& item : list) if (item.toMap().value("id").toString() == id) return item.toMap();
+  return list.isEmpty() ? QVariantMap{} : list.first().toMap();
+}
+bool StationStore::writeProfiles(const QVariantList& list) {
+  QSettings settings; settings.setValue("radio/profiles", list); settings.sync();
+  if (settings.status() != QSettings::NoError) return fail("Radio profiles could not be saved");
+  QFile::setPermissions(settings.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  emit profilesChanged();
+  return true;
+}
+QString StationStore::saveProfile(QVariantMap profile) {
+  const auto name = profile.value("name").toString().trimmed();
+  const int port = profile.value("port", 9205).toInt();
+  if (name.isEmpty() || port < 1 || port > 65535) { fail("A profile needs a name and a valid port"); return {}; }
+  auto list = profiles();
+  auto id = profile.value("id").toString();
+  if (id.isEmpty()) id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  profile["id"] = id; profile["name"] = name; profile["schemaVersion"] = 1;
+  if (!profile.contains("radioType")) profile["radioType"] = "Elecraft K4";
+  if (!profile.contains("connectionMethod")) profile["connectionMethod"] = "Network";
+  bool replaced = false;
+  for (auto& item : list) if (item.toMap().value("id").toString() == id) {
+    const auto old = item.toMap();
+    for (const auto* field : {"host", "port", "radioType", "connectionMethod", "audioInput", "audioOutput"})
+      if (old.value(field) != profile.value(field)) { profile["calibration"] = QVariantMap{}; break; }
+    item = profile; replaced = true; break;
+  }
+  if (!replaced) {
+    if (!profile.contains("calibration")) profile["calibration"] = QVariantMap{};
+    list.append(profile);
+  }
+  if (QSettings().value("radio/activeProfile").toString().isEmpty()) QSettings().setValue("radio/activeProfile", id);
+  if (!writeProfiles(list)) return {};
+  status_ = "Radio profile saved"; emit statusChanged(); return id;
+}
+bool StationStore::activateProfile(const QString& id) {
+  for (const auto& item : profiles()) if (item.toMap().value("id").toString() == id) {
+    QSettings().setValue("radio/activeProfile", id); emit profilesChanged(); return true;
+  }
+  return fail("Radio profile not found");
+}
+bool StationStore::deleteProfile(const QString& id) {
+  auto list = profiles();
+  if (list.size() <= 1) return fail("Keep at least one radio profile");
+  for (qsizetype i = 0; i < list.size(); ++i) if (list[i].toMap().value("id").toString() == id) {
+    list.removeAt(i);
+    if (activeProfile().value("id").toString() == id) QSettings().setValue("radio/activeProfile", list.first().toMap().value("id"));
+    return writeProfiles(list);
+  }
+  return fail("Radio profile not found");
+}
+bool StationStore::autoLog() const { return QSettings().value("log/autoLog", true).toBool(); }
+void StationStore::setAutoLog(bool value) { QSettings().setValue("log/autoLog", value); emit logChanged(); }
+QVariantList StationStore::logEntries() const {
+  QVariantList entries;
+  QSqlQuery query(db_);
+  if (query.exec("SELECT id,data FROM qsos ORDER BY started DESC,id DESC LIMIT 1000"))
+    while (query.next()) {
+      auto row = QJsonDocument::fromJson(query.value(1).toByteArray()).object().toVariantMap();
+      row["id"] = query.value(0); entries << row;
+    }
+  return entries;
+}
+QString StationStore::bandForFrequency(quint64 hz) {
+  struct Band { quint64 low, high; const char* name; };
+  static constexpr Band bands[]{{1800000,2000000,"160m"},{3500000,4000000,"80m"},{5000000,5500000,"60m"},{7000000,7300000,"40m"},{10100000,10150000,"30m"},{14000000,14350000,"20m"},{18068000,18168000,"17m"},{21000000,21450000,"15m"},{24890000,24990000,"12m"},{28000000,29700000,"10m"},{50000000,54000000,"6m"},{70000000,71000000,"4m"},{144000000,148000000,"2m"},{420000000,450000000,"70cm"}};
+  for (const auto& band : bands) if (hz >= band.low && hz <= band.high) return band.name;
+  return {};
+}
+bool StationStore::saveQso(QVariantMap entry) {
+  entry["call"] = entry.value("call").toString().trimmed().toUpper();
+  entry["mode"] = entry.value("mode").toString().trimmed().toUpper();
+  const auto started = entry.value("started").toLongLong();
+  const auto ended = entry.value("ended", started).toLongLong();
+  const auto frequency = entry.value("frequencyHz").toULongLong();
+  if (!QRegularExpression("^[A-Z0-9]+(?:/[A-Z0-9]+)*$").match(entry.value("call").toString()).hasMatch() ||
+      !entry.value("call").toString().contains(QRegularExpression("[A-Z]")) ||
+      !entry.value("call").toString().contains(QRegularExpression("[0-9]")) ||
+      started <= 0 || ended < started || !frequency || (entry.value("mode") != "FT8" && entry.value("mode") != "FT4"))
+    return fail("Check callsign, UTC start/end, frequency, and FT8/FT4 mode before saving");
+  entry["ended"] = ended;
+  entry["band"] = bandForFrequency(frequency);
+  auto key = entry.value("eventKey").toString();
+  if (key.isEmpty()) key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  entry["eventKey"] = key;
+  QSqlQuery query(db_);
+  const auto id = entry.value("id").toLongLong();
+  if (id > 0) {
+    query.prepare("UPDATE qsos SET started=?,call=?,band=?,mode=?,data=? WHERE id=?");
+  } else {
+    query.prepare("INSERT INTO qsos(started,call,band,mode,data,event_key) VALUES(?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET started=excluded.started,call=excluded.call,band=excluded.band,mode=excluded.mode,data=excluded.data");
+  }
+  query.addBindValue(started); query.addBindValue(entry.value("call")); query.addBindValue(entry.value("band")); query.addBindValue(entry.value("mode"));
+  query.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(entry)).toJson(QJsonDocument::Compact)));
+  query.addBindValue(id > 0 ? QVariant(id) : QVariant(key));
+  if (!query.exec() || (id > 0 && query.numRowsAffected() == 0)) return fail("QSO save failed: " + query.lastError().text());
+  status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged(); return true;
+}
+bool StationStore::deleteQso(qint64 id) {
+  QSqlQuery query(db_); query.prepare("DELETE FROM qsos WHERE id=?"); query.addBindValue(id);
+  if (!query.exec()) return fail("Cannot delete QSO: " + query.lastError().text());
+  emit logChanged(); return true;
+}
+bool StationStore::worked(const QString& call, const QString& band, const QString& mode) const {
+  QSqlQuery query(db_); query.prepare("SELECT 1 FROM qsos WHERE call=? AND band=? AND mode=? LIMIT 1");
+  query.addBindValue(call.trimmed().toUpper()); query.addBindValue(band); query.addBindValue(mode.toUpper());
+  return query.exec() && query.next();
+}
+bool StationStore::exportAdif(const QUrl& url) {
+  QByteArray output("<ADIF_VER:5>3.1.4 <PROGRAMID:6>shDigi <EOH>\n");
+  auto field = [](const char* name, const QString& value) -> QByteArray {
+    if (value.isEmpty()) return {};
+    const auto data = value.toUtf8(); return QByteArray("<") + name + ":" + QByteArray::number(data.size()) + ">" + data + " ";
+  };
+  QSqlQuery query(db_);
+  if (!query.exec("SELECT data FROM qsos ORDER BY started,id")) return fail("Cannot read logbook for export");
+  while (query.next()) {
+    const auto row = QJsonDocument::fromJson(query.value(0).toByteArray()).object().toVariantMap();
+    const auto start = QDateTime::fromMSecsSinceEpoch(row.value("started").toLongLong(), QTimeZone::UTC);
+    const auto end = QDateTime::fromMSecsSinceEpoch(row.value("ended").toLongLong(), QTimeZone::UTC);
+    output += field("CALL", row.value("call").toString()) + field("QSO_DATE", start.toString("yyyyMMdd")) + field("TIME_ON", start.toString("HHmmss")) + field("QSO_DATE_OFF", end.toString("yyyyMMdd")) + field("TIME_OFF", end.toString("HHmmss"));
+    const bool ft4 = row.value("mode") == "FT4";
+    output += field("MODE", ft4 ? "MFSK" : row.value("mode").toString());
+    if (ft4) output += field("SUBMODE", "FT4");
+    output += field("FREQ", QString::number(row.value("frequencyHz").toDouble() / 1e6, 'f', 6)) + field("BAND", row.value("band").toString());
+    for (const auto& mapping : {qMakePair("GRIDSQUARE", "grid"), qMakePair("STATION_CALLSIGN", "stationCall"), qMakePair("MY_GRIDSQUARE", "stationGrid"), qMakePair("RST_SENT", "reportSent"), qMakePair("RST_RCVD", "reportReceived"), qMakePair("COUNTRY", "country"), qMakePair("COMMENT", "notes")}) output += field(mapping.first, row.value(mapping.second).toString());
+    if (row.value("dxcc").toInt() > 0) output += field("DXCC", row.value("dxcc").toString());
+    if (row.value("powerWatts").toDouble() > 0) output += field("TX_PWR", QString::number(row.value("powerWatts").toDouble(), 'f', 1));
+    output += "<EOR>\n";
+  }
+  QSaveFile file(url.toLocalFile());
+  if (!file.open(QIODevice::WriteOnly) || file.write(output) != output.size() || !file.commit()) return fail("Cannot write ADIF file");
+  status_ = "ADIF exported"; emit statusChanged(); return true;
+}

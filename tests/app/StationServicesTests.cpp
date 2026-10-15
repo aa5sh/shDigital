@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "CountryDatabase.hpp"
+#include "StationStore.hpp"
+#include <QDateTime>
+#include <QFile>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTest>
+#include <zlib.h>
+
+namespace {
+const QByteArray xml = R"(<clublog>
+<entities><entity><adif>291</adif><name>UNITED STATES OF AMERICA</name><cont>NA</cont><cqz>5</cqz></entity>
+<entity><adif>29</adif><name>CANARY ISLANDS</name><cont>AF</cont></entity>
+<entity><adif>6</adif><name>ALASKA</name><cont>NA</cont></entity></entities>
+<exceptions><exception record="1"><call>K1SPECIAL</call><entity>ALASKA</entity><adif>6</adif><start>2026-01-01T00:00:00+00:00</start><end>2026-02-01T23:59:59+00:00</end></exception></exceptions>
+<prefixes><prefix><call>K</call><entity>USA</entity><adif>291</adif></prefix>
+<prefix><call>W</call><adif>291</adif></prefix><prefix><call>EA8</call><adif>29</adif></prefix></prefixes>
+<invalid_operations><invalid><call>K1BAD</call><start>2026-01-01T00:00:00+00:00</start><end>2026-12-31T23:59:59+00:00</end></invalid></invalid_operations></clublog>)";
+qint64 utc(const QString& iso) { return QDateTime::fromString(iso, Qt::ISODate).toMSecsSinceEpoch(); }
+QByteArray gzip(const QByteArray& source) {
+  z_stream stream{};
+  if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return {};
+  QByteArray result(source.size() * 2 + 200, '\0');
+  stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(source.constData())); stream.avail_in = source.size();
+  stream.next_out = reinterpret_cast<Bytef*>(result.data()); stream.avail_out = result.size();
+  const auto status = deflate(&stream, Z_FINISH); const auto size = stream.total_out;
+  deflateEnd(&stream);
+  if (status != Z_STREAM_END) return {};
+  result.resize(size); return result;
+}
+}
+class StationServicesTests : public QObject {
+  Q_OBJECT
+  QTemporaryDir settings_;
+ private slots:
+  void initTestCase() {
+    QCoreApplication::setOrganizationName("shDigiTests");
+    QCoreApplication::setApplicationName("StationServicesTests");
+    QStandardPaths::setTestModeEnabled(true);
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_.path());
+  }
+  void init() { QSettings().clear(); }
+  void countryRules() {
+    CountryDatabase countries;
+    QVERIFY(countries.loadXml(xml));
+    QCOMPARE(countries.lookup("<k1abc>").value("dxcc").toInt(), 291);
+    QCOMPARE(countries.lookup("EA8/K1ABC").value("dxcc").toInt(), 29);
+    QCOMPARE(countries.lookup("W1AW/EA8").value("dxcc").toInt(), 29);
+    QCOMPARE(countries.lookup("K1ABC/P").value("dxcc").toInt(), 291);
+    QVERIFY(countries.lookup("K1ABC/MM").isEmpty());
+    QCOMPARE(countries.lookup("K1SPECIAL", utc("2026-01-15T12:00:00Z")).value("dxcc").toInt(), 6);
+    QCOMPARE(countries.lookup("K1SPECIAL", utc("2026-02-01T23:59:59.999Z")).value("dxcc").toInt(), 6);
+    QCOMPARE(countries.lookup("K1SPECIAL", utc("2026-03-01T12:00:00Z")).value("dxcc").toInt(), 291);
+    QVERIFY(countries.lookup("K1BAD", utc("2026-06-01T00:00:00Z")).isEmpty());
+    QCOMPARE(countries.lookup("K1BAD", utc("2027-06-01T00:00:00Z")).value("dxcc").toInt(), 291);
+    QVERIFY(!countries.loadXml("<html>no country data</html>"));
+    QCOMPARE(countries.lookup("K1ABC").value("dxcc").toInt(), 291);
+    QCOMPARE(CountryDatabase::unpack(gzip(xml)), xml);
+    QString error;
+    QVERIFY(CountryDatabase::unpack(gzip(xml).chopped(5), &error).isEmpty());
+    QVERIFY(!error.isEmpty());
+    QVERIFY(countries.loadCsv("K,United States,291,NA,5,8,0,0,0,K W =KL1XYZ;\n"));
+    QCOMPARE(countries.lookup("W1AW").value("dxcc").toInt(), 291);
+  }
+  void actualClubLogData() {
+    const auto path = qEnvironmentVariable("SHDIGI_CTY_TEST_XML");
+    if (path.isEmpty()) QSKIP("Set SHDIGI_CTY_TEST_XML for a downloaded Club Log XML integration check");
+    QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+    CountryDatabase countries;
+    QString error;
+    QVERIFY2(countries.loadXml(file.readAll(), &error), qPrintable(error));
+    QCOMPARE(countries.lookup("AA5SH").value("dxcc").toInt(), 291);
+    QCOMPARE(countries.lookup("VE3ABC").value("dxcc").toInt(), 1);
+    QCOMPARE(countries.lookup("EA8/AA5SH").value("dxcc").toInt(), 29);
+    QCOMPARE(countries.lookup("KL7ABC").value("dxcc").toInt(), 6);
+    QCOMPARE(countries.lookup("JA1ABC").value("dxcc").toInt(), 339);
+    QVERIFY(countries.status().contains("402 entities"));
+  }
+  void clubLogDownload() {
+    if (!qEnvironmentVariableIsSet("SHDIGI_CTY_TEST_DOWNLOAD")) QSKIP("Live download test is opt-in");
+    CountryDatabase countries;
+    countries.update();
+    QTRY_VERIFY_WITH_TIMEOUT(!countries.updating(), 40000);
+    QVERIFY2(countries.status().startsWith("Club Log:"), qPrintable(countries.status()));
+    QCOMPARE(countries.lookup("AA5SH").value("dxcc").toInt(), 291);
+    CountryDatabase cached;
+    QCOMPARE(cached.lookup("AA5SH").value("dxcc").toInt(), 291);
+    QVERIFY(cached.status().startsWith("Club Log:"));
+  }
+  void profilesAndPersistence() {
+    QTemporaryDir dir;
+    QString second;
+    {
+      StationStore store(nullptr, dir.filePath("log.sqlite"));
+      const auto first = store.activeProfile().value("id").toString();
+      second = store.saveProfile({{"name", "Remote K4"}, {"radioType", "Elecraft K4"}, {"host", "192.0.2.20"}, {"port", 9205}, {"password", "saved-test-password"}, {"layout", QVariantMap{{"width", 1280}, {"subEnabled", false}}}});
+      QVERIFY2(!second.isEmpty(), qPrintable(store.status())); QVERIFY(second != first);
+      QVERIFY(store.activateProfile(second));
+      QCOMPARE(store.activeProfile().value("password").toString(), QString("saved-test-password"));
+      QCOMPARE(store.activeProfile().value("layout").toMap().value("width").toInt(), 1280);
+      QVERIFY(store.deleteProfile(first));
+      QVERIFY(!store.deleteProfile(second));
+    }
+    StationStore reopened(nullptr, dir.filePath("log.sqlite"));
+    QCOMPARE(reopened.activeProfile().value("id").toString(), second);
+    QCOMPARE(reopened.activeProfile().value("password").toString(), QString("saved-test-password"));
+  }
+  void logbookAndAdif() {
+    QTemporaryDir dir;
+    const auto db = dir.filePath("log.sqlite");
+    QVariantMap entry{{"eventKey", "unique-qso"}, {"call", "k1abc"}, {"mode", "FT4"}, {"started", utc("2026-10-15T23:59:50Z")}, {"ended", utc("2026-10-16T00:00:20Z")}, {"frequencyHz", 14081500}, {"grid", "FN20"}, {"stationCall", "AA5SH"}, {"stationGrid", "EM13"}, {"reportSent", "-10"}, {"reportReceived", "-08"}, {"country", "United States"}, {"dxcc", 291}, {"powerWatts", 25.0}};
+    {
+      StationStore store(nullptr, db);
+      QVERIFY(store.saveQso(entry)); QVERIFY(store.saveQso(entry));
+      QCOMPARE(store.logEntries().size(), 1);
+      QVERIFY(store.worked("K1ABC", "20m", "FT4")); QVERIFY(!store.worked("K1ABC", "20m", "FT8"));
+      auto saved = store.logEntries().first().toMap(); saved["notes"] = "edited";
+      QVERIFY(store.saveQso(saved)); QCOMPARE(store.logEntries().size(), 1);
+      QVERIFY(store.exportAdif(QUrl::fromLocalFile(dir.filePath("log.adi"))));
+      QFile file(dir.filePath("log.adi")); QVERIFY(file.open(QIODevice::ReadOnly)); const auto adif = file.readAll();
+      QVERIFY(adif.contains("<CALL:5>K1ABC")); QVERIFY(adif.contains("<MODE:4>MFSK")); QVERIFY(adif.contains("<SUBMODE:3>FT4"));
+      QVERIFY(adif.contains("<QSO_DATE:8>20261015")); QVERIFY(adif.contains("<QSO_DATE_OFF:8>20261016"));
+      QVERIFY(adif.contains("<FREQ:9>14.081500")); QVERIFY(adif.contains("<RST_RCVD:3>-08"));
+      QVERIFY(adif.contains("<COMMENT:6>edited"));
+      auto invalid = entry; invalid["ended"] = 0; QVERIFY(!store.saveQso(invalid));
+    }
+    StationStore reopened(nullptr, db);
+    QCOMPARE(reopened.logEntries().size(), 1);
+    QVERIFY(reopened.deleteQso(reopened.logEntries().first().toMap().value("id").toLongLong()));
+    QCOMPARE(reopened.logEntries().size(), 0);
+  }
+};
+QTEST_GUILESS_MAIN(StationServicesTests)
+#include "StationServicesTests.moc"

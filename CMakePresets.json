@@ -1,0 +1,35 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "dev",
+      "displayName": "Desktop development",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "SHDIGI_BUILD_APP": "OFF",
+        "SHDIGI_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "macos-app",
+      "inherits": "dev",
+      "displayName": "macOS Qt application",
+      "binaryDir": "${sourceDir}/build/macos-app",
+      "cacheVariables": { "SHDIGI_BUILD_APP": "ON", "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "macos-app", "configurePreset": "macos-app" }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+
+add_library(shdigi_core STATIC
+  src/QsoMessagePlan.cpp
+  src/QsoSequencer.cpp
+  src/RadioCapabilities.cpp
+  src/TxAudioLevel.cpp
+  src/TxSafetyArbiter.cpp
+  src/TxSequencer.cpp
+  src/TxRoute.cpp)
+
+target_include_directories(shdigi_core PUBLIC include)
+
+if(MSVC)
+  target_compile_options(shdigi_core PRIVATE /W4 /WX)
+else()
+  target_compile_options(shdigi_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()

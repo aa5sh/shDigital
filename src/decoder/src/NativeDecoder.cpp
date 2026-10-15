@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "shdigi/decoder/NativeDecoder.hpp"
+
+#include "ShDigiDecoderCore.h"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace shdigi {
+namespace {
+
+int nativeMode(const DigitalMode mode) {
+  return mode == DigitalMode::ft4 ? SHDIGI_DECODER_MODE_FT4
+                                  : SHDIGI_DECODER_MODE_FT8;
+}
+
+template <std::size_t Size>
+std::string fixedString(const char (&value)[Size]) {
+  const auto end = std::find(value, value + Size, '\0');
+  return {value, end};
+}
+
+}  // namespace
+
+NativeDecoder::NativeDecoder() {
+  if (shdigi_decoder_abi_version() != SHDIGI_DECODER_ABI_VERSION) {
+    throw std::runtime_error("ShDigiDecoderCore ABI mismatch");
+  }
+}
+
+DecodeBatch NativeDecoder::decode(const DecodeRequest& request) const {
+  DecodeBatch batch{.receiver = request.receiver,
+                    .windowSequence = request.windowSequence,
+                    .slotStartEpochNanoseconds =
+                        request.slotStartEpochNanoseconds,
+                    .mode = request.mode,
+                    .status = 0,
+                    .candidatesExamined = 0,
+                    .messages = {},
+                    .error = {}};
+  if (request.receiver.empty() || request.maximumResults == 0 ||
+      request.minimumFrequencyHz >= request.maximumFrequencyHz) {
+    batch.status = SHDIGI_DECODER_INVALID_ARGUMENT;
+    batch.error = "invalid decode request";
+    return batch;
+  }
+
+  ShDigiWindowDecodeConfig config{};
+  batch.status = shdigi_decoder_default_window_decode_config(
+      nativeMode(request.mode), &config);
+  if (batch.status != SHDIGI_DECODER_OK) {
+    batch.error = shdigi_decoder_status_string(batch.status);
+    return batch;
+  }
+  config.minimum_frequency_hz = request.minimumFrequencyHz;
+  config.maximum_frequency_hz = request.maximumFrequencyHz;
+
+  std::vector<ShDigiWindowDecodeResult> nativeResults(request.maximumResults);
+  std::uint32_t written = 0;
+  batch.status = shdigi_decoder_decode_window_f32(
+      request.samples.data(), request.samples.size(), &config,
+      nativeResults.data(), nativeResults.size(),
+      sizeof(ShDigiWindowDecodeResult), &written, &batch.candidatesExamined);
+  if (batch.status < 0) {
+    batch.error = shdigi_decoder_status_string(batch.status);
+    return batch;
+  }
+
+  batch.messages.reserve(written);
+  for (std::uint32_t index = 0; index < written; ++index) {
+    const auto& result = nativeResults[index];
+    batch.messages.push_back({.text = fixedString(result.text),
+                              .call1 = fixedString(result.call1),
+                              .call2 = fixedString(result.call2),
+                              .grid = fixedString(result.grid),
+                              .exchange = fixedString(result.exchange),
+                              .frequencyHz = result.center_frequency_hz,
+                              .deltaTimeSeconds = result.delta_time_seconds,
+                              .estimatedSnrDb = result.estimated_snr_db,
+                              .syncScore = result.sync_score,
+                              .flags = result.flags,
+                              .reportDb = result.report_db});
+  }
+  return batch;
+}
+
+}  // namespace shdigi

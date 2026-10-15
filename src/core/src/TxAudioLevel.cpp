@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "shdigi/core/TxAudioLevel.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace shdigi {
+
+int validTxAudioLevel(const int percent) {
+  return std::clamp(percent, 1, 100);
+}
+
+double txAudioGain(const int percent) {
+  const auto normalized = static_cast<double>(validTxAudioLevel(percent)) / 100.0;
+  return normalized * normalized * normalized;
+}
+
+int nextK4TxAudioLevel(const int currentPercent, const int peakAlc) {
+  const auto current = validTxAudioLevel(currentPercent);
+  if (peakAlc > 5) return validTxAudioLevel(current - 3);
+  if (peakAlc < 4) return validTxAudioLevel(current + 2);
+  return current;
+}
+
+bool amateurEmissionAllowed(const std::uint64_t dialHz,
+                            const std::uint32_t audioHz) {
+  const auto low = static_cast<double>(dialHz) + audioHz - 25.0;
+  const auto high = static_cast<double>(dialHz) + audioHz + 75.0;
+  constexpr std::pair<double, double> bands[] = {
+      {1'800'000, 2'000'000}, {3'500'000, 4'000'000},
+      {5'000'000, 5'500'000}, {7'000'000, 7'300'000},
+      {10'000'000, 10'200'000}, {14'000'000, 14'350'000},
+      {18'068'000, 18'168'000}, {21'000'000, 21'450'000},
+      {24'890'000, 24'990'000}, {28'000'000, 29'700'000},
+      {50'000'000, 54'000'000}, {144'000'000, 148'000'000}};
+  return std::ranges::any_of(bands, [low, high](const auto& band) {
+    return low >= band.first && high <= band.second;
+  });
+}
+
+}  // namespace shdigi

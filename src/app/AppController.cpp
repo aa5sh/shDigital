@@ -1,0 +1,1588 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "AppController.hpp"
+
+#include "shdigi/radios/k4/K4CatCodec.hpp"
+#include "shdigi/ftx/MessageEncoder.hpp"
+#include "shdigi/ftx/WaveformGenerator.hpp"
+
+#include <QDateTime>
+#include <QSettings>
+#include <QTimeZone>
+#include <QUuid>
+#include <QRegularExpression>
+
+#include <algorithm>
+#include <chrono>
+#include <complex>
+#include <numbers>
+#include <cmath>
+#include <cstdint>
+#include <span>
+#include <utility>
+
+AppController::AppController(QObject* parent, const QString& databasePath)
+    : QObject(parent), stationStore_(this, databasePath), countries_(this), wsjtUdp_(this), mainDecodes_(this), subDecodes_(this) {
+  mainDecodeMode_ = digitalMode(savedMainMode());
+  subDecodeMode_ = digitalMode(savedSubMode());
+  pipeline_.setMainMode(mainDecodeMode_);
+  pipeline_.setSubMode(subDecodeMode_);
+  auto lookup = [this](const QString& call, qint64 utc) { return countries_.lookup(call, utc).value("country").toString(); };
+  mainDecodes_.setCountryLookup(lookup);
+  subDecodes_.setCountryLookup(lookup);
+  connect(&countries_, &CountryDatabase::changed, this, [this] {
+    mainDecodes_.refreshCountries(); subDecodes_.refreshCountries(); emit selectionChanged();
+  });
+  stationCallsign_ = QSettings().value(QStringLiteral("station/callsign"))
+                         .toString().trimmed().toUpper();
+  stationGrid_ = QSettings().value(QStringLiteral("station/grid"))
+                     .toString().trimmed().toUpper();
+  txAudioLevelPercent_ = shdigi::validTxAudioLevel(
+      QSettings().value(QStringLiteral("tx/audioLevelPercent"), 20).toInt());
+  const QSettings settings;
+  subEnabled_ = settings.value("display/subEnabled", true).toBool();
+  if (profileLayout().contains("subEnabled")) subEnabled_ = profileLayout().value("subEnabled").toBool();
+  pipeline_.setSubEnabled(subEnabled_);
+  calibratedPeakAlc_ = settings.value(QStringLiteral("tx/calibratedPeakAlc"), 0).toInt();
+  calibratedAtMilliseconds_ = settings.value(
+      QStringLiteral("tx/calibratedAtMilliseconds"), 0).toLongLong();
+  calibratedHost_ = settings.value(QStringLiteral("tx/calibratedHost")).toString();
+  if (stationStore_.profiles().size() == 1 &&
+      stationStore_.activeProfile().value("calibration").toMap().isEmpty() && calibratedAtMilliseconds_ > 0)
+    saveRadioCalibration();
+  loadRadioCalibration();
+  wsjtUdpEnabled_ = settings.value(QStringLiteral("wsjtUdp/enabled"), false).toBool();
+  wsjtUdpHost_ = settings.value(QStringLiteral("wsjtUdp/host"),
+                                QStringLiteral("127.0.0.1")).toString();
+  wsjtUdpPort_ = settings.value(QStringLiteral("wsjtUdp/port"), 2237).toInt();
+  maximumCallAttempts_ = std::clamp(
+      settings.value(QStringLiteral("qso/callAttempts"), 3).toInt(), 1, 10);
+  wsjtUdp_.configure(wsjtUdpEnabled_, wsjtUdpHost_,
+                     static_cast<quint16>(wsjtUdpPort_));
+  connect(&wsjtUdp_, &shdigi::wsjt::UdpReporter::error, this,
+          [this](const QString& detail) {
+    errorText_ = detail;
+    emit errorTextChanged();
+  });
+  decodePollTimer_.setInterval(50);
+  connect(this, &AppController::selectionChanged,
+          this, &AppController::txWorkflowChanged);
+  connect(this, &AppController::benchSafetyChanged,
+          this, &AppController::txWorkflowChanged);
+  connect(this, &AppController::onAirSafetyChanged,
+          this, &AppController::txWorkflowChanged);
+  connect(this, &AppController::txPreviewChanged,
+          this, &AppController::txWorkflowChanged);
+  connect(this, &AppController::txAudioLevelChanged,
+          this, &AppController::txWorkflowChanged);
+  connect(&decodePollTimer_, &QTimer::timeout, this, &AppController::pollDecodes);
+  decodePollTimer_.start();
+
+  connect(&session_, &shdigi::k4::NetworkSession::stateChanged, this,
+          [this](const auto state) {
+    connectionState_ = stateName(state);
+    if (state != shdigi::k4::NetworkSession::State::ready) haltTx();
+    emit connectionStateChanged();
+  });
+  connect(&session_, &shdigi::k4::NetworkSession::ready, this, [this] {
+    errorText_.clear();
+    emit errorTextChanged();
+  });
+  connect(&session_, &shdigi::k4::NetworkSession::failed, this,
+          [this](const QString& detail) {
+    errorText_ = detail;
+    emit errorTextChanged();
+  });
+  connect(&session_, &shdigi::k4::NetworkSession::catResponse,
+          this, &AppController::handleCat);
+  connect(&session_, &shdigi::k4::NetworkSession::audioPayload, this,
+          [this](const QByteArray& payload) {
+    ++audioPackets_;
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(payload.constData());
+    auto result = pipeline_.ingest(
+        std::span(bytes, static_cast<std::size_t>(payload.size())),
+        QDateTime::currentMSecsSinceEpoch() * 1'000'000LL);
+    if (!result) {
+      errorText_ = QString::fromStdString(result.audioError);
+      emit errorTextChanged();
+    } else {
+      updateSpectrum(true, result.mainAudio);
+      if (subEnabled_) updateSpectrum(false, result.subAudio);
+      if (result.audioDiscontinuity)
+        droppedPackets_ += result.droppedAudioPackets;
+      if (result.main.decode)
+        pending_.push_back({std::move(*result.main.decode), generation_,
+                            mainModeGeneration_, true});
+      if (result.sub.decode)
+        pending_.push_back({std::move(*result.sub.decode), generation_,
+                            subModeGeneration_, false});
+    }
+    emit streamHealthChanged();
+  });
+}
+
+AppController::~AppController() {
+  session_.disconnectFromRadio();
+  decoder_.shutdown();
+}
+
+QString AppController::savedHost() const {
+  return stationStore_.activeProfile().value("host").toString();
+}
+
+int AppController::savedPort() const {
+  return stationStore_.activeProfile().value("port", 9205).toInt();
+}
+
+QString AppController::selectedDialFrequency() const {
+  if (!decodeSelected_) return {};
+  return selectedMainReceiver_ ? mainFrequency_ : subFrequency_;
+}
+
+QString AppController::selectedQsoMessage() const {
+  return qsoMessageIndex_ >= 0 && qsoMessageIndex_ < qsoMessages_.size()
+      ? qsoMessages_[qsoMessageIndex_] : QString{};
+}
+
+QString AppController::qsoSequenceStatus() const {
+  return QString::fromStdString(qsoSequencer_.status()) +
+      (qsoLogSaved_ && qsoSequencer_.state() == shdigi::QsoSequenceState::complete ? " · logged" : "");
+}
+
+bool AppController::txPreviewRunning() const {
+  return txPreview_.state() == shdigi::TxSequenceState::waiting ||
+         txPreview_.state() == shdigi::TxSequenceState::active;
+}
+
+QString AppController::txPreviewStatus() const {
+  using State = shdigi::TxSequenceState;
+  const auto state = txPreview_.state();
+  if (state == State::idle) return QStringLiteral("Dry run ready — no RF");
+  if (state == State::cancelled) return QStringLiteral("Dry run cancelled — no RF");
+  if (state == State::complete) return QStringLiteral("Dry run complete — no RF");
+  const auto& plan = *txPreview_.plan();
+  const auto slotDuration = plan.route.mode == shdigi::DigitalMode::ft4
+      ? 7'500'000'000LL : 15'000'000'000LL;
+  const auto slotIndex = plan.slotStartEpochNanoseconds / slotDuration;
+  const auto parity = ((slotIndex % 2) + 2) % 2 == 0
+      ? QStringLiteral("even") : QStringLiteral("odd");
+  const auto remaining = static_cast<double>(txPreview_.nanosecondsUntilTransition(
+      QDateTime::currentMSecsSinceEpoch() * 1'000'000LL)) / 1.0e9;
+  const auto packets = QStringLiteral("%1/%2 packets · sink off")
+      .arg(txPreviewPacketsConsumed_).arg(txPreviewPackets_.size());
+  if (state == State::waiting)
+    return QStringLiteral("Waiting for %1 slot: %2 s · %3")
+        .arg(parity).arg(remaining, 0, 'f', 1).arg(packets);
+  return QStringLiteral("Simulated TX (%1) %2 s · %3")
+      .arg(parity).arg(remaining, 0, 'f', 1).arg(packets);
+}
+
+bool AppController::routeTestRunning() const {
+  return routeTestPhase_ == RouteTestPhase::preparing ||
+         routeTestPhase_ == RouteTestPhase::holding ||
+         routeTestPhase_ == RouteTestPhase::restoring;
+}
+
+QString AppController::routeTestStatus() const {
+  switch (routeTestPhase_) {
+    case RouteTestPhase::preparing: return QStringLiteral("Confirming route…");
+    case RouteTestPhase::holding: return QStringLiteral("Route confirmed — no PTT");
+    case RouteTestPhase::restoring: return QStringLiteral("Restoring radio…");
+    case RouteTestPhase::complete: return QStringLiteral("Route restored");
+    case RouteTestPhase::fault: return QStringLiteral("Route test failed");
+    case RouteTestPhase::idle: return QStringLiteral("Test route");
+  }
+  return {};
+}
+
+bool AppController::txSafetyArmed() const {
+  return txSafety_.state() == shdigi::TxSafetyState::armed ||
+         txSafety_.state() == shdigi::TxSafetyState::streaming;
+}
+
+QString AppController::txSafetyStatus() const {
+  if (txSafety_.state() == shdigi::TxSafetyState::streaming)
+    return txOnAirPhysical_ ? QStringLiteral("K4 ON AIR · %1 W")
+                                 .arg(exactPowerWatts_, 0, 'f', 1)
+         : txBenchPhysical_ ? QStringLiteral("K4 TEST TX · 0 W")
+                            : QStringLiteral("SIM TX · guarded mock sink");
+  if (txSafetyArmed()) return QStringLiteral("ARMED · mock sink only");
+  if (!txSafety_.failures().empty()) {
+    QStringList failures;
+    for (const auto failure : txSafety_.failures())
+      failures.push_back(QString::fromStdString(shdigi::txGuardFailureText(failure)));
+    return QStringLiteral("TX locked · ") + failures.join(QStringLiteral(", "));
+  }
+  return QStringLiteral("TX locked · guarded mock sink");
+}
+
+QString AppController::txAlcStatus() const {
+  const auto meter = benchAlcReports_ > 0
+      ? QStringLiteral("ALC %1/7").arg(benchPeakAlc_)
+      : QStringLiteral("ALC —");
+  if (txLevelResult_.isEmpty())
+    return QStringLiteral("TX %1% · %2").arg(txAudioLevelPercent_).arg(meter);
+  return QStringLiteral("TX %1% · %2 · %3")
+      .arg(txAudioLevelPercent_).arg(meter, txLevelResult_);
+}
+
+void AppController::setTxAudioLevel(const int percent) {
+  if (txPreviewRunning()) return;
+  const auto level = shdigi::validTxAudioLevel(percent);
+  if (level == txAudioLevelPercent_) return;
+  haltTx();
+  txAudioLevelPercent_ = level;
+  calibratedPeakAlc_ = 0;
+  calibratedAtMilliseconds_ = 0;
+  calibratedHost_.clear();
+  txLevelResult_ = QStringLiteral("manual");
+  QSettings().setValue(QStringLiteral("tx/audioLevelPercent"), level);
+  QSettings().remove(QStringLiteral("tx/calibratedPeakAlc"));
+  QSettings().remove(QStringLiteral("tx/calibratedAtMilliseconds"));
+  QSettings().remove(QStringLiteral("tx/calibratedHost"));
+  saveRadioCalibration();
+  emit txAudioLevelChanged();
+  emit onAirSafetyChanged();
+}
+
+bool AppController::benchCanConfirm() const {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  return connected() && testModeEnabled_ && exactPowerWatts_ == 0.0 &&
+         testModeTelemetryMilliseconds_ > 0 &&
+         powerTelemetryMilliseconds_ > 0 &&
+         now - testModeTelemetryMilliseconds_ <= 2500 &&
+         now - powerTelemetryMilliseconds_ <= 2500;
+}
+
+bool AppController::benchConfirmed() const {
+  return benchCanConfirm() && benchConfirmationMilliseconds_ > 0 &&
+         QDateTime::currentMSecsSinceEpoch() - benchConfirmationMilliseconds_ <=
+             10 * 60 * 1000;
+}
+
+QString AppController::benchSafetyStatus() const {
+  if (benchConfirmed()) return QStringLiteral("BENCH READY · TEST · 0 W");
+  if (!connected()) return QStringLiteral("Bench locked · radio offline");
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (testModeTelemetryMilliseconds_ == 0 ||
+      now - testModeTelemetryMilliseconds_ > 2500)
+    return QStringLiteral("Bench locked · TEST mode unknown");
+  if (!testModeEnabled_) return QStringLiteral("Bench locked · TEST mode off");
+  if (powerTelemetryMilliseconds_ == 0 ||
+      now - powerTelemetryMilliseconds_ > 2500)
+    return QStringLiteral("Bench locked · power unknown");
+  if (exactPowerWatts_ != 0.0)
+    return QStringLiteral("Bench locked · set K4 power to 0 W");
+  return QStringLiteral("TEST · 0 W · confirmation required");
+}
+
+bool AppController::onAirCanConfirm() const {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  auto safety = txSafetySnapshot();
+  safety.maximumPowerWatts = 100;
+  return txCalibrationCurrent() && !testModeEnabled_ &&
+         testModeTelemetryMilliseconds_ > 0 &&
+         now - testModeTelemetryMilliseconds_ <= 2500 &&
+         exactPowerWatts_ > 0.0 && exactPowerWatts_ <= 100.0 &&
+         shdigi::amateurEmissionAllowed(selectedDialFrequencyHz_,
+                                        selectedAudioFrequencyHz_) &&
+         shdigi::evaluateTxGuards(safety).empty();
+}
+
+bool AppController::txCalibrationCurrent() const {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  return calibratedPeakAlc_ >= 4 && calibratedPeakAlc_ <= 5 &&
+      calibratedHost_ == savedHost() && calibratedAtMilliseconds_ > 0 &&
+      now - calibratedAtMilliseconds_ <= 30LL * 24 * 60 * 60 * 1000;
+}
+
+QString AppController::txWorkflowAction() const {
+  if (automaticQso()) return QStringLiteral("Stop auto QSO");
+  if (txPreviewRunning()) return autoCalibrationRunning_
+      ? QStringLiteral("Cancel calibration") : QStringLiteral("Cancel TX");
+  if (!decodeSelected_) return QStringLiteral("Select a decode");
+  if (!txCalibrationCurrent()) return QStringLiteral("Calibrate");
+  if (!onAirCanConfirm()) return QStringLiteral("Prepare TX");
+  return QStringLiteral("Transmit");
+}
+
+QString AppController::txWorkflowStatus() const {
+  if (autoCalibrationRunning_)
+    return QStringLiteral("Automatic TEST calibration · pass %1/8 · %2")
+        .arg(autoCalibrationPass_).arg(txAlcStatus());
+  if (!decodeSelected_) return QStringLiteral("Select a decoded station");
+  if (!txCalibrationCurrent()) return benchSafetyStatus();
+  return onAirSafetyStatus();
+}
+
+void AppController::startAutomaticCalibrationPass() {
+  if (!autoCalibrationRunning_ || !benchConfirmed() || txPreviewRunning()) return;
+  if (++autoCalibrationPass_ > 8) {
+    autoCalibrationRunning_ = false;
+    errorText_ = QStringLiteral("Automatic calibration did not reach ALC 4–5 after 8 passes.");
+    emit errorTextChanged();
+    emit txWorkflowChanged();
+    return;
+  }
+  if (!txSafetyArmed()) toggleTxSafetyArm();
+  if (!txSafetyArmed()) {
+    autoCalibrationRunning_ = false;
+    errorText_ = QStringLiteral("Calibration could not arm: ") + txSafetyStatus();
+    emit errorTextChanged();
+    emit txWorkflowChanged();
+    return;
+  }
+  startBenchTransmission();
+  emit txWorkflowChanged();
+}
+
+void AppController::startTxWorkflow() {
+  if (automaticQso()) { haltTx(); return; }
+  if (txPreviewRunning()) {
+    autoCalibrationRunning_ = false;
+    cancelTxPreview();
+    emit txWorkflowChanged();
+    return;
+  }
+  if (!decodeSelected_) return;
+  if (!txCalibrationCurrent()) {
+    if (!benchConfirmed()) {
+      prepareBenchTest();
+      emit txWorkflowChanged();
+      return;
+    }
+    autoCalibrationRunning_ = true;
+    autoCalibrationPass_ = 0;
+    startAutomaticCalibrationPass();
+    return;
+  }
+  if (!onAirCanConfirm()) prepareOnAir();
+  else startOnAirTransmission();
+  emit txWorkflowChanged();
+}
+
+bool AppController::onAirConfirmed() const {
+  return onAirCanConfirm();
+}
+
+QString AppController::onAirSafetyStatus() const {
+  if (onAirConfirmed()) return QStringLiteral("ON-AIR READY · %1 W")
+      .arg(exactPowerWatts_, 0, 'f', 1);
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (!connected()) return QStringLiteral("On-air locked · radio offline");
+  if (testModeTelemetryMilliseconds_ == 0 ||
+      now - testModeTelemetryMilliseconds_ > 2500)
+    return QStringLiteral("On-air locked · TEST state unknown");
+  if (testModeEnabled_) return QStringLiteral("On-air locked · exit TEST mode");
+  if (calibratedPeakAlc_ < 4 || calibratedPeakAlc_ > 5 ||
+      calibratedHost_ != savedHost() || calibratedAtMilliseconds_ == 0 ||
+      now - calibratedAtMilliseconds_ > 30LL * 24 * 60 * 60 * 1000)
+    return QStringLiteral("On-air locked · run ALC 4–5 TEST calibration");
+  if (powerTelemetryMilliseconds_ == 0 ||
+      now - powerTelemetryMilliseconds_ > 2500)
+    return QStringLiteral("On-air locked · power unknown");
+  if (exactPowerWatts_ <= 0.0 || exactPowerWatts_ > 100.0)
+    return QStringLiteral("On-air locked · set radio power to 1–100 W");
+  if (!decodeSelected_)
+    return QStringLiteral("On-air locked · select a decode");
+  if (!shdigi::amateurEmissionAllowed(selectedDialFrequencyHz_,
+                                      selectedAudioFrequencyHz_))
+    return QStringLiteral("On-air locked · emission outside band");
+  auto safety = txSafetySnapshot();
+  safety.maximumPowerWatts = 100;
+  const auto failures = shdigi::evaluateTxGuards(safety);
+  if (!failures.empty()) return QStringLiteral("On-air locked · ") +
+      QString::fromStdString(shdigi::txGuardFailureText(failures.front()));
+  return QStringLiteral("ON-AIR READY · %1 W").arg(exactPowerWatts_, 0, 'f', 1);
+}
+
+void AppController::prepareOnAir() {
+  haltTx();
+  benchConfirmationMilliseconds_ = 0;
+  if (!session_.requestOnAirMode()) {
+    errorText_ = QStringLiteral("Connect the K4 before preparing on-air operation.");
+    emit errorTextChanged();
+  }
+  emit benchSafetyChanged();
+  emit onAirSafetyChanged();
+}
+
+void AppController::confirmOnAir() {
+  // Retained for older QML builds; on-air readiness is telemetry-driven.
+}
+
+void AppController::prepareBenchTest() {
+  benchConfirmationMilliseconds_ = 0;
+  if (!session_.requestBenchTestMode()) {
+    errorText_ = QStringLiteral("Connect the K4 before preparing a bench test.");
+    emit errorTextChanged();
+  }
+  emit benchSafetyChanged();
+}
+
+void AppController::confirmBenchTest() {
+  if (!benchCanConfirm()) return;
+  benchConfirmationMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+  emit benchSafetyChanged();
+  autoCalibrationRunning_ = true;
+  autoCalibrationPass_ = 0;
+  startAutomaticCalibrationPass();
+}
+
+void AppController::startBenchTransmission() {
+  if (!benchConfirmed() || txSafety_.state() != shdigi::TxSafetyState::armed ||
+      txPreviewRunning()) return;
+  txBenchPhysical_ = true;
+  benchPeakAlc_ = 0;
+  benchAlcReports_ = 0;
+  txLevelResult_.clear();
+  emit txAudioLevelChanged();
+  startTxPreview();
+  if (!txPreviewRunning()) txBenchPhysical_ = false;
+  emit txPreviewChanged();
+}
+
+void AppController::startOnAirTransmission() {
+  if (txPreviewRunning()) return;
+  if (!onAirCanConfirm()) {
+    if (automaticQso()) {
+      qsoSequencer_.stopAutomatic();
+      errorText_ = QStringLiteral("Auto QSO stopped: ") + onAirSafetyStatus();
+      emit errorTextChanged();
+      emit qsoMessagePlanChanged();
+      emit txWorkflowChanged();
+    }
+    return;
+  }
+  if (!txSafetyArmed()) toggleTxSafetyArm();
+  if (!txSafetyArmed()) {
+    qsoSequencer_.stopAutomatic();
+    emit qsoMessagePlanChanged();
+    errorText_ = QStringLiteral("On-air transmission could not arm: ") +
+                 txSafetyStatus();
+    emit errorTextChanged();
+    return;
+  }
+  txOnAirPhysical_ = true;
+  startTxPreview();
+  if (!txPreviewRunning()) {
+    txOnAirPhysical_ = false;
+    qsoSequencer_.stopAutomatic();
+  } else if (!automaticQso()) {
+    qsoSequencer_.selectMessage(qsoMessageIndex_);
+    qsoSequencer_.enableAutomatic(maximumCallAttempts_);
+  }
+  emit qsoMessagePlanChanged();
+  emit txPreviewChanged();
+}
+
+bool AppController::connected() const {
+  return session_.state() == shdigi::k4::NetworkSession::State::ready;
+}
+
+shdigi::DigitalMode AppController::digitalMode(const QString& mode) {
+  return mode.compare(QStringLiteral("FT4"), Qt::CaseInsensitive) == 0
+      ? shdigi::DigitalMode::ft4 : shdigi::DigitalMode::ft8;
+}
+
+QString AppController::stateName(const shdigi::k4::NetworkSession::State state) {
+  using State = shdigi::k4::NetworkSession::State;
+  switch (state) {
+    case State::disconnected: return QStringLiteral("Disconnected");
+    case State::connecting: return QStringLiteral("Connecting");
+    case State::authenticating: return QStringLiteral("Authenticating");
+    case State::initializing: return QStringLiteral("Initializing");
+    case State::ready: return QStringLiteral("Connected");
+    case State::error: return QStringLiteral("Error");
+  }
+  return QStringLiteral("Unknown");
+}
+
+QString AppController::formatFrequency(const QString& digits) {
+  bool ok = false;
+  const auto hz = digits.toULongLong(&ok);
+  if (!ok) return QStringLiteral("—");
+  return QString::number(static_cast<double>(hz) / 1'000'000.0, 'f', 6) +
+         QStringLiteral(" MHz");
+}
+
+void AppController::connectK4(const QString& host, const int port,
+                              const QString& password,
+                              const QString& mainMode,
+                              const QString& subMode) {
+  if (host.trimmed().isEmpty() || port < 1 || port > 65'535 ||
+      password.isEmpty()) {
+    errorText_ = QStringLiteral("Host, port, and temporary K4 password are required.");
+    emit errorTextChanged();
+    return;
+  }
+  if (session_.state() != shdigi::k4::NetworkSession::State::disconnected &&
+      session_.state() != shdigi::k4::NetworkSession::State::error) return;
+  if (stationStore_.activeProfile().value("radioType").toString() != "Elecraft K4" ||
+      stationStore_.activeProfile().value("connectionMethod").toString() != "Network") {
+    errorText_ = "This profile is saved for future radio support; only Elecraft K4 is currently connectable.";
+    emit errorTextChanged(); return;
+  }
+  auto profile = stationStore_.activeProfile();
+  profile["host"] = host.trimmed(); profile["port"] = port; profile["password"] = password;
+  profile["mainMode"] = mainMode; profile["subMode"] = subMode;
+  stationStore_.saveProfile(profile);
+  ++generation_;
+  ++mainModeGeneration_;
+  ++subModeGeneration_;
+  pipeline_.reset();
+  mainDecodeMode_ = digitalMode(mainMode);
+  subDecodeMode_ = digitalMode(subMode);
+  pipeline_.setMainMode(mainDecodeMode_);
+  pipeline_.setSubMode(subDecodeMode_);
+  resetSessionData();
+  QSettings settings;
+  settings.setValue(QStringLiteral("k4/host"), host.trimmed());
+  settings.setValue(QStringLiteral("k4/port"), port);
+  session_.connectToRadio(host.trimmed(), static_cast<quint16>(port), password);
+  emit passwordConsumed();
+}
+
+void AppController::disconnectK4() {
+  haltTx();
+  benchConfirmationMilliseconds_ = 0;
+  cancelTxPreview();
+  ++generation_;
+  session_.disconnectFromRadio();
+  pipeline_.reset();
+  clearSelection();
+}
+
+void AppController::setMainDecodeMode(const QString& mode) {
+  ++mainModeGeneration_;
+  mainDecodeMode_ = digitalMode(mode);
+  pipeline_.setMainMode(mainDecodeMode_);
+  if (decodeSelected_ && selectedMainReceiver_) clearSelection();
+}
+
+void AppController::setSubDecodeMode(const QString& mode) {
+  ++subModeGeneration_;
+  subDecodeMode_ = digitalMode(mode);
+  pipeline_.setSubMode(subDecodeMode_);
+  if (decodeSelected_ && !selectedMainReceiver_) clearSelection();
+}
+
+void AppController::setStationIdentity(const QString& callsign,
+                                       const QString& grid) {
+  const auto normalizedCall = callsign.trimmed().toUpper();
+  const auto normalizedGrid = grid.trimmed().toUpper();
+  if (normalizedCall == stationCallsign_ && normalizedGrid == stationGrid_) return;
+  haltTx();
+  stationCallsign_ = normalizedCall;
+  stationGrid_ = normalizedGrid;
+  QSettings settings;
+  settings.setValue(QStringLiteral("station/callsign"), stationCallsign_);
+  settings.setValue(QStringLiteral("station/grid"), stationGrid_);
+  emit stationIdentityChanged();
+  rebuildQsoMessagePlan();
+}
+
+void AppController::setWsjtUdpSettings(const bool enabled, const QString& host,
+                                       const int port) {
+  const auto normalizedHost = host.trimmed();
+  if (normalizedHost.isEmpty() || port < 1 || port > 65535) {
+    errorText_ = QStringLiteral("Enter a valid WSJT-X UDP address and port.");
+    emit errorTextChanged();
+    return;
+  }
+  wsjtUdpEnabled_ = enabled;
+  wsjtUdpHost_ = normalizedHost;
+  wsjtUdpPort_ = port;
+  QSettings settings;
+  settings.setValue(QStringLiteral("wsjtUdp/enabled"), enabled);
+  settings.setValue(QStringLiteral("wsjtUdp/host"), wsjtUdpHost_);
+  settings.setValue(QStringLiteral("wsjtUdp/port"), wsjtUdpPort_);
+  wsjtUdp_.configure(enabled, wsjtUdpHost_, static_cast<quint16>(wsjtUdpPort_));
+  emit wsjtUdpSettingsChanged();
+}
+
+void AppController::setCallAttempts(const int callAttempts) {
+  maximumCallAttempts_ = std::clamp(callAttempts, 1, 10);
+  QSettings settings;
+  settings.setValue(QStringLiteral("qso/callAttempts"), maximumCallAttempts_);
+  emit operatingSettingsChanged();
+  emit onAirSafetyChanged();
+  emit txWorkflowChanged();
+}
+
+void AppController::selectDecode(const bool mainReceiver, const int row) {
+  const auto selected = mainReceiver ? mainDecodes_.selectionAt(row)
+                                     : subDecodes_.selectionAt(row);
+  if (!selected) return;
+  haltTx();
+  if (txPreviewRunning()) cancelTxPreview();
+  mainDecodes_.setSelectedRow(mainReceiver ? row : -1);
+  subDecodes_.setSelectedRow(mainReceiver ? -1 : row);
+  selectedMainReceiver_ = mainReceiver;
+  selectedReceiver_ = mainReceiver ? QStringLiteral("Main / VFO A")
+                                   : QStringLiteral("Sub / VFO B");
+  selectedTxRoute_ = mainReceiver ? QStringLiteral("VFO A")
+                                  : QStringLiteral("VFO B");
+  selectedTarget_ = targetCall(selected->message);
+  selectedMessage_ = QString::fromStdString(selected->message.text);
+  selectedSnrDb_ = selected->message.estimatedSnrDb;
+  selectedRxSlotEpochNanoseconds_ = selected->slotMilliseconds * 1'000'000LL;
+  selectedDialFrequencyHz_ = mainReceiver ? mainFrequencyHz_ : subFrequencyHz_;
+  selectedAudioFrequencyHz_ = static_cast<std::uint32_t>(std::lround(
+      std::max(0.0F, selected->message.frequencyHz)));
+  selectedAudioFrequency_ =
+      QString::number(selected->message.frequencyHz, 'f', 0) +
+      QStringLiteral(" Hz");
+  decodeSelected_ = true;
+  rebuildQsoMessagePlan();
+  qsoLogSaved_ = false;
+  qsoLogDraft_ = {{"eventKey", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+      {"call", selectedTarget_}, {"grid", QString::fromStdString(selected->message.grid)},
+      {"stationCall", stationCallsign_}, {"stationGrid", stationGrid_},
+      {"mode", (mainReceiver ? mainDecodeMode_ : subDecodeMode_) == shdigi::DigitalMode::ft4 ? "FT4" : "FT8"},
+      {"frequencyHz", static_cast<qulonglong>(selectedDialFrequencyHz_ + selectedAudioFrequencyHz_)},
+      {"dialFrequencyHz", static_cast<qulonglong>(selectedDialFrequencyHz_)},
+      {"audioFrequencyHz", selectedAudioFrequencyHz_}, {"started", 0}, {"ended", 0},
+      {"profileId", stationStore_.activeProfile().value("id")}};
+  captureQsoReply(selectedMessage_);
+  emit logDraftChanged();
+  emit selectionChanged();
+  emit onAirSafetyChanged();
+  if (!txCalibrationCurrent()) prepareBenchTest();
+}
+
+void AppController::clearSelection() {
+  haltTx();
+  if (txPreviewRunning()) cancelTxPreview();
+  mainDecodes_.setSelectedRow(-1);
+  subDecodes_.setSelectedRow(-1);
+  decodeSelected_ = false;
+  selectedMainReceiver_ = false;
+  selectedReceiver_.clear();
+  selectedTarget_.clear();
+  selectedMessage_.clear();
+  selectedAudioFrequency_.clear();
+  selectedTxRoute_.clear();
+  selectedSnrDb_ = 0.0F;
+  selectedDialFrequencyHz_ = 0;
+  selectedAudioFrequencyHz_ = 0;
+  selectedRxSlotEpochNanoseconds_ = 0;
+  qsoMessages_.clear();
+  qsoMessageIndex_ = -1;
+  qsoSequencer_.reset();
+  emit qsoMessagePlanChanged();
+  emit selectionChanged();
+  emit onAirSafetyChanged();
+}
+
+void AppController::setQsoMessageIndex(const int index) {
+  if (index < 0 || index >= qsoMessages_.size() || index == qsoMessageIndex_)
+    return;
+  if (txPreviewRunning()) cancelTxPreview();
+  haltTx();
+  qsoMessageIndex_ = index;
+  qsoSequencer_.selectMessage(index);
+  emit qsoMessagePlanChanged();
+  emit onAirSafetyChanged();
+}
+
+void AppController::startTxPreview() {
+  if (routeTestRunning()) return;
+  if (!connected() || !decodeSelected_ || selectedQsoMessage().isEmpty() ||
+      selectedRxSlotEpochNanoseconds_ == 0) {
+    errorText_ = QStringLiteral(
+        "Connect, select a decode, and set your callsign/grid before previewing TX.");
+    emit errorTextChanged();
+    return;
+  }
+  const shdigi::RadioCapabilities capabilities{
+      .receivers = {{"main", "Main/A", shdigi::ReceiverRole::main},
+                    {"sub", "Sub/B", shdigi::ReceiverRole::sub}},
+      .independentReceiverTuning = true,
+      .networkRxAudio = true,
+      .networkTxAudio = true,
+      .meters = true,
+      .split = true};
+  const shdigi::TxRouteIntent route{
+      .radio = "k4", .receiver = selectedMainReceiver_ ? "main" : "sub",
+      .vfoOrSlice = selectedMainReceiver_ ? "A" : "B",
+      .dialFrequencyHz = selectedDialFrequencyHz_,
+      .audioFrequencyHz = selectedAudioFrequencyHz_,
+      .mode = selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_};
+  if (shdigi::TxRoutePolicy::validate("k4", capabilities, route, false)) {
+    errorText_ = QStringLiteral("The selected decode does not have a safe TX route.");
+    emit errorTextChanged();
+    return;
+  }
+  errorText_.clear();
+  emit errorTextChanged();
+  const auto encoded = shdigi::ftx::encodeMessage(
+      route.mode, selectedQsoMessage().toStdString());
+  if (!encoded.succeeded()) {
+    errorText_ = QString::fromStdString(encoded.error);
+    emit errorTextChanged();
+    return;
+  }
+  auto waveform = shdigi::ftx::generateWaveform(
+      route.mode, encoded.tones, route.audioFrequencyHz,
+      shdigi::txAudioGain(txAudioLevelPercent_));
+  if (waveform.samples.empty()) {
+    errorText_ = QStringLiteral("The selected message did not produce a valid waveform.");
+    emit errorTextChanged();
+    return;
+  }
+  txPreview_.reset();
+  const auto slotDuration = route.mode == shdigi::DigitalMode::ft4
+      ? 7'500'000'000LL : 15'000'000'000LL;
+  const auto rxSlotIndex = selectedRxSlotEpochNanoseconds_ / slotDuration;
+  const int oppositeParity = static_cast<int>(1 - ((rxSlotIndex % 2 + 2) % 2));
+  if (!txPreview_.arm(QDateTime::currentMSecsSinceEpoch() * 1'000'000LL,
+                      route, selectedQsoMessage().toStdString(),
+                      oppositeParity)) {
+    errorText_ = QStringLiteral("The TX timing preview could not be armed.");
+    emit errorTextChanged();
+    return;
+  }
+  // WSJT-X Modulator: FT8 starts at +500 ms; FT4 at +300 ms.
+  // Keep silence in the slot timeline so late starts trim the correct samples.
+  waveform.samples.insert(waveform.samples.begin(),
+      route.mode == shdigi::DigitalMode::ft4 ? 3'600 : 6'000, 0.0F);
+  txPreviewWaveform_ = std::move(waveform.samples);
+  const auto& plan = *txPreview_.plan();
+  const auto firstSample = static_cast<std::size_t>(
+      plan.waveformOffsetNanoseconds * shdigi::ftx::sampleRate /
+      1'000'000'000LL);
+  const shdigi::k4::TxAudioPacketizer packetizer;
+  auto packetized = packetizer.packetize(txPreviewWaveform_, firstSample);
+  if (!packetized.succeeded()) {
+    txPreview_.cancel();
+    txPreviewWaveform_.clear();
+    errorText_ = QString::fromStdString(packetized.error);
+    emit errorTextChanged();
+    emit txPreviewChanged();
+    return;
+  }
+  txPreviewPackets_ = std::move(packetized.packets);
+  txPreviewPacketsConsumed_ = 0;
+  txPreviewGuarded_ = txSafety_.state() == shdigi::TxSafetyState::armed;
+  txPreviewPacketEpochNanoseconds_ = plan.waveformOffsetNanoseconds > 0
+      ? QDateTime::currentMSecsSinceEpoch() * 1'000'000LL
+      : plan.slotStartEpochNanoseconds;
+  emit txPreviewChanged();
+}
+
+shdigi::k4::RouteSnapshot AppController::routeSnapshot() const {
+  return {.frequencyAHz = mainFrequencyHz_,
+          .frequencyBHz = subFrequencyHz_,
+          .modeA = mainModeValue_,
+          .modeB = subModeValue_,
+          .split = splitEnabled_,
+          .complete = mainFrequencyHz_ != 0 && subFrequencyHz_ != 0 &&
+                      mainModeValue_ >= 0 && subModeValue_ >= 0 && splitKnown_};
+}
+
+shdigi::TxSafetySnapshot AppController::txSafetySnapshot() const {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  const auto route = shdigi::TxRouteIntent{
+      .radio = "k4", .receiver = selectedMainReceiver_ ? "main" : "sub",
+      .vfoOrSlice = selectedMainReceiver_ ? "A" : "B",
+      .dialFrequencyHz = selectedDialFrequencyHz_,
+      .audioFrequencyHz = selectedAudioFrequencyHz_,
+      .mode = selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_};
+  const auto encoded = shdigi::ftx::encodeMessage(
+      route.mode, selectedQsoMessage().toStdString());
+  return {.connected = connected(),
+          .telemetryFresh = routeTelemetryMilliseconds_ > 0 &&
+              txTelemetryMilliseconds_ > 0 &&
+              now - routeTelemetryMilliseconds_ <= 2500 &&
+              now - txTelemetryMilliseconds_ <= 2500,
+          .routeConfirmed = shdigi::k4::routeMatches(routeSnapshot(), route),
+          .radioTransmitting = radioTransmitting_,
+          .clockHealthy = QDateTime::currentDateTimeUtc().date().year() >= 2024,
+          .payloadReady = decodeSelected_ && encoded.succeeded(),
+          .powerFresh = powerTelemetryMilliseconds_ > 0 &&
+              now - powerTelemetryMilliseconds_ <= 2500,
+          .powerWatts = powerWatts_,
+          .maximumPowerWatts = 100,
+          .route = route};
+}
+
+void AppController::toggleTxSafetyArm() {
+  if (txSafetyArmed()) {
+    haltTx();
+    return;
+  }
+  if (routeTestRunning() || txPreviewRunning()) return;
+  static_cast<void>(txSafety_.arm(txSafetySnapshot()));
+  emit txSafetyChanged();
+}
+
+void AppController::haltTx() {
+  qsoSequencer_.stopAutomatic();
+  emit qsoMessagePlanChanged();
+  emit txWorkflowChanged();
+  const bool calibrationWasRunning = autoCalibrationRunning_;
+  autoCalibrationRunning_ = false;
+  if (txPreviewGuarded_ && txPreviewRunning()) cancelTxPreview();
+  if (txSafety_.state() == shdigi::TxSafetyState::disarmed) {
+    if (calibrationWasRunning) emit txWorkflowChanged();
+    return;
+  }
+  session_.endBenchAudioStream();
+  txSafety_.halt();
+  // No route or transport is owned yet, so mock restoration is immediate.
+  txSafety_.restorationComplete(true);
+  emit txSafetyChanged();
+  emit txWorkflowChanged();
+}
+
+void AppController::testSelectedRoute() {
+  if (!connected() || !decodeSelected_ || txPreviewRunning() ||
+      routeTestRunning()) return;
+  const shdigi::TxRouteIntent intent{
+      .radio = "k4", .receiver = selectedMainReceiver_ ? "main" : "sub",
+      .vfoOrSlice = selectedMainReceiver_ ? "A" : "B",
+      .dialFrequencyHz = selectedDialFrequencyHz_,
+      .audioFrequencyHz = selectedAudioFrequencyHz_,
+      .mode = selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_};
+  routeTestPlan_ = shdigi::k4::buildRoutePlan(routeSnapshot(), intent);
+  if (!routeTestPlan_.succeeded()) {
+    errorText_ = QString::fromStdString(routeTestPlan_.error);
+    routeTestPhase_ = RouteTestPhase::fault;
+    emit errorTextChanged();
+    emit routeTestChanged();
+    return;
+  }
+  for (const auto& command : routeTestPlan_.prepareCommands)
+    if (!session_.sendRouteCat(command)) {
+      errorText_ = QStringLiteral("K4 rejected a route-only CAT command.");
+      routeTestPhase_ = RouteTestPhase::fault;
+      emit errorTextChanged();
+      emit routeTestChanged();
+      return;
+  }
+  for (const auto& query : routeTestPlan_.confirmationQueries)
+    if (!session_.sendRouteCat(query)) {
+      errorText_ = QStringLiteral("K4 route confirmation query failed.");
+      routeTestPhase_ = RouteTestPhase::fault;
+      emit errorTextChanged();
+      emit routeTestChanged();
+      return;
+    }
+  routeTestPhase_ = RouteTestPhase::preparing;
+  routeTestDeadlineMilliseconds_ = QDateTime::currentMSecsSinceEpoch() + 2000;
+  emit routeTestChanged();
+  updateRouteTest();
+}
+
+void AppController::restoreRouteTest() {
+  for (const auto& command : routeTestPlan_.restoreCommands)
+    if (!session_.sendRouteCat(command)) {
+      routeTestPhase_ = RouteTestPhase::fault;
+      errorText_ = QStringLiteral("K4 route restoration command failed.");
+      emit errorTextChanged();
+      emit routeTestChanged();
+      return;
+    }
+  for (const auto& query : routeTestPlan_.confirmationQueries)
+    if (!session_.sendRouteCat(query)) {
+      routeTestPhase_ = RouteTestPhase::fault;
+      errorText_ = QStringLiteral("K4 route restoration query failed.");
+      emit errorTextChanged();
+      emit routeTestChanged();
+      return;
+    }
+  routeTestPhase_ = RouteTestPhase::restoring;
+  routeTestDeadlineMilliseconds_ = QDateTime::currentMSecsSinceEpoch() + 2000;
+  emit routeTestChanged();
+}
+
+void AppController::updateRouteTest() {
+  if (!routeTestRunning()) return;
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (!connected()) {
+    routeTestPhase_ = RouteTestPhase::fault;
+  } else if (routeTestPhase_ == RouteTestPhase::preparing &&
+             shdigi::k4::routeMatches(routeSnapshot(), routeTestPlan_.intent)) {
+    routeTestPhase_ = RouteTestPhase::holding;
+    routeTestDeadlineMilliseconds_ = now + 750;
+  } else if (routeTestPhase_ == RouteTestPhase::holding &&
+             now >= routeTestDeadlineMilliseconds_) {
+    restoreRouteTest();
+    return;
+  } else if (routeTestPhase_ == RouteTestPhase::restoring) {
+    const auto current = routeSnapshot();
+    const auto& saved = routeTestPlan_.snapshot;
+    if (current.complete && current.frequencyAHz == saved.frequencyAHz &&
+        current.frequencyBHz == saved.frequencyBHz &&
+        current.modeA == saved.modeA && current.modeB == saved.modeB &&
+        current.split == saved.split) {
+      routeTestPhase_ = RouteTestPhase::complete;
+    }
+  }
+  if (routeTestRunning() && now >= routeTestDeadlineMilliseconds_ &&
+      routeTestPhase_ != RouteTestPhase::holding) {
+    errorText_ = QStringLiteral("K4 route telemetry confirmation timed out.");
+    emit errorTextChanged();
+    if (routeTestPhase_ == RouteTestPhase::preparing) restoreRouteTest();
+    else routeTestPhase_ = RouteTestPhase::fault;
+  }
+  emit routeTestChanged();
+}
+
+void AppController::cancelTxPreview() {
+  qsoSequencer_.stopAutomatic();
+  emit qsoMessagePlanChanged();
+  emit txWorkflowChanged();
+  if (!txPreviewRunning()) return;
+  session_.endBenchAudioStream();
+  txPreview_.cancel();
+  txPreviewWaveform_.clear();
+  txPreviewPackets_.clear();
+  txPreviewPacketsConsumed_ = 0;
+  if (txPreviewGuarded_) {
+    txSafety_.halt();
+    txSafety_.restorationComplete(true);
+    txPreviewGuarded_ = false;
+    emit txSafetyChanged();
+  }
+  txBenchPhysical_ = false;
+  txOnAirPhysical_ = false;
+  emit txPreviewChanged();
+}
+
+void AppController::clearDecodes() {
+  clearSelection();
+  mainDecodes_.clear();
+  subDecodes_.clear();
+  wsjtUdp_.sendClear();
+}
+
+void AppController::handleCat(const QString& response) {
+  const auto token = shdigi::k4::CatCodec::decodeToken(response.toStdString());
+  if (!token) return;
+  const auto command = QString::fromStdString(token->command);
+  const auto value = QString::fromStdString(token->value);
+  bool changed = false;
+  if (command == QStringLiteral("FA")) {
+    mainFrequency_ = formatFrequency(value);
+    mainFrequencyHz_ = value.toULongLong();
+    changed = true;
+  } else if (command == QStringLiteral("FB")) {
+    subFrequency_ = formatFrequency(value);
+    subFrequencyHz_ = value.toULongLong();
+    changed = true;
+  } else if (command == QStringLiteral("MD")) {
+    mainRadioMode_ = value;
+    mainModeValue_ = value.toInt();
+    changed = true;
+  } else if (command == QStringLiteral("MD$")) {
+    subRadioMode_ = value;
+    subModeValue_ = value.toInt();
+    changed = true;
+  } else if (command == QStringLiteral("FT")) {
+    splitEnabled_ = value == QStringLiteral("1");
+    splitKnown_ = true;
+    changed = true;
+    routeTelemetryMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+  } else if (command == QStringLiteral("TQ") ||
+             command == QStringLiteral("TQX")) {
+    radioTransmitting_ = value.startsWith(QStringLiteral("1"));
+    txTelemetryMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+    emit txSafetyChanged();
+  } else if (command == QStringLiteral("PC") ||
+             command == QStringLiteral("PCX")) {
+    auto digits = value;
+    QChar range = QLatin1Char('H');
+    if (!digits.isEmpty() && digits.back().isLetter()) {
+      range = digits.back();
+      digits.chop(1);
+    }
+    bool ok = false;
+    const auto wire = digits.toUInt(&ok);
+    if (ok) {
+      const double watts = range == QLatin1Char('L') ? wire / 10.0
+          : range == QLatin1Char('X') ? wire / 10000.0 : wire;
+      powerRangeScale_ = range == QLatin1Char('L') ? 0.1 : range == QLatin1Char('X') ? 0.0001 : 1.0;
+      exactPowerWatts_ = watts;
+      powerWatts_ = static_cast<std::uint32_t>(std::ceil(watts));
+      powerTelemetryMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+      if (watts != 0.0) benchConfirmationMilliseconds_ = 0;
+      emit txSafetyChanged();
+      emit benchSafetyChanged();
+      emit onAirSafetyChanged();
+    }
+  } else if (command == QStringLiteral("TS")) {
+    testModeEnabled_ = value.startsWith(QStringLiteral("1"));
+    testModeTelemetryMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+    if (!testModeEnabled_) benchConfirmationMilliseconds_ = 0;
+    emit benchSafetyChanged();
+    emit onAirSafetyChanged();
+  } else if (command == QStringLiteral("SM") || command == QStringLiteral("SM$")) {
+    bool ok = false;
+    const auto level = value.toInt(&ok);
+    if (ok) {
+      (command == "SM" ? signalMain_ : signalSub_) = std::clamp(level, 0, 42);
+      (command == "SM" ? mainMeterAt_ : subMeterAt_) = QDateTime::currentMSecsSinceEpoch();
+      emit displayChanged();
+    }
+  } else if (command == QStringLiteral("TM") && value.size() >= 12) {
+    bool alcOk = false;
+    bool swrOk = false;
+    const auto alc = value.left(3).toInt(&alcOk);
+    const auto swr = value.mid(9, 3).toInt(&swrOk) / 10.0;
+    bool powerOk = false;
+    const auto measuredPower = value.mid(6, 3).toDouble(&powerOk);
+    if (alcOk && swrOk && powerOk) {
+      liveAlc_ = std::clamp(alc, 0, 7);
+      livePower_ = measuredPower * powerRangeScale_;
+      liveSwr_ = std::max(1.0, swr);
+      txMeterAt_ = QDateTime::currentMSecsSinceEpoch();
+      emit displayChanged();
+    }
+    if (alcOk && txBenchPhysical_) {
+      benchPeakAlc_ = std::max(benchPeakAlc_, std::clamp(alc, 0, 7));
+      ++benchAlcReports_;
+      emit txAudioLevelChanged();
+    }
+    if (swrOk && txOnAirPhysical_ && swr > 2.0) {
+      errorText_ = QStringLiteral("On-air transmission stopped: SWR %1:1.")
+          .arg(swr, 0, 'f', 1);
+      emit errorTextChanged();
+      cancelTxPreview();
+      return;
+    }
+  }
+  if (changed) emit radioStateChanged();
+  if (changed && decodeSelected_) emit selectionChanged();
+  if (changed && routeTestRunning()) updateRouteTest();
+  if (txSafetyArmed() && !txSafety_.revalidate(txSafetySnapshot())) {
+    qsoSequencer_.stopAutomatic();
+    emit qsoMessagePlanChanged();
+    txSafety_.restorationComplete(false);
+    emit txSafetyChanged();
+  }
+}
+
+QString AppController::targetCall(
+    const shdigi::DecodedMessage& message) const {
+  const auto call1 = QString::fromStdString(message.call1).trimmed().toUpper();
+  const auto call2 = QString::fromStdString(message.call2).trimmed().toUpper();
+  // For an operator-selected decode the second decoded call is the calling
+  // station/target. This also covers CQ messages (CQ <call> <grid>).
+  if (!call2.isEmpty()) return call2;
+  const auto words = QString::fromStdString(message.text)
+                         .trimmed().split(' ', Qt::SkipEmptyParts);
+  if (!words.isEmpty() && words.front() == QStringLiteral("CQ") &&
+      words.size() > 1) return words[1];
+  return call1;
+}
+
+void AppController::rebuildQsoMessagePlan() {
+  qsoMessages_.clear();
+  qsoMessageIndex_ = -1;
+  qsoSequencer_.reset();
+  if (decodeSelected_) {
+    const auto plan = shdigi::buildQsoMessagePlan(
+        {.callsign = stationCallsign_.toStdString(),
+         .grid = stationGrid_.toStdString()},
+        selectedTarget_.toStdString(), selectedSnrDb_);
+    for (const auto& option : plan)
+      qsoMessages_.push_back(QString::fromStdString(option.text));
+    if (!qsoMessages_.isEmpty()) {
+      qsoMessageIndex_ = initialQsoMessageIndex();
+      static_cast<void>(qsoSequencer_.start(
+          stationCallsign_.toStdString(), selectedTarget_.toStdString(),
+          qsoMessageIndex_));
+    }
+  }
+  emit qsoMessagePlanChanged();
+}
+
+int AppController::initialQsoMessageIndex() const {
+  const auto words = selectedMessage_.trimmed().toUpper()
+                         .split(' ', Qt::SkipEmptyParts);
+  if (words.isEmpty() || words.front() == QStringLiteral("CQ")) return 0;
+  const auto last = words.back();
+  if (last == QStringLiteral("RRR") || last == QStringLiteral("RR73") ||
+      last == QStringLiteral("73")) return 4;
+  if (last.startsWith(QStringLiteral("R+")) ||
+      last.startsWith(QStringLiteral("R-"))) return 3;
+  if (last.startsWith('+') || last.startsWith('-')) return 2;
+  return 1;
+}
+
+void AppController::pollDecodes() {
+  updateTxPreview();
+  updateRouteTest();
+  emit displayChanged();
+  for (auto iterator = pending_.begin(); iterator != pending_.end();) {
+    if (iterator->future.wait_for(std::chrono::seconds(0)) !=
+        std::future_status::ready) {
+      ++iterator;
+      continue;
+    }
+    auto batch = iterator->future.get();
+    const auto sessionGeneration = iterator->sessionGeneration;
+    const auto modeGeneration = iterator->modeGeneration;
+    const auto mainReceiver = iterator->mainReceiver;
+    iterator = pending_.erase(iterator);
+    if (sessionGeneration != generation_ ||
+        (mainReceiver && modeGeneration != mainModeGeneration_) ||
+        (!mainReceiver && modeGeneration != subModeGeneration_)) continue;
+    ++decodeBatches_;
+    (mainReceiver ? mainDecodeTiming_ : subDecodeTiming_) =
+        QStringLiteral("%1 %2s").arg(mainReceiver ? "M" : "S")
+            .arg(batch.decodeMilliseconds / 1000.0, 0, 'f', 1);
+    (mainReceiver ? mainDecodeTimingDetail_ : subDecodeTimingDetail_) =
+        QStringLiteral("%1 %2: queued %3 ms; decoding %4 ms; %5 candidates; %6 messages")
+            .arg(mainReceiver ? "Main" : "Sub", batch.mode == shdigi::DigitalMode::ft4 ? "FT4" : "FT8")
+            .arg(batch.queuedMilliseconds, 0, 'f', 0).arg(batch.decodeMilliseconds, 0, 'f', 0)
+            .arg(batch.candidatesExamined).arg(batch.messages.size());
+    if (batch.receiver == "k4.main") mainDecodes_.append(batch);
+    else if (batch.receiver == "k4.sub") subDecodes_.append(batch);
+    const auto decodeTime = QDateTime::fromMSecsSinceEpoch(
+        batch.slotStartEpochNanoseconds / 1'000'000LL, QTimeZone::UTC).time();
+    const auto mode = batch.mode == shdigi::DigitalMode::ft4
+        ? QStringLiteral("FT4") : QStringLiteral("FT8");
+    const auto isMainReceiver = batch.receiver == "k4.main";
+    const auto activeMode = decodeSelected_
+        ? (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_)
+        : mainDecodeMode_;
+    const auto statusMode = activeMode == shdigi::DigitalMode::ft4
+        ? QStringLiteral("FT4") : QStringLiteral("FT8");
+    // Match the original shDigi/WSJT-X behavior: Status describes the one
+    // active transmit dial. Decode messages only carry their audio offset.
+    const auto dialFrequencyHz = decodeSelected_ ? selectedDialFrequencyHz_
+                                                 : mainFrequencyHz_;
+    const auto txFrequencyHz = decodeSelected_ &&
+            selectedMainReceiver_ == isMainReceiver
+        ? selectedAudioFrequencyHz_ : 0U;
+    wsjtUdp_.sendStatus({
+        .dialFrequencyHz = dialFrequencyHz,
+        .mode = statusMode,
+        .dxCall = decodeSelected_ && selectedMainReceiver_ == isMainReceiver
+            ? selectedTarget_ : QString{},
+        .txMode = statusMode,
+        .txEnabled = onAirConfirmed(),
+        .transmitting = radioTransmitting_,
+        .decoding = false,
+        .rxFrequencyHz = 0,
+        .txFrequencyHz = txFrequencyHz,
+        .deCall = stationCallsign_,
+        .deGrid = stationGrid_,
+        .fastMode = activeMode == shdigi::DigitalMode::ft4,
+        .transmitReceivePeriod = activeMode == shdigi::DigitalMode::ft4 ? 7U : 15U,
+        .configurationName = QStringLiteral("Default"),
+        .txMessage = selectedQsoMessage()});
+    for (const auto& message : batch.messages) {
+      wsjtUdp_.sendDecode({
+          .time = decodeTime,
+          .snr = static_cast<qint32>(std::lround(message.estimatedSnrDb)),
+          .deltaTimeSeconds = message.deltaTimeSeconds,
+          .deltaFrequencyHz = static_cast<quint32>(
+              std::max(0.0F, message.frequencyHz)),
+          .mode = mode,
+          .text = QString::fromStdString(message.text),
+          .lowConfidence = false,
+          .offAir = false});
+    }
+    processQsoReceiveBatch(batch);
+    if (!batch.succeeded()) {
+      errorText_ = QString::fromStdString(batch.error);
+      emit errorTextChanged();
+    }
+    emit streamHealthChanged();
+  }
+}
+
+void AppController::updateTxPreview() {
+  if (!txPreviewRunning()) return;
+  if (txBenchPhysical_ && !benchConfirmed()) {
+    errorText_ = QStringLiteral("K4 TEST transmission stopped: bench interlock changed.");
+    emit errorTextChanged();
+    cancelTxPreview();
+    return;
+  }
+  const bool wasOnAir = txOnAirPhysical_;
+  const int transmittedMessageIndex = qsoMessageIndex_;
+  const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+  txPreview_.update(now);
+  if (txPreview_.state() == shdigi::TxSequenceState::active &&
+      now >= txPreviewPacketEpochNanoseconds_) {
+    const auto due = static_cast<std::size_t>(
+        (now - txPreviewPacketEpochNanoseconds_) /
+        shdigi::k4::TxAudioPacketizer::packetDurationNanoseconds + 1);
+    const auto target = std::min(due, txPreviewPackets_.size());
+    if (txPreviewGuarded_) {
+      if (txSafety_.state() == shdigi::TxSafetyState::armed &&
+          !txSafety_.beginStreaming(txSafetySnapshot(),
+                                    txPreviewPackets_.size())) {
+        qsoSequencer_.stopAutomatic();
+        emit qsoMessagePlanChanged();
+        txPreview_.cancel();
+        txPreviewWaveform_.clear();
+        txPreviewPackets_.clear();
+        txPreviewGuarded_ = false;
+        emit txSafetyChanged();
+        emit txPreviewChanged();
+        return;
+      }
+      if (txBenchPhysical_ && txPreviewPacketsConsumed_ == 0 &&
+          !session_.beginBenchAudioStream()) {
+        errorText_ = QStringLiteral("K4 rejected the guarded TEST audio stream.");
+        emit errorTextChanged();
+        cancelTxPreview();
+        return;
+      }
+      if (txOnAirPhysical_ && txPreviewPacketsConsumed_ == 0 &&
+          !session_.beginOnAirAudioStream(100.0)) {
+        errorText_ = QStringLiteral("K4 rejected the guarded on-air audio stream.");
+        emit errorTextChanged();
+        cancelTxPreview();
+        return;
+      }
+      while (txPreviewPacketsConsumed_ < target) {
+        const auto& packet = txPreviewPackets_[txPreviewPacketsConsumed_];
+        const auto deadline = txPreviewPacketEpochNanoseconds_ +
+                              packet.deadlineOffsetNanoseconds;
+        if ((txBenchPhysical_ || txOnAirPhysical_) &&
+            now - deadline > 150'000'000LL) {
+          errorText_ = QStringLiteral("K4 transmission stopped: packet scheduler late.");
+          emit errorTextChanged();
+          cancelTxPreview();
+          return;
+        }
+        if (!txSafety_.authorizePacket(txSafetySnapshot())) {
+          qsoSequencer_.stopAutomatic();
+          emit qsoMessagePlanChanged();
+          txPreview_.cancel();
+          txPreviewWaveform_.clear();
+          txPreviewPackets_.clear();
+          txPreviewGuarded_ = false;
+          txSafety_.restorationComplete(false);
+          emit txSafetyChanged();
+          emit txPreviewChanged();
+          return;
+        }
+        if (txBenchPhysical_ &&
+            !session_.sendBenchAudioPacket(packet.framedPacket)) {
+          errorText_ = QStringLiteral("K4 TEST transmission stopped: audio write rejected.");
+          emit errorTextChanged();
+          cancelTxPreview();
+          return;
+        }
+        if (txOnAirPhysical_ &&
+            !session_.sendOnAirAudioPacket(packet.framedPacket)) {
+          errorText_ = QStringLiteral("On-air transmission stopped: audio write rejected.");
+          emit errorTextChanged();
+          cancelTxPreview();
+          return;
+        }
+        if (txOnAirPhysical_ && txPreviewPacketsConsumed_ == 0)
+          noteQsoTransmissionStarted(now / 1'000'000LL);
+        ++txPreviewPacketsConsumed_;
+      }
+    } else {
+      txPreviewPacketsConsumed_ = target;
+    }
+  }
+  if (!txPreviewRunning()) {
+    if (wasOnAir && txPreview_.state() == shdigi::TxSequenceState::complete) {
+      // The K4 can resume its RX stream at a new wall-clock position without
+      // changing the packet sequence. Discard the TX-overlapped partial
+      // windows and anchor both receivers to the first post-TX packet.
+      pipeline_.reset();
+      if (qsoSequencer_.noteTransmitCompleted(
+              transmittedMessageIndex, txPreview_.plan()->slotStartEpochNanoseconds))
+        emit qsoMessagePlanChanged();
+      qsoLogDraft_["ended"] = QDateTime::currentMSecsSinceEpoch();
+      emit logDraftChanged();
+      if (qsoSequencer_.state() == shdigi::QsoSequenceState::complete && stationStore_.autoLog())
+        saveQsoLog(qsoLogDraft_);
+    }
+    session_.endBenchAudioStream();
+    if (txBenchPhysical_ && benchAlcReports_ > 0) {
+      const auto previous = txAudioLevelPercent_;
+      txAudioLevelPercent_ = shdigi::nextK4TxAudioLevel(
+          txAudioLevelPercent_, benchPeakAlc_);
+      if (txAudioLevelPercent_ != previous) {
+        calibratedPeakAlc_ = 0;
+        calibratedAtMilliseconds_ = 0;
+        calibratedHost_.clear();
+        txLevelResult_ = QStringLiteral("auto %1→%2 next TX")
+            .arg(previous).arg(txAudioLevelPercent_);
+        QSettings().setValue(QStringLiteral("tx/audioLevelPercent"),
+                             txAudioLevelPercent_);
+        QSettings().remove(QStringLiteral("tx/calibratedPeakAlc"));
+        QSettings().remove(QStringLiteral("tx/calibratedAtMilliseconds"));
+        QSettings().remove(QStringLiteral("tx/calibratedHost"));
+        if (autoCalibrationRunning_) {
+          QTimer::singleShot(750, this, [this] {
+            startAutomaticCalibrationPass();
+          });
+        }
+      } else {
+        calibratedPeakAlc_ = benchPeakAlc_;
+        calibratedAtMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+        calibratedHost_ = savedHost();
+        QSettings settings;
+        settings.setValue(QStringLiteral("tx/calibratedPeakAlc"), calibratedPeakAlc_);
+        settings.setValue(QStringLiteral("tx/calibratedAtMilliseconds"),
+                          calibratedAtMilliseconds_);
+        settings.setValue(QStringLiteral("tx/calibratedHost"), calibratedHost_);
+        txLevelResult_ = QStringLiteral("auto target saved");
+        if (autoCalibrationRunning_) {
+          autoCalibrationRunning_ = false;
+          QTimer::singleShot(250, this, [this] { prepareOnAir(); });
+        }
+      }
+      saveRadioCalibration();
+      emit txAudioLevelChanged();
+      emit onAirSafetyChanged();
+      emit txWorkflowChanged();
+    }
+    if (txPreviewGuarded_) {
+      txSafety_.finish();
+      txSafety_.restorationComplete(true);
+      txPreviewGuarded_ = false;
+      emit txSafetyChanged();
+    }
+    txPreviewWaveform_.clear();
+    txPreviewPackets_.clear();
+    txBenchPhysical_ = false;
+    txOnAirPhysical_ = false;
+  }
+  emit txPreviewChanged();
+}
+
+void AppController::resetSessionData() {
+  mainDecodeTiming_ = "M —";
+  subDecodeTiming_ = "S —";
+  mainDecodeTimingDetail_ = "Main: no completed decode";
+  subDecodeTimingDetail_ = "Sub: no completed decode";
+  errorText_.clear();
+  mainFrequency_ = QStringLiteral("—");
+  subFrequency_ = QStringLiteral("—");
+  mainRadioMode_ = QStringLiteral("—");
+  subRadioMode_ = QStringLiteral("—");
+  mainFrequencyHz_ = 0;
+  subFrequencyHz_ = 0;
+  mainModeValue_ = -1;
+  subModeValue_ = -1;
+  splitKnown_ = false;
+  routeTelemetryMilliseconds_ = 0;
+  txTelemetryMilliseconds_ = 0;
+  powerTelemetryMilliseconds_ = 0;
+  radioTransmitting_ = false;
+  powerWatts_ = 0;
+  exactPowerWatts_ = 0.0;
+  testModeEnabled_ = false;
+  testModeTelemetryMilliseconds_ = 0;
+  benchConfirmationMilliseconds_ = 0;
+  audioPackets_ = 0;
+  droppedPackets_ = 0;
+  decodeBatches_ = 0;
+  emit errorTextChanged();
+  emit radioStateChanged();
+  emit streamHealthChanged();
+  emit benchSafetyChanged();
+  emit onAirSafetyChanged();
+}
+
+void AppController::setSubEnabled(bool enabled) {
+  if (enabled == subEnabled_) return;
+  if (!enabled && decodeSelected_ && !selectedMainReceiver_) clearSelection();
+  subEnabled_ = enabled;
+  ++subModeGeneration_;
+  pipeline_.setSubEnabled(enabled);
+  subSpectrumSamples_.clear();
+  QSettings().setValue("display/subEnabled", enabled);
+  emit displayChanged();
+}
+
+QString AppController::meterText(bool main) const {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (!connected()) return QStringLiteral("S —");
+  if (radioTransmitting_ && now - txTelemetryMilliseconds_ < 2500) {
+    if (txMeterAt_ == 0 || now - txMeterAt_ > 2500) return QStringLiteral("P —  ALC —  SWR —");
+    return QStringLiteral("%1 W  ALC %2/7  SWR %3")
+        .arg(livePower_, 0, 'f', 1).arg(liveAlc_).arg(liveSwr_, 0, 'f', 1);
+  }
+  const auto level = main ? signalMain_ : signalSub_;
+  const auto at = main ? mainMeterAt_ : subMeterAt_;
+  if (level < 0 || at == 0 || now - at > 2500) return QStringLiteral("S —");
+  const double dbm = -130.0 + level * 80.0 / 42.0;
+  return dbm <= -73 ? QStringLiteral("S%1").arg(std::clamp(qRound((dbm + 127) / 6), 0, 9))
+                    : QStringLiteral("S9+%1").arg(qRound(dbm + 73));
+}
+
+void AppController::updateSpectrum(bool main, const std::vector<float>& samples) {
+  auto& buffer = main ? mainSpectrumSamples_ : subSpectrumSamples_;
+  buffer.insert(buffer.end(), samples.begin(), samples.end());
+  constexpr int n = 2048;
+  if (buffer.size() < n) return;
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  auto& at = main ? mainSpectrumAt_ : subSpectrumAt_;
+  if (now - at < 100) {
+    if (buffer.size() > n * 2) buffer.erase(buffer.begin(), buffer.end() - n);
+    return;
+  }
+  at = now;
+  QVariantList bins;
+  const auto start = buffer.size() - n;
+  std::vector<std::complex<double>> spectrum(n);
+  for (int i = 0; i < n; ++i)
+    spectrum[i] = buffer[start + i] * (0.5 - 0.5 * std::cos(2 * std::numbers::pi * i / (n - 1)));
+  for (int i = 1, j = 0; i < n; ++i) {
+    int bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) std::swap(spectrum[i], spectrum[j]);
+  }
+  for (int length = 2; length <= n; length <<= 1) {
+    const auto step = std::polar(1.0, -2 * std::numbers::pi / length);
+    for (int base = 0; base < n; base += length) {
+      std::complex<double> weight{1, 0};
+      for (int j = 0; j < length / 2; ++j) {
+        const auto a = spectrum[base + j];
+        const auto b = spectrum[base + j + length / 2] * weight;
+        spectrum[base + j] = a + b;
+        spectrum[base + j + length / 2] = a - b;
+        weight *= step;
+      }
+    }
+  }
+  for (int k = 0; k <= n / 4; ++k) {
+    const double db = 10 * std::log10(std::norm(spectrum[k]) / (n * n) + 1e-12);
+    bins.append(std::clamp((db + 100) / 80, 0.0, 1.0));
+  }
+  buffer.clear();
+  emit spectrumReady(main, bins);
+}
+
+QVariantList AppController::meterBars(bool main) const {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  auto bar = [](QString label, double fraction) {
+    return QVariantMap{{"label", label}, {"fraction", std::clamp(fraction, 0.0, 1.0)}};
+  };
+  if (connected() && radioTransmitting_ && now - txTelemetryMilliseconds_ < 2500) {
+    const bool fresh = txMeterAt_ > 0 && now - txMeterAt_ <= 2500;
+    return {bar(fresh ? QStringLiteral("P %1 W").arg(livePower_, 0, 'f', 1) : "P —", fresh ? livePower_ / 100 : 0),
+            bar(fresh ? QStringLiteral("ALC %1").arg(liveAlc_) : "ALC —", fresh ? liveAlc_ / 7.0 : 0),
+            bar(fresh ? QStringLiteral("SWR %1").arg(liveSwr_, 0, 'f', 1) : "SWR —", fresh ? (liveSwr_ - 1) / 2 : 0)};
+  }
+  const auto at = main ? mainMeterAt_ : subMeterAt_;
+  const bool fresh = connected() && at > 0 && now - at <= 2500;
+  return {bar(meterText(main), fresh ? (main ? signalMain_ : signalSub_) / 42.0 : 0)};
+}
+
+void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
+  if (!automaticQso() || !decodeSelected_ || txPreviewRunning() ||
+      !batch.succeeded() || batch.receiver != (selectedMainReceiver_ ? "k4.main" : "k4.sub") ||
+      batch.mode != (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_)) return;
+  const auto slotDuration = batch.mode == shdigi::DigitalMode::ft4
+      ? 7'500'000'000LL : 15'000'000'000LL;
+  if (!qsoSequencer_.beginReceivePeriod(batch.slotStartEpochNanoseconds, slotDuration)) return;
+  for (const auto& message : batch.messages) {
+    captureQsoReply(QString::fromStdString(message.text));
+    if (qsoSequencer_.observeDecode(message.text)) break;
+  }
+  const auto next = qsoSequencer_.nextAutomaticMessage();
+  if (next && *next >= 0 && *next < qsoMessages_.size()) qsoMessageIndex_ = *next;
+  emit qsoMessagePlanChanged();
+  emit onAirSafetyChanged();
+  emit txWorkflowChanged();
+  if (next) startOnAirTransmission();
+}
+
+QString AppController::savedPassword() const { return stationStore_.activeProfile().value("password").toString(); }
+QString AppController::savedMainMode() const { return stationStore_.activeProfile().value("mainMode", "FT8").toString(); }
+QString AppController::savedSubMode() const { return stationStore_.activeProfile().value("subMode", "FT8").toString(); }
+QString AppController::selectedCountry() const { return countries_.lookup(selectedTarget_).value("country").toString(); }
+bool AppController::activateRadioProfile(const QString& id) {
+  if (!profileEditable()) {
+    errorText_ = "Disconnect before switching radio profiles."; emit errorTextChanged(); return false;
+  }
+  clearSelection();
+  if (!stationStore_.activateProfile(id)) return false;
+  ++generation_; pipeline_.reset();
+  mainDecodeMode_ = digitalMode(savedMainMode()); subDecodeMode_ = digitalMode(savedSubMode());
+  pipeline_.setMainMode(mainDecodeMode_); pipeline_.setSubMode(subDecodeMode_);
+  if (profileLayout().contains("subEnabled")) setSubEnabled(profileLayout().value("subEnabled").toBool());
+  loadRadioCalibration();
+  resetSessionData(); emit profileChanged();
+  emit txAudioLevelChanged(); emit txWorkflowChanged(); return true;
+}
+QString AppController::saveRadioProfile(QVariantMap profile) {
+  if (!profileEditable()) { errorText_ = "Disconnect before editing radio profiles."; emit errorTextChanged(); return {}; }
+  const auto id = stationStore_.saveProfile(std::move(profile));
+  if (!id.isEmpty()) activateRadioProfile(id);
+  return id;
+}
+bool AppController::deleteRadioProfile(const QString& id) {
+  if (!profileEditable()) return false;
+  if (!stationStore_.deleteProfile(id)) return false;
+  return activateRadioProfile(stationStore_.activeProfile().value("id").toString());
+}
+void AppController::saveLayout(const QVariantMap& layout) {
+  auto profile = stationStore_.activeProfile();
+  profile["layout"] = layout;
+  profile["mainMode"] = mainDecodeMode_ == shdigi::DigitalMode::ft4 ? "FT4" : "FT8";
+  profile["subMode"] = subDecodeMode_ == shdigi::DigitalMode::ft4 ? "FT4" : "FT8";
+  stationStore_.saveProfile(profile);
+}
+void AppController::captureQsoReply(const QString& message) {
+  auto words = message.toUpper(); words.remove('<').remove('>');
+  const auto fields = words.simplified().split(' ');
+  if (fields.size() < 3 || fields[0] != stationCallsign_ || fields[1] != selectedTarget_) return;
+  auto report = fields[2];
+  if (QRegularExpression("^R?[+-][0-9]{2}$").match(report).hasMatch()) {
+    if (report.startsWith('R')) report.remove(0, 1);
+    qsoLogDraft_["reportReceived"] = report;
+  } else if (QRegularExpression("^[A-R]{2}[0-9]{2}([A-X]{2})?$").match(report).hasMatch()) qsoLogDraft_["grid"] = report;
+  else if (report == "73" || report == "RR73" || report == "RRR") qsoLogDraft_["signoffReceived"] = report;
+  emit logDraftChanged();
+}
+void AppController::noteQsoTransmissionStarted(qint64 milliseconds) {
+  if (qsoLogDraft_.value("started").toLongLong() == 0) qsoLogDraft_["started"] = milliseconds;
+  qsoLogDraft_["powerWatts"] = exactPowerWatts_;
+  auto report = selectedQsoMessage().section(' ', -1);
+  if (QRegularExpression("^R?[+-][0-9]{2}$").match(report).hasMatch()) {
+    if (report.startsWith('R')) report.remove(0, 1);
+    qsoLogDraft_["reportSent"] = report;
+  }
+  emit logDraftChanged();
+}
+bool AppController::saveQsoLog(QVariantMap entry) {
+  const auto entity = countries_.lookup(entry.value("call").toString(), entry.value("started").toLongLong());
+  for (const auto* key : {"country", "dxcc", "continent", "cqZone", "validFrom", "validUntil"}) entry.remove(key);
+  for (auto it = entity.cbegin(); it != entity.cend(); ++it) entry[it.key()] = it.value();
+  if (!stationStore_.saveQso(entry)) {
+    errorText_ = stationStore_.status(); emit errorTextChanged(); return false;
+  }
+  if (entry.value("eventKey") == qsoLogDraft_.value("eventKey")) {
+    qsoLogSaved_ = true;
+    emit qsoMessagePlanChanged();
+  }
+  return true;
+}
+
+void AppController::loadRadioCalibration() {
+  const auto profile = stationStore_.activeProfile();
+  const auto calibration = profile.value("calibration").toMap();
+  txAudioLevelPercent_ = shdigi::validTxAudioLevel(calibration.value("audioLevelPercent", 20).toInt());
+  calibratedPeakAlc_ = calibration.value("peakAlc").toInt();
+  calibratedAtMilliseconds_ = calibration.value("at").toLongLong();
+  calibratedHost_ = calibration.value("host").toString();
+}
+void AppController::saveRadioCalibration() {
+  auto profile = stationStore_.activeProfile();
+  profile["calibration"] = QVariantMap{{"audioLevelPercent", txAudioLevelPercent_},
+      {"peakAlc", calibratedPeakAlc_}, {"at", calibratedAtMilliseconds_}, {"host", calibratedHost_}};
+  stationStore_.saveProfile(profile);
+}
+
+bool AppController::profileEditable() const {
+  return session_.state() == shdigi::k4::NetworkSession::State::disconnected ||
+         session_.state() == shdigi::k4::NetworkSession::State::error;
+}

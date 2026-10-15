@@ -69,13 +69,10 @@ int main(int argc, char* argv[]) {
     error.flush();
     QTimer::singleShot(0, &app, &QCoreApplication::quit);
   });
-  QObject::connect(&session, &shdigi::k4::NetworkSession::audioPayload,
-                   &app, [&](const QByteArray& payload) {
+  QObject::connect(&session, &shdigi::RadioEventSource::receiveAudioFrame,
+                   &app, [&](const shdigi::RadioPcmFrame& frame) {
     ++audioPackets;
-    const auto* bytes = reinterpret_cast<const std::uint8_t*>(payload.constData());
-    auto result = pipeline.ingest(
-        std::span(bytes, static_cast<std::size_t>(payload.size())),
-        QDateTime::currentMSecsSinceEpoch() * 1'000'000LL);
+    auto result = pipeline.ingest(frame);
     if (!result) {
       ++audioErrors;
       if (audioErrors == 1)

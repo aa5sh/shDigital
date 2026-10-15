@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "AppController.hpp"
+#include "WaterfallItem.hpp"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -8,10 +9,36 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
+#include <qqml.h>
 
 class DisplayTests : public QObject {
   Q_OBJECT
  private slots:
+  void waterfallHistory() {
+    WaterfallItem waterfall;
+    waterfall.setWidth(640);
+    waterfall.setHeight(44);
+    waterfall.setHistoryDepth(3);
+    waterfall.setGain(2.0);
+    waterfall.setContrast(0.1);
+    QCOMPARE(waterfall.gain(), 0.5);
+    QCOMPARE(waterfall.contrast(), 0.5);
+    const QVariantList first{0.0, 0.5, 1.0};
+    waterfall.appendSpectrum(first);
+    QCOMPARE(waterfall.rowCount(), 1);
+    QCOMPARE(waterfall.binCount(), 3);
+    waterfall.appendSpectrum(QVariantList{0.1, 0.2});
+    waterfall.appendSpectrum(first);
+    waterfall.appendSpectrum(first);
+    QCOMPARE(waterfall.rowCount(), 3);
+    QCOMPARE(waterfall.binCount(), 3);
+    waterfall.setHistoryDepth(2);
+    QCOMPARE(waterfall.rowCount(), 2);
+    waterfall.clear();
+    QCOMPARE(waterfall.rowCount(), 0);
+    QCOMPARE(waterfall.binCount(), 0);
+  }
+
   void qsoLoggingAndProfileLayout() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -123,6 +150,16 @@ class DisplayTests : public QObject {
     engine.load(QUrl::fromLocalFile(QStringLiteral(SHDIGI_MAIN_QML)));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto* root = engine.rootObjects().front();
+    QVariant cursorFrequency;
+    QVERIFY(QMetaObject::invokeMethod(root, "waterfallFrequency",
+        Q_RETURN_ARG(QVariant, cursorFrequency), Q_ARG(QVariant, -10), Q_ARG(QVariant, 600)));
+    QCOMPARE(cursorFrequency.toInt(), 0);
+    QVERIFY(QMetaObject::invokeMethod(root, "waterfallFrequency",
+        Q_RETURN_ARG(QVariant, cursorFrequency), Q_ARG(QVariant, 300), Q_ARG(QVariant, 600)));
+    QCOMPARE(cursorFrequency.toInt(), 1500);
+    QVERIFY(QMetaObject::invokeMethod(root, "waterfallFrequency",
+        Q_RETURN_ARG(QVariant, cursorFrequency), Q_ARG(QVariant, 700), Q_ARG(QVariant, 600)));
+    QCOMPARE(cursorFrequency.toInt(), 3000);
     QVariant matched;
     QVERIFY(QMetaObject::invokeMethod(root, "matchesRule", Q_RETURN_ARG(QVariant, matched),
         Q_ARG(QVariant, "CQ POTA K1ABC EM13"), Q_ARG(QVariant, "CQ POTA")));
@@ -165,6 +202,16 @@ class DisplayTests : public QObject {
     QVariantList bins;
     for (int i = 0; i < 513; ++i) bins.append(i == 256 ? 0.9 : 0.05);
     emit controller.spectrumReady(true, bins);
+    QTest::qWait(20);
+    auto* mainWaterfall = root->findChild<QQuickItem*>("mainWaterfall");
+    auto* subWaterfall = root->findChild<QQuickItem*>("subWaterfall");
+    QVERIFY(mainWaterfall);
+    QVERIFY(subWaterfall);
+    QCOMPARE(mainWaterfall->property("rowCount").toInt(), 1);
+    QCOMPARE(mainWaterfall->property("binCount").toInt(), 513);
+    QCOMPARE(subWaterfall->property("rowCount").toInt(), 0);
+    QVERIFY(QMetaObject::invokeMethod(mainWaterfall, "clear"));
+    QCOMPARE(mainWaterfall->property("rowCount").toInt(), 0);
     controller.setSubEnabled(false);
     QVERIFY(!controller.subEnabled());
     QCOMPARE(QSettings().value("display/subEnabled").toBool(), false);
@@ -172,6 +219,12 @@ class DisplayTests : public QObject {
     auto* mainPane = root->findChild<QQuickItem*>("mainReceiverPane");
     QVERIFY(mainPane);
     QVERIFY(mainPane->width() > 1000);
+    QVERIFY(root->findChild<QObject*>("mainFrequencyButton"));
+    QVERIFY(root->findChild<QObject*>("subFrequencyButton"));
+    auto* mainFrequencyPreset = root->findChild<QObject*>("mainFrequencyPreset");
+    QVERIFY(mainFrequencyPreset);
+    QVERIFY(mainFrequencyPreset->property("count").toInt() >= 10);
+    QVERIFY(root->findChild<QObject*>("frequencyDialog"));
     controller.setSubEnabled(true);
     QVERIFY(controller.subEnabled());
     auto* window = qobject_cast<QQuickWindow*>(root);
@@ -201,8 +254,10 @@ class DisplayTests : public QObject {
 };
 int main(int argc, char** argv) {
   QGuiApplication app(argc, argv);
-  QGuiApplication::setOrganizationName("shDigiTests");
+  QGuiApplication::setOrganizationName("shDigitalTests");
   QGuiApplication::setApplicationName("DisplayTests");
+  qmlRegisterType<WaterfallItem>("ShDigi", 1, 0,
+                                 "WaterfallItem");
   DisplayTests tests;
   return QTest::qExec(&tests, argc, argv);
 }

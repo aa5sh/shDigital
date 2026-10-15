@@ -30,6 +30,11 @@
       "name": "dev",
       "configurePreset": "dev",
       "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-app",
+      "configurePreset": "macos-app",
+      "output": { "outputOnFailure": true }
     }
   ]
 }

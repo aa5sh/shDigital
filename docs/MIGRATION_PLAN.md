@@ -1,14 +1,14 @@
-# shDigi Qt Migration Plan
+# shDigital Qt Migration Plan
 
 Status: product direction confirmed, 2026-10-14
 
 ## Confirmed product direction
 
-- shDigi is free and open source under Apache License 2.0, matching the native
+- shDigital is free and open source under Apache License 2.0, matching the native
   decoder. Reference and third-party material retains its respective license.
 - Release order is direct-download macOS, Windows, store distribution, then a
   full-featured iPad/iPhone edition within platform and VOX limitations.
-- Production builds use only the shDigi native decoder and do not package,
+- Production builds use only the shDigital native decoder and do not package,
   execute, download, or depend on WSJT-X `jt9`.
 - Main and Sub may use different bands and modes. Selecting a receiver makes
   its VFO/band/mode the explicit transmit route.
@@ -17,7 +17,7 @@ Status: product direction confirmed, 2026-10-14
 
 ## Recommendation
 
-Migrate shDigi incrementally to Qt 6 rather than translating the Xojo project
+Migrate shDigital incrementally to Qt 6 rather than translating the Xojo project
 screen by screen. Build a portable C++ application core, retain the existing
 native decoder as a separately tested C library, and implement the interface in
 Qt Quick/QML. Keep the Xojo build operational as the behavioral reference until
@@ -31,7 +31,7 @@ USB audio and serial CAT should be optional capabilities discovered at runtime.
 
 ## Product scope for version 1
 
-Version 1 should preserve the proven shDigi workflow rather than attempt all of
+Version 1 should preserve the proven shDigital workflow rather than attempt all of
 WSJT-X:
 
 - FT8 and FT4 receive, transmit, and guarded QSO sequencing.
@@ -71,7 +71,7 @@ workspace compositions for compact, regular, and desktop widths.
 Use Qt under its open-source LGPL terms if the distribution can satisfy those
 terms. Direct desktop builds should use dynamically linked Qt libraries. Static
 iOS linking and App Store distribution need a documented compliance approach
-before submission. This is independent of shDigi's own Apache 2.0 license.
+before submission. This is independent of shDigital's own Apache 2.0 license.
 
 ### Repository shape
 
@@ -130,6 +130,20 @@ it never sends CAT commands or audio packets itself.
 
 Avoid one large radio interface with model-specific exceptions. Split it into
 capabilities discovered when an adapter connects:
+
+Implementation status: the first adapter boundary is in place. The K4 now
+publishes a stable `elecraft.k4` identity and normalized receiver, tuning,
+network-audio, meter, split, and TX-audio capabilities through
+`IRadioAdapterDescriptor`. Profile connection validation consumes this
+descriptor instead of duplicating the K4 display name. Generic `IRadioControl`
+and `IRadioAudioSink` boundaries now own connection state, network connection,
+secondary-receiver control, guarded control commands, transmit-environment
+preparation, and bounded TX audio streaming. `AppController` invokes those
+interfaces. A generic `RadioEventSource` publishes normalized connection-state,
+connected, failure, control-response, and receive-audio events. K4 construction
+is hidden behind a factory, so `AppController` no longer includes or owns a
+concrete `K4NetworkSession`. The remaining adapter-specific seam is conversion
+of K4 audio/control payloads into normalized PCM and telemetry snapshots.
 
 ```cpp
 struct RadioCapabilities {
@@ -202,7 +216,7 @@ Production and automated tests exercise only the native decoder. A developer
 may optionally compare a recorded WAV with a separately installed WSJT-X tool
 during DSP research, but it is an external black-box benchmark and never a
 build, test, runtime, or packaging dependency. Release acceptance uses
-versioned expected results maintained by the shDigi project.
+versioned expected results maintained by the shDigital project.
 
 Port the existing Xojo transmit encoder only after locking golden vectors for
 message bits, tones, and PCM. It may be cleaner to reimplement this compact,

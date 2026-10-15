@@ -2,7 +2,7 @@
 
 if(NOT TARGET shdigi_decoder OR NOT TARGET shdigi_radio_k4_qt OR
    NOT TARGET shdigi_radio_k4_audio)
-  message(FATAL_ERROR "The shDigi app requires the decoder, K4 network, and Opus audio targets")
+  message(FATAL_ERROR "The shDigital app requires the decoder, K4 network, and Opus audio targets")
 endif()
 
 qt_add_executable(shdigi_app
@@ -11,6 +11,8 @@ qt_add_executable(shdigi_app
   AppController.hpp
   DecodeListModel.cpp
   DecodeListModel.hpp
+  WaterfallItem.cpp
+  WaterfallItem.hpp
   CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp)
 qt_add_qml_module(shdigi_app
   URI ShDigi
@@ -21,11 +23,23 @@ target_link_libraries(shdigi_app PRIVATE
   Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2 Qt6::Sql ZLIB::ZLIB)
 qt_add_resources(shdigi_app country_data PREFIX "/countries" BASE data
   FILES data/cty.csv data/country-files-copyright.txt)
+qt_add_resources(shdigi_app app_icons PREFIX "/icons" BASE resources/icons
+  FILES resources/icons/shDigital-256.png)
+
+if(APPLE)
+  set_source_files_properties(resources/icons/shDigital.icns PROPERTIES
+    MACOSX_PACKAGE_LOCATION "Resources")
+  target_sources(shdigi_app PRIVATE resources/icons/shDigital.icns)
+endif()
+if(WIN32)
+  target_sources(shdigi_app PRIVATE resources/app_icon.rc)
+endif()
 
 set_target_properties(shdigi_app PROPERTIES
   MACOSX_BUNDLE TRUE
-  MACOSX_BUNDLE_BUNDLE_NAME "shDigi"
-  MACOSX_BUNDLE_GUI_IDENTIFIER "org.aa5sh.shdigi"
+  MACOSX_BUNDLE_BUNDLE_NAME "shDigital"
+  MACOSX_BUNDLE_ICON_FILE "shDigital.icns"
+  MACOSX_BUNDLE_GUI_IDENTIFIER "org.aa5sh.shdigital"
   MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"

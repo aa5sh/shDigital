@@ -12,12 +12,20 @@
 
 namespace shdigi::k4 {
 
-NetworkSession::NetworkSession(QObject* parent) : QObject(parent) {
+NetworkSession::NetworkSession(QObject* parent) : RadioEventSource(parent) {
+  qRegisterMetaType<RadioConnectionState>();
+  qRegisterMetaType<RadioPcmFrame>();
+  qRegisterMetaType<RadioTelemetryUpdate>();
   connectionTimer_.setSingleShot(true);
   authenticationTimer_.setSingleShot(true);
   retryTimer_.setSingleShot(true);
   keepaliveTimer_.setInterval(1000);
   safetyTelemetryTimer_.setInterval(1000);
+  connect(this, &NetworkSession::stateChanged, this, [this](State) {
+    emit connectionStateChanged(connectionState());
+  });
+  connect(this, &NetworkSession::ready, this, &RadioEventSource::connected);
+  connect(this, &NetworkSession::failed, this, &RadioEventSource::failure);
   connect(&socket_, &QTcpSocket::connected, this, &NetworkSession::socketConnected);
   connect(&socket_, &QTcpSocket::readyRead, this, &NetworkSession::socketReadyRead);
   connect(&socket_, &QTcpSocket::errorOccurred, this, &NetworkSession::socketError);
@@ -56,9 +64,68 @@ QByteArray NetworkSession::authenticationHash(const QString& password) {
       .toHex().toLower();
 }
 
+RadioConnectionState NetworkSession::connectionState() const noexcept {
+  switch (state_) {
+    case State::disconnected: return RadioConnectionState::disconnected;
+    case State::connecting: return RadioConnectionState::connecting;
+    case State::authenticating: return RadioConnectionState::authenticating;
+    case State::initializing: return RadioConnectionState::initializing;
+    case State::ready: return RadioConnectionState::ready;
+    case State::error: return RadioConnectionState::error;
+  }
+  return RadioConnectionState::error;
+}
+
+void NetworkSession::connectNetwork(const std::string_view host,
+                                    const std::uint16_t port,
+                                    const std::string_view credential) {
+  connectToRadio(QString::fromUtf8(host.data(), static_cast<qsizetype>(host.size())),
+                 port,
+                 QString::fromUtf8(credential.data(),
+                                   static_cast<qsizetype>(credential.size())));
+}
+
+void NetworkSession::disconnect() { disconnectFromRadio(); }
+
+bool NetworkSession::setSecondaryReceiverEnabled(const bool enabled) {
+  return setSubReceiverEnabled(enabled);
+}
+
+bool NetworkSession::sendGuardedControl(const std::string_view command) {
+  return sendRouteCat(command);
+}
+
+bool NetworkSession::prepareTransmitEnvironment(
+    const TransmitEnvironment environment) {
+  return environment == TransmitEnvironment::noRfTest
+      ? requestBenchTestMode() : requestOnAirMode();
+}
+
+bool NetworkSession::beginTransmitAudio(
+    const TransmitEnvironment environment, const double maximumPowerWatts) {
+  return environment == TransmitEnvironment::noRfTest
+      ? beginBenchAudioStream() : beginOnAirAudioStream(maximumPowerWatts);
+}
+
+bool NetworkSession::sendTransmitAudio(
+    const TransmitEnvironment environment,
+    const std::span<const std::uint8_t> packet) {
+  return environment == TransmitEnvironment::noRfTest
+      ? sendBenchAudioPacket(packet) : sendOnAirAudioPacket(packet);
+}
+
+void NetworkSession::endTransmitAudio() { endBenchAudioStream(); }
+
 bool NetworkSession::sendRouteCat(const std::string_view command) {
   if (state_ != State::ready || !isRouteOnlyCatCommand(command)) return false;
   sendCat(command);
+  return true;
+}
+
+bool NetworkSession::setSubReceiverEnabled(const bool enabled) {
+  if (state_ != State::ready) return false;
+  sendCat(enabled ? "SB1;" : "SB0;");
+  if (enabled) sendCat("SM$;");
   return true;
 }
 
@@ -93,6 +160,10 @@ bool NetworkSession::beginBenchAudioStream() {
     return false;
   benchAudioActive_ = true;
   benchAudioDeadlineMilliseconds_ = now + 14'000;
+  // The network audio tunnel does not key the K4 by itself.  Key only after
+  // the fresh TEST/0 W/TQ guards above have passed; endBenchAudioStream()
+  // always returns the radio to RX.
+  sendCat("TX;");
   return true;
 }
 
@@ -140,6 +211,10 @@ bool NetworkSession::beginOnAirAudioStream(const double maximumPowerWatts) {
   onAirAudioActive_ = true;
   onAirAuthorizedPowerWatts_ = observedPowerWatts_;
   benchAudioDeadlineMilliseconds_ = now + 14'000;
+  // As with TEST calibration, audio packets alone do not assert PTT.  The
+  // caller has already armed the route and this method has rechecked current
+  // TEST, TQ, and power telemetry before keying.
+  sendCat("TX;");
   return true;
 }
 
@@ -204,12 +279,14 @@ void NetworkSession::connectToRadio(const QString& host, const quint16 port,
   connectionRetryCount_ = 0;
   frameCodec_.reset();
   catCodec_.reset();
+  receiveAudioStream_.reset();
   benchAudioActive_ = false;
   onAirAudioActive_ = false;
   onAirAuthorizedPowerWatts_ = 0.0;
   observedTestMode_ = false;
   observedTransmitting_ = false;
   observedPowerWatts_ = -1.0;
+  observedPowerScale_ = 1.0;
   testModeObservedMilliseconds_ = 0;
   txObservedMilliseconds_ = 0;
   powerObservedMilliseconds_ = 0;
@@ -274,9 +351,25 @@ void NetworkSession::processPayload(const Bytes& payload) {
     for (const auto& response : catCodec_.takeResponses()) {
       const auto text = QString::fromLatin1(response);
       observeBenchTelemetry(text);
+      publishTelemetry(text);
       emit catResponse(text);
     }
   } else if (*type == PayloadType::audio && payload.size() >= 7) {
+    const auto arrival = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+    auto decoded = receiveAudioStream_.ingest(payload, arrival);
+    if (!decoded) {
+      emit failed(QStringLiteral("K4 receive audio: ") +
+                  QString::fromStdString(decoded.error));
+      return;
+    }
+    RadioPcmFrame frame{
+        .main = decoded.pcm.frame.main,
+        .sub = decoded.pcm.frame.sub,
+        .firstSampleEpochNanoseconds = decoded.pcm.firstSampleEpochNanoseconds,
+        .sampleRate = static_cast<std::uint32_t>(ReceiverPcmFrame::sampleRate),
+        .droppedPackets = decoded.pcm.droppedPackets,
+        .discontinuity = decoded.pcm.discontinuity};
+    emit receiveAudioFrame(frame);
     emit audioPayload(QByteArray(
         reinterpret_cast<const char*>(payload.data()),
         static_cast<qsizetype>(payload.size())));
@@ -310,6 +403,8 @@ void NetworkSession::observeBenchTelemetry(const QString& response) {
     if (!ok) return;
     observedPowerWatts_ = range == QLatin1Char('L') ? wire / 10.0
         : range == QLatin1Char('X') ? wire / 10000.0 : wire;
+    observedPowerScale_ = range == QLatin1Char('L') ? 0.1
+        : range == QLatin1Char('X') ? 0.0001 : 1.0;
     powerObservedMilliseconds_ = now;
     if ((benchAudioActive_ && observedPowerWatts_ != 0.0) ||
         (onAirAudioActive_ &&
@@ -318,6 +413,64 @@ void NetworkSession::observeBenchTelemetry(const QString& response) {
           std::abs(observedPowerWatts_ - onAirAuthorizedPowerWatts_) > 0.001)))
       endBenchAudioStream();
   }
+}
+
+void NetworkSession::publishTelemetry(const QString& response) {
+  const auto token = CatCodec::decodeToken(response.toStdString());
+  if (!token) return;
+  const auto command = QString::fromStdString(token->command);
+  auto value = QString::fromStdString(token->value);
+  RadioTelemetryUpdate update;
+  if (command == QStringLiteral("FA") || command == QStringLiteral("FB")) {
+    bool ok = false;
+    const auto hz = value.toULongLong(&ok);
+    if (!ok) return;
+    if (command == QStringLiteral("FA")) update.mainFrequencyHz = hz;
+    else update.subFrequencyHz = hz;
+  } else if (command == QStringLiteral("MD") || command == QStringLiteral("MD$")) {
+    bool ok = false;
+    const auto mode = value.toInt(&ok);
+    if (!ok) return;
+    if (command == QStringLiteral("MD")) update.mainMode = mode;
+    else update.subMode = mode;
+  } else if (command == QStringLiteral("FT")) {
+    update.splitEnabled = value == QStringLiteral("1");
+  } else if (command == QStringLiteral("TQ") || command == QStringLiteral("TQX")) {
+    update.transmitting = value.startsWith(QStringLiteral("1"));
+  } else if (command == QStringLiteral("PC") || command == QStringLiteral("PCX")) {
+    QChar range = QLatin1Char('H');
+    if (!value.isEmpty() && value.back().isLetter()) {
+      range = value.back();
+      value.chop(1);
+    }
+    bool ok = false;
+    const auto wire = value.toUInt(&ok);
+    if (!ok) return;
+    update.configuredPowerWatts = range == QLatin1Char('L') ? wire / 10.0
+        : range == QLatin1Char('X') ? wire / 10000.0 : wire;
+  } else if (command == QStringLiteral("TS")) {
+    update.testModeEnabled = value.startsWith(QStringLiteral("1"));
+  } else if (command == QStringLiteral("SM") || command == QStringLiteral("SM$")) {
+    bool ok = false;
+    const auto level = value.toInt(&ok);
+    if (!ok) return;
+    if (command == QStringLiteral("SM")) update.mainSignalLevel = level;
+    else update.subSignalLevel = level;
+  } else if (command == QStringLiteral("TM") && value.size() >= 12) {
+    bool alcOk = false;
+    bool powerOk = false;
+    bool swrOk = false;
+    const auto alc = value.left(3).toInt(&alcOk);
+    const auto power = value.mid(6, 3).toDouble(&powerOk);
+    const auto swr = value.mid(9, 3).toInt(&swrOk) / 10.0;
+    if (!alcOk || !powerOk || !swrOk) return;
+    update.alcLevel = alc;
+    update.forwardPowerWatts = power * observedPowerScale_;
+    update.swr = swr;
+  } else {
+    return;
+  }
+  emit telemetryUpdated(update);
 }
 
 void NetworkSession::sendInitialization() {

@@ -35,6 +35,10 @@ bool acknowledgedReport(const std::string& value) {
   return value.size() == 4 && value[0] == 'R' &&
          signalReport(value.substr(1));
 }
+
+bool qsoClosingMessage(const std::string& value) {
+  return value == "RR73" || value == "73";
+}
 }  // namespace
 
 bool QsoSequencer::start(std::string myCall, std::string dxCall,
@@ -83,7 +87,8 @@ bool QsoSequencer::beginReceivePeriod(const std::int64_t slotStart,
 
 std::optional<int> QsoSequencer::nextAutomaticMessage() {
   if (!automatic_ || state_ == QsoSequenceState::idle ||
-      state_ == QsoSequenceState::complete) return std::nullopt;
+      state_ == QsoSequenceState::complete || !busyCall_.empty())
+    return std::nullopt;
   if (completedAttempts_ >= maximumAttempts_) {
     attemptsExhausted_ = true;
     automatic_ = false;
@@ -112,7 +117,23 @@ bool QsoSequencer::noteTransmitCompleted(const int messageIndex,
 
 std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
   const auto words = fields(text);
-  if (words.size() < 3 || !directedToUs(words[0], words[1])) return std::nullopt;
+  if (words.size() < 3) return std::nullopt;
+
+  // Standard FTx directed messages are "destination sender payload".  If
+  // our target answers somebody else while we are retrying, yield the
+  // frequency until that exchange closes rather than calling over it.
+  if (words[1] == dxCall_ && words[0] != myCall_) {
+    if (words[0] == "CQ") {
+      busyCall_.clear();
+    } else if (qsoClosingMessage(words[2])) {
+      if (busyCall_.empty() || busyCall_ == words[0]) busyCall_.clear();
+    } else {
+      busyCall_ = words[0];
+    }
+    return std::nullopt;
+  }
+  if (!directedToUs(words[0], words[1])) return std::nullopt;
+  busyCall_.clear();
   const auto& response = words[2];
   std::optional<int> next;
   if (state_ == QsoSequenceState::waitingForReport && signalReport(response))
@@ -143,6 +164,7 @@ void QsoSequencer::reset() {
   lastReceiveSlot_ = -1;
   myCall_.clear();
   dxCall_.clear();
+  busyCall_.clear();
   selectedMessage_ = -1;
   state_ = QsoSequenceState::idle;
 }
@@ -150,6 +172,8 @@ void QsoSequencer::reset() {
 std::string QsoSequencer::status() const {
   if (attemptsExhausted_) return "TX attempts exhausted";
   if (automatic_) {
+    if (!busyCall_.empty())
+      return "Auto QSO paused · " + dxCall_ + " working " + busyCall_;
     const char* phase = state_ == QsoSequenceState::awaitingTransmit ? "message ready" : "waiting for reply";
     return "Auto QSO · " + std::string(phase) + " · attempt " +
         std::to_string(std::min(completedAttempts_ + (state_ == QsoSequenceState::awaitingTransmit ? 1 : 0), maximumAttempts_)) +

@@ -2,7 +2,7 @@
 #pragma once
 
 #include "shdigi/decoder/ReceiverDecodePipeline.hpp"
-#include "shdigi/radios/k4/K4AudioStream.hpp"
+#include "shdigi/core/RadioSession.hpp"
 
 #include <cstdint>
 #include <span>
@@ -32,9 +32,7 @@ class K4DualDecodePipeline {
                        DigitalMode mainMode = DigitalMode::ft8,
                        DigitalMode subMode = DigitalMode::ft8);
 
-  [[nodiscard]] K4DualPipelineResult ingest(
-      std::span<const std::uint8_t> audioPayload,
-      std::int64_t arrivalEpochNanoseconds);
+  [[nodiscard]] K4DualPipelineResult ingest(const RadioPcmFrame& frame);
   void setMainMode(DigitalMode mode);
   void setSubMode(DigitalMode mode);
   void setSubEnabled(bool enabled);
@@ -44,7 +42,6 @@ class K4DualDecodePipeline {
   bool subEnabled_{true};
   ReceiverId mainReceiver_;
   ReceiverId subReceiver_;
-  k4::AudioStream stream_;
   ReceiverDecodePipeline main_;
   ReceiverDecodePipeline sub_;
 };

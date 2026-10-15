@@ -1,6 +1,6 @@
 # Logging, countries, and radio profiles
 
-Use the **Station** menu for **Log QSO**, **Logbook**, **Radio profiles**, and **Countries / Club Log**. The profile selector is next to the shDigi title. Profiles never automatically connect or authorize transmission.
+Use the **Station** menu for **Log QSO**, **Logbook**, **Radio profiles**, and **Countries / Club Log**. The profile selector is next to the shDigital title. Profiles never automatically connect or authorize transmission.
 
 ## QSO logbook
 
@@ -12,7 +12,7 @@ The local SQLite database is `logbook.sqlite` under Qt's per-user `AppLocalDataL
 
 ## Country data
 
-The supplied Club Log application key is the updater's default and can be replaced in **Countries / Club Log**. The app requests `https://cdn.clublog.org/cty.php` with the key, extracts gzip responses, validates Club Log XML, and atomically replaces its local `cty.xml` cache. Startup requests an update when the cache is missing or more than seven days old. A failed download or invalid update retains existing data. XML/gzip files can also be imported manually.
+The supplied Club Log application key is internal and is not user-configurable. The app requests `https://cdn.clublog.org/cty.php` with the key, extracts gzip responses, validates Club Log XML, and atomically replaces its local `cty.xml` cache. Startup requests an update when the cache is missing or more than seven days old. A failed download or invalid update retains existing data. XML/gzip files can also be imported manually.
 
 Lookups prefer dated exact callsign exceptions, reject dated invalid operations, then use the longest matching prefix. Portable operating prefixes such as `EA8/AA5SH` and `W1AW/EA8` take priority over the home call; `/P` and `/QRP` are suffixes. `/MM` and `/AM` have no assumed land DXCC. Country names appear in both receive lists, in the selected contact/Transmit area, and in the QSO form/logbook.
 

@@ -36,7 +36,7 @@ class StationServicesTests : public QObject {
   QTemporaryDir settings_;
  private slots:
   void initTestCase() {
-    QCoreApplication::setOrganizationName("shDigiTests");
+    QCoreApplication::setOrganizationName("shDigitalTests");
     QCoreApplication::setApplicationName("StationServicesTests");
     QStandardPaths::setTestModeEnabled(true);
     QSettings::setDefaultFormat(QSettings::IniFormat);

@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtCore
 import QtQuick.Dialogs
+import ShDigi 1.0
 
 ApplicationWindow {
     id: window
@@ -12,7 +13,7 @@ ApplicationWindow {
     minimumWidth: 680
     minimumHeight: 520
     visible: true
-    title: "shDigi — K4 Dual Receive"
+    title: "shDigital — K4 Dual Receive"
     color: "#11161d"
 
     palette.window: "#11161d"
@@ -34,6 +35,16 @@ ApplicationWindow {
         property string watchCalls: ""
         property string needed: ""
         property string activities: "CQ POTA, CQ SOTA"
+    }
+    Settings {
+        id: waterfallSettings
+        category: "Waterfall"
+        property real mainGain: 0.0
+        property real subGain: 0.0
+        property real mainContrast: 1.0
+        property real subContrast: 1.0
+        property int mainCursorHz: 1500
+        property int subCursorHz: 1500
     }
     property real receiverFraction: 0.5
     function saveCurrentLayout() {
@@ -58,6 +69,33 @@ ApplicationWindow {
     Component.onCompleted: restoreProfile()
     onClosing: saveCurrentLayout()
     property double utcNow: Date.now()
+    readonly property var ft8Frequencies: [
+        { label: "160m  1.840", mhz: "1.840" },
+        { label: "80m  3.573", mhz: "3.573" },
+        { label: "60m  5.357", mhz: "5.357" },
+        { label: "40m  7.074", mhz: "7.074" },
+        { label: "30m  10.136", mhz: "10.136" },
+        { label: "20m  14.074", mhz: "14.074" },
+        { label: "17m  18.100", mhz: "18.100" },
+        { label: "15m  21.074", mhz: "21.074" },
+        { label: "12m  24.915", mhz: "24.915" },
+        { label: "10m  28.074", mhz: "28.074" },
+        { label: "6m  50.313", mhz: "50.313" },
+        { label: "2m  144.174", mhz: "144.174" }
+    ]
+    readonly property var ft4Frequencies: [
+        { label: "160m  1.840", mhz: "1.840" },
+        { label: "80m  3.575", mhz: "3.575" },
+        { label: "40m  7.0475", mhz: "7.0475" },
+        { label: "30m  10.140", mhz: "10.140" },
+        { label: "20m  14.080", mhz: "14.080" },
+        { label: "17m  18.104", mhz: "18.104" },
+        { label: "15m  21.140", mhz: "21.140" },
+        { label: "12m  24.919", mhz: "24.919" },
+        { label: "10m  28.180", mhz: "28.180" },
+        { label: "6m  50.318", mhz: "50.318" },
+        { label: "2m  144.170", mhz: "144.170" }
+    ]
     Timer { interval: 100; running: true; repeat: true; onTriggered: window.utcNow = Date.now() }
     function matchesRule(message, rules) {
         const words = " " + message.toUpperCase().replace(/[<>]/g, "").trim().replace(/\s+/g, " ") + " "
@@ -65,6 +103,10 @@ ApplicationWindow {
             const clean = rule.trim().replace(/\s+/g, " ")
             return clean.length > 0 && words.indexOf(" " + clean + " ") >= 0
         })
+    }
+    function waterfallFrequency(x, width) {
+        if (width <= 0) return 0
+        return Math.max(0, Math.min(3000, Math.round(x * 3000 / width)))
     }
     function highlightColor(message) {
         if (!highlightSettings.enabled) return ""
@@ -74,6 +116,41 @@ ApplicationWindow {
         if (matchesRule(message, highlightSettings.needed)) return "#305c42"
         if (matchesRule(message, highlightSettings.activities)) return "#68542c"
         return ""
+    }
+
+    Dialog {
+        id: frequencyDialog
+        objectName: "frequencyDialog"
+        property bool mainReceiver: true
+        function openFor(main, currentFrequency) {
+            mainReceiver = main
+            frequencyEntry.text = currentFrequency.replace(" MHz", "")
+            open()
+            frequencyEntry.forceActiveFocus()
+            frequencyEntry.selectAll()
+        }
+        title: "Set " + (mainReceiver ? "Main / VFO A" : "Sub / VFO B") + " frequency"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(400, window.width - 40)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: appController.tuneReceiver(mainReceiver, frequencyEntry.text)
+        ColumnLayout {
+            width: parent.width
+            Label { text: "Dial frequency (MHz or Hz)" }
+            TextField {
+                id: frequencyEntry
+                Layout.fillWidth: true
+                placeholderText: "14.074"
+                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                onAccepted: frequencyDialog.accept()
+            }
+            Label {
+                text: "Examples: 14.074 MHz or 14074000 Hz"
+                color: "#8f9cac"
+                font.pixelSize: 11
+            }
+        }
     }
 
     Dialog {
@@ -124,6 +201,13 @@ ApplicationWindow {
         }
     }
 
+    Connections {
+        target: appController
+        function onBenchConfirmationRequested() {
+            benchConfirmDialog.open()
+        }
+    }
+
     component ReceiverPane: Frame {
         id: receiverPane
         objectName: mainReceiver ? "mainReceiverPane" : "subReceiverPane"
@@ -167,11 +251,20 @@ ApplicationWindow {
                     ColumnLayout {
                         spacing: 0
                         Label { text: receiverName; font.bold: true; font.pixelSize: 16 }
-                        Label {
+                        ToolButton {
+                            objectName: mainReceiver ? "mainFrequencyButton" : "subFrequencyButton"
                             text: dialFrequency
-                            font.family: fixedFontFamily
-                            color: accentColor
-                            font.pixelSize: 15
+                            padding: 0
+                            onClicked: frequencyDialog.openFor(mainReceiver, dialFrequency)
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Enter a dial frequency"
+                            background: Item {}
+                            contentItem: Label {
+                                text: parent.text
+                                font.family: fixedFontFamily
+                                color: accentColor
+                                font.pixelSize: 15
+                            }
                         }
                     }
                     ColumnLayout {
@@ -201,6 +294,22 @@ ApplicationWindow {
                             color: "#aeb9c6"
                         }
                     }
+                    ComboBox {
+                        id: frequencyPreset
+                        objectName: mainReceiver ? "mainFrequencyPreset" : "subFrequencyPreset"
+                        Layout.preferredWidth: 116
+                        model: receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
+                        textRole: "label"
+                        currentIndex: -1
+                        displayText: currentIndex < 0 ? "Dial…" : currentText
+                        enabled: appController.connected
+                        visible: receiverPane.width >= 520
+                        onActivated: function(index) {
+                            appController.tuneReceiver(mainReceiver, model[index].mhz)
+                        }
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Common " + receiverMode.currentText + " dial frequencies"
+                    }
                     Label { text: "MD " + radioMode; color: "#8f9cac"; font.pixelSize: 11 }
                     ComboBox {
                         id: receiverMode
@@ -221,41 +330,120 @@ ApplicationWindow {
                 }
             }
 
-            Canvas {
-                id: waterfall
+            Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 56
-                property var rows: []
-                onWidthChanged: requestPaint()
-                onPaint: {
-                    const ctx = getContext("2d")
-                    ctx.fillStyle = "#07101c"
-                    ctx.fillRect(0, 0, width, height)
-                    for (let y = 0; y < rows.length; ++y) {
-                        const bins = rows[y]
-                        for (let x = 0; x < bins.length; ++x) {
-                            const v = bins[x]
-                            ctx.fillStyle = Qt.rgba(Math.max(0, (v - 0.55) * 2.2), Math.min(1, v * 1.5), Math.min(1, 0.15 + v * 1.2), 1)
-                            ctx.fillRect(x * width / bins.length, y + 12, Math.ceil(width / bins.length), 1)
+                color: "#07101c"
+                WaterfallItem {
+                    id: waterfall
+                    objectName: mainReceiver ? "mainWaterfall" : "subWaterfall"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 44
+                    historyDepth: 44
+                    gain: mainReceiver ? waterfallSettings.mainGain : waterfallSettings.subGain
+                    contrast: mainReceiver ? waterfallSettings.mainContrast : waterfallSettings.subContrast
+                }
+                Label { text: "0"; x: 3; y: 0; color: "#aeb9c6"; font.pixelSize: 10 }
+                Label { text: "1500 Hz"; anchors.horizontalCenter: parent.horizontalCenter; y: 0; color: "#aeb9c6"; font.pixelSize: 10 }
+                Label { text: "3000"; anchors.right: parent.right; anchors.rightMargin: 3; y: 0; color: "#aeb9c6"; font.pixelSize: 10 }
+                Rectangle {
+                    property int cursorHz: mainReceiver ? waterfallSettings.mainCursorHz : waterfallSettings.subCursorHz
+                    x: Math.max(0, Math.min(parent.width - width, cursorHz * parent.width / 3000 - width / 2))
+                    y: 12
+                    width: 2
+                    height: parent.height - 12
+                    color: accentColor
+                    opacity: 0.9
+                    Label {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: parent.cursorHz + " Hz"
+                        color: "white"
+                        font.pixelSize: 9
+                        style: Text.Outline
+                        styleColor: "#07101c"
+                    }
+                }
+                MouseArea {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: 12
+                    anchors.bottom: parent.bottom
+                    cursorShape: Qt.CrossCursor
+                    onClicked: function(mouse) {
+                        const hz = window.waterfallFrequency(mouse.x, width)
+                        if (mainReceiver) waterfallSettings.mainCursorHz = hz
+                        else waterfallSettings.subCursorHz = hz
+                    }
+                    ToolTip.visible: containsMouse
+                    ToolTip.text: "Click to set RX audio cursor"
+                    hoverEnabled: true
+                }
+                ToolButton {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 34
+                    y: -4
+                    width: 28
+                    height: 22
+                    text: "⚙"
+                    onClicked: waterfallControls.open()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Waterfall gain and contrast"
+                }
+                Popup {
+                    id: waterfallControls
+                    x: parent.width - width
+                    y: 22
+                    width: 250
+                    padding: 12
+                    ColumnLayout {
+                        width: parent.width
+                        Label { text: receiverName + " waterfall"; font.bold: true }
+                        Label { text: "Gain"; color: "#aeb9c6" }
+                        Slider {
+                            Layout.fillWidth: true
+                            from: -0.5; to: 0.5; stepSize: 0.02
+                            value: mainReceiver ? waterfallSettings.mainGain : waterfallSettings.subGain
+                            onMoved: {
+                                if (mainReceiver) waterfallSettings.mainGain = value
+                                else waterfallSettings.subGain = value
+                            }
+                        }
+                        Label { text: "Contrast"; color: "#aeb9c6" }
+                        Slider {
+                            Layout.fillWidth: true
+                            from: 0.5; to: 2.0; stepSize: 0.05
+                            value: mainReceiver ? waterfallSettings.mainContrast : waterfallSettings.subContrast
+                            onMoved: {
+                                if (mainReceiver) waterfallSettings.mainContrast = value
+                                else waterfallSettings.subContrast = value
+                            }
+                        }
+                        Button {
+                            text: "Reset"
+                            onClicked: {
+                                if (mainReceiver) {
+                                    waterfallSettings.mainGain = 0.0
+                                    waterfallSettings.mainContrast = 1.0
+                                } else {
+                                    waterfallSettings.subGain = 0.0
+                                    waterfallSettings.subContrast = 1.0
+                                }
+                            }
                         }
                     }
-                    ctx.fillStyle = "#aeb9c6"
-                    ctx.font = "10px sans-serif"
-                    ctx.fillText("0", 3, 10)
-                    ctx.fillText("1500 Hz", width / 2 - 18, 10)
-                    ctx.fillText("3000", width - 30, 10)
                 }
                 Connections {
                     target: appController
                     function onSpectrumReady(main, bins) {
                         if (main !== receiverPane.mainReceiver) return
-                        waterfall.rows.unshift(bins)
-                        if (waterfall.rows.length > 44) waterfall.rows.pop()
-                        waterfall.requestPaint()
+                        waterfall.appendSpectrum(bins)
                     }
                     function onConnectionStateChanged() {
-                        waterfall.rows = []
-                        waterfall.requestPaint()
+                        waterfall.clear()
                     }
                 }
             }
@@ -464,20 +652,14 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(560, window.width - 40)
         standardButtons: Dialog.Close
-        onOpened: clubLogKey.text = appController.countries.apiKey
         ColumnLayout {
             width: parent.width
             Label { text: appController.countries.status; wrapMode: Text.Wrap; Layout.fillWidth: true }
-            Label { text: "Club Log API key" }
-            TextField { id: clubLogKey; Layout.fillWidth: true }
             RowLayout {
                 Button {
                     text: appController.countries.updating ? "Downloading…" : "Download / update cty.xml"
                     enabled: !appController.countries.updating
-                    onClicked: {
-                        appController.countries.apiKey = clubLogKey.text
-                        appController.countries.update()
-                    }
+                    onClicked: appController.countries.update()
                 }
                 Button { text: "Import XML / gzip…"; onClicked: countryImport.open() }
             }
@@ -531,7 +713,7 @@ ApplicationWindow {
                 Label { text: "Name" }
                 TextField { id: profileName; Layout.fillWidth: true }
                 RowLayout {
-                    ComboBox { id: profileType; model: ["Elecraft K4", "Icom", "Yaesu", "FlexRadio", "Other"]; Layout.fillWidth: true }
+                    ComboBox { id: profileType; model: ["Elecraft K4", "Icom IC-705", "Yaesu", "FlexRadio", "Other"]; Layout.fillWidth: true }
                     ComboBox { id: profileTransport; model: ["Network", "Serial CAT + USB audio", "USB audio"]; Layout.fillWidth: true }
                 }
                 Label { text: "Host / port" }
@@ -549,7 +731,7 @@ ApplicationWindow {
                 }
                 TextField { id: profileAudioIn; placeholderText: "Audio input device"; Layout.fillWidth: true }
                 TextField { id: profileAudioOut; placeholderText: "Audio output device"; Layout.fillWidth: true }
-                Label { text: "Profiles retain window size/position, receiver split, Sub RX, and decode modes. Only Elecraft K4 Network connects today. Disconnect before changing profiles."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Label { text: "Profiles retain layout and decode modes. K4 Network is operational; IC-705 Network is being enabled receive-first and currently keeps transmit disabled. Restart after changing radio type."; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 RowLayout {
                     Button { text: "New"; enabled: appController.profileEditable; onClicked: profileDialog.edit({}) }
                     Button {
@@ -721,7 +903,7 @@ ApplicationWindow {
             RowLayout {
                 anchors.fill: parent
                 spacing: 8
-                Label { text: "shDigi"; font.bold: true; font.pixelSize: 20; color: "#65c7e8" }
+                Label { text: "shDigital"; font.bold: true; font.pixelSize: 20; color: "#65c7e8" }
                 ComboBox {
                     Layout.preferredWidth: 110
                     model: appController.stationStore.profiles
@@ -789,6 +971,7 @@ ApplicationWindow {
                 }
                 Label { text: appController.connectionState; font.bold: true }
                 CheckBox {
+                    visible: appController.supportsSubReceiver
                     text: "Sub RX"
                     checked: appController.subEnabled
                     onToggled: appController.subEnabled = checked
@@ -892,12 +1075,14 @@ ApplicationWindow {
                 }
                 Label {
                     visible: appController.decodeSelected
+                             && appController.transmitSupported
                     text: "TX ROUTE " + appController.selectedTxRoute
                     color: "#66d19e"
                     font.bold: true
                 }
                 Label {
                     visible: appController.decodeSelected
+                             && appController.transmitSupported
                     text: appController.qsoSequenceStatus
                     color: "#d6a84b"
                     font.pixelSize: 11
@@ -905,6 +1090,7 @@ ApplicationWindow {
                 ComboBox {
                     id: qsoMessageCombo
                     visible: appController.decodeSelected
+                             && appController.transmitSupported
                     enabled: appController.qsoMessages.length > 0
                              && !appController.txPreviewRunning
                     Layout.preferredWidth: 210
@@ -921,20 +1107,14 @@ ApplicationWindow {
                 }
                 Button {
                     visible: appController.decodeSelected
+                             && appController.transmitSupported
                     Layout.preferredWidth: 150
                     highlighted: appController.txCalibrationCurrent
                                  && appController.onAirConfirmed
                     text: appController.txWorkflowAction
-                    enabled: appController.qsoMessages.length > 0
+                    enabled: appController.transmitSupported
                              && !appController.routeTestRunning
-                    onClicked: {
-                        if (!appController.txCalibrationCurrent
-                                && appController.benchCanConfirm
-                                && !appController.benchConfirmed)
-                            benchConfirmDialog.open()
-                        else
-                            appController.startTxWorkflow()
-                    }
+                    onClicked: appController.startTxWorkflow()
                     ToolTip.visible: hovered
                     ToolTip.text: appController.txWorkflowStatus
                 }
@@ -959,6 +1139,7 @@ ApplicationWindow {
 
         RowLayout {
             Layout.fillWidth: true
+            spacing: 10
             Label { text: "RX packets " + appController.audioPackets; color: "#8f9cac"; font.pixelSize: 11 }
             Label { text: "Dropped " + appController.droppedPackets; color: appController.droppedPackets ? "#ff858c" : "#8f9cac"; font.pixelSize: 11 }
             Label {
@@ -969,8 +1150,17 @@ ApplicationWindow {
                 ToolTip.text: appController.decodeTimingDetail
                 HoverHandler { id: decodeTimingHover }
             }
-            Label { text: appController.txAlcStatus; color: "#d6a84b"; font.pixelSize: 11; font.bold: true }
+            Label {
+                visible: appController.transmitSupported
+                text: appController.txAlcStatus
+                color: "#d6a84b"
+                font.pixelSize: 11
+                font.bold: true
+                Layout.maximumWidth: 190
+                elide: Text.ElideRight
+            }
             SpinBox {
+                visible: appController.transmitSupported
                 from: 1
                 to: 100
                 value: appController.txAudioLevel
@@ -981,13 +1171,28 @@ ApplicationWindow {
                 ToolTip.visible: hovered
                 ToolTip.text: "Saved TX audio level percent; K4 TEST TX automatically targets ALC 4–5"
             }
-            Label { text: appController.txSafetyStatus; color: "#66d19e"; font.pixelSize: 11; font.bold: true }
             Label {
-                visible: appController.decodeSelected
+                visible: appController.transmitSupported
+                text: appController.txSafetyStatus
+                color: "#66d19e"
+                font.pixelSize: 11
+                font.bold: true
+                Layout.maximumWidth: 180
+                elide: Text.ElideRight
+                ToolTip.visible: safetyHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: safetyHover }
+            }
+            Label {
+                visible: appController.transmitSupported
+                         && appController.decodeSelected
+                         && !appController.txPreviewRunning
                 text: appController.txWorkflowStatus
                 color: appController.onAirConfirmed ? "#66d19e" : "#d6a84b"
                 font.pixelSize: 11
                 font.bold: true
+                Layout.maximumWidth: 230
+                elide: Text.ElideRight
             }
             Item { Layout.fillWidth: true }
             Label {
@@ -997,6 +1202,11 @@ ApplicationWindow {
                        ? "#d6a84b" : "#65c7e8"
                 font.bold: true
                 font.pixelSize: 11
+                Layout.maximumWidth: 280
+                elide: Text.ElideRight
+                ToolTip.visible: previewHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: previewHover }
             }
         }
     }

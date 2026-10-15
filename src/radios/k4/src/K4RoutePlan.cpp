@@ -5,23 +5,22 @@
 #include <cstdio>
 
 namespace shdigi::k4 {
-namespace {
 std::string frequencyCommand(const char vfo, const std::uint64_t hz) {
+  if ((vfo != 'A' && vfo != 'B') || hz > 99'999'999'999ULL) return {};
   std::array<char, 16> text{};
   std::snprintf(text.data(), text.size(), "F%c%011llu;", vfo,
                 static_cast<unsigned long long>(hz));
   return text.data();
 }
-}  // namespace
 
 bool routeMatches(const RouteSnapshot& telemetry, const TxRouteIntent& intent) {
   if (!telemetry.complete) return false;
   if (intent.receiver == "main")
-    return telemetry.frequencyAHz == intent.dialFrequencyHz &&
-           telemetry.modeA == 6 && !telemetry.split;
+    return telemetry.mainFrequencyHz == intent.dialFrequencyHz &&
+           telemetry.mainMode == 6 && !telemetry.split;
   if (intent.receiver == "sub")
-    return telemetry.frequencyBHz == intent.dialFrequencyHz &&
-           telemetry.modeB == 6 && telemetry.split;
+    return telemetry.subFrequencyHz == intent.dialFrequencyHz &&
+           telemetry.subMode == 6 && telemetry.split;
   return false;
 }
 
@@ -39,13 +38,13 @@ RoutePlan buildRoutePlan(const RouteSnapshot& snapshot,
     return plan;
   }
   if (intent.receiver == "main") {
-    if (snapshot.frequencyAHz != intent.dialFrequencyHz) {
+    if (snapshot.mainFrequencyHz != intent.dialFrequencyHz) {
       plan.prepareCommands.push_back(frequencyCommand('A', intent.dialFrequencyHz));
-      plan.restoreCommands.push_back(frequencyCommand('A', snapshot.frequencyAHz));
+      plan.restoreCommands.push_back(frequencyCommand('A', snapshot.mainFrequencyHz));
     }
-    if (snapshot.modeA != 6) {
+    if (snapshot.mainMode != 6) {
       plan.prepareCommands.push_back("MD6;");
-      plan.restoreCommands.push_back("MD" + std::to_string(snapshot.modeA) + ";");
+      plan.restoreCommands.push_back("MD" + std::to_string(snapshot.mainMode) + ";");
     }
     if (snapshot.split) {
       plan.prepareCommands.push_back("FT0;");
@@ -53,13 +52,13 @@ RoutePlan buildRoutePlan(const RouteSnapshot& snapshot,
     }
     plan.confirmationQueries = {"FA;", "MD;", "FT;"};
   } else {
-    if (snapshot.frequencyBHz != intent.dialFrequencyHz) {
+    if (snapshot.subFrequencyHz != intent.dialFrequencyHz) {
       plan.prepareCommands.push_back(frequencyCommand('B', intent.dialFrequencyHz));
-      plan.restoreCommands.push_back(frequencyCommand('B', snapshot.frequencyBHz));
+      plan.restoreCommands.push_back(frequencyCommand('B', snapshot.subFrequencyHz));
     }
-    if (snapshot.modeB != 6) {
+    if (snapshot.subMode != 6) {
       plan.prepareCommands.push_back("MD$6;");
-      plan.restoreCommands.push_back("MD$" + std::to_string(snapshot.modeB) + ";");
+      plan.restoreCommands.push_back("MD$" + std::to_string(snapshot.subMode) + ";");
     }
     if (!snapshot.split) {
       plan.prepareCommands.push_back("FT1;");

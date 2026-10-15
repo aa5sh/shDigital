@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "shdigi/core/TxRoute.hpp"
+#include "shdigi/core/RadioAdapter.hpp"
 
 #include <cstdint>
 #include <string>
@@ -10,26 +10,10 @@
 
 namespace shdigi::k4 {
 
-struct RouteSnapshot {
-  std::uint64_t frequencyAHz{};
-  std::uint64_t frequencyBHz{};
-  int modeA{-1};
-  int modeB{-1};
-  bool split{};
-  bool complete{};
-};
+using RouteSnapshot = RadioRouteSnapshot;
+using RoutePlan = RadioRoutePlan;
 
-struct RoutePlan {
-  RouteSnapshot snapshot;
-  TxRouteIntent intent;
-  std::vector<std::string> prepareCommands;
-  std::vector<std::string> confirmationQueries;
-  std::vector<std::string> restoreCommands;
-  std::string error;
-
-  [[nodiscard]] bool succeeded() const { return error.empty(); }
-};
-
+[[nodiscard]] std::string frequencyCommand(char vfo, std::uint64_t hz);
 [[nodiscard]] RoutePlan buildRoutePlan(const RouteSnapshot& snapshot,
                                        const TxRouteIntent& intent);
 [[nodiscard]] bool routeMatches(const RouteSnapshot& telemetry,

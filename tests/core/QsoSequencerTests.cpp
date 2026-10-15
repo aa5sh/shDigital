@@ -69,6 +69,31 @@ void verifyAutomatic(std::int64_t period) {
           "HALT must revoke pending sends and ignore later receive periods");
   qso.reset();
   require(!qso.automatic(), "reset must not carry transmit authorization to a new contact");
+
+  require(qso.start("AA5SH", "K1ABC", 0), "busy-target sequence starts");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(0, firstTx), "initial call completed");
+  require(!qso.observeDecode("W1XYZ K1ABC -10") &&
+              qso.pausedForOtherQso() && !qso.nextAutomaticMessage(),
+          "target answering another station pauses automatic retries");
+  require(qso.status().find("K1ABC working W1XYZ") != std::string::npos,
+          "paused status identifies the competing QSO");
+  require(!qso.observeDecode("N0CALL W9XYZ 73") &&
+              qso.pausedForOtherQso(),
+          "an unrelated QSO must not resume retries");
+  require(!qso.observeDecode("W1XYZ K1ABC RR73") &&
+              !qso.pausedForOtherQso() && qso.nextAutomaticMessage() == 0,
+          "target closing the competing QSO resumes the pending call");
+
+  qso.reset();
+  require(qso.start("AA5SH", "K1ABC", 0), "CQ-resume sequence starts");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(0, firstTx), "CQ-resume call completed");
+  qso.observeDecode("W1XYZ K1ABC R-07");
+  require(qso.pausedForOtherQso(), "active competing exchange pauses retries");
+  qso.observeDecode("CQ K1ABC FN20");
+  require(!qso.pausedForOtherQso() && qso.nextAutomaticMessage() == 0,
+          "a new CQ from the target also resumes retries");
 }
 }
 int main() {

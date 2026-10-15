@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "shdigi/radios/RadioAdapterRegistry.hpp"
+
+#include <stdexcept>
+#include <utility>
+
+namespace shdigi {
+
+bool RadioAdapterRegistry::registerAdapter(
+    const IRadioAdapterDescriptor& descriptor, SessionFactory factory) {
+  if (descriptor.id().empty() || !factory) return false;
+  return entries_.emplace(std::string(descriptor.id()),
+                          Entry{&descriptor, std::move(factory)}).second;
+}
+
+const IRadioAdapterDescriptor& RadioAdapterRegistry::descriptor(
+    const std::string_view id) const {
+  const auto found = entries_.find(std::string(id));
+  if (found == entries_.end())
+    throw std::out_of_range("Unknown radio adapter");
+  return *found->second.descriptor;
+}
+
+std::unique_ptr<RadioEventSource> RadioAdapterRegistry::createSession(
+    const std::string_view id) const {
+  const auto found = entries_.find(std::string(id));
+  if (found == entries_.end()) return {};
+  return found->second.factory();
+}
+
+std::optional<std::string> RadioAdapterRegistry::idForDisplayName(
+    const std::string_view displayName) const {
+  for (const auto& [id, entry] : entries_)
+    if (entry.descriptor->displayName() == displayName) return id;
+  return std::nullopt;
+}
+
+std::vector<std::string> RadioAdapterRegistry::adapterIds() const {
+  std::vector<std::string> result;
+  result.reserve(entries_.size());
+  for (const auto& [id, entry] : entries_) {
+    static_cast<void>(entry);
+    result.push_back(id);
+  }
+  return result;
+}
+
+}  // namespace shdigi

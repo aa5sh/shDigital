@@ -7,7 +7,6 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QSettings>
 #include <QStandardPaths>
 #include <QUrlQuery>
 #include <QXmlStreamReader>
@@ -36,8 +35,6 @@ CountryDatabase::CountryDatabase(QObject* parent) : QObject(parent), network_(th
 QString CountryDatabase::cachePath() const {
   return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/cty.xml";
 }
-QString CountryDatabase::apiKey() const { return QSettings().value("country/apiKey", defaultKey).toString(); }
-void CountryDatabase::setApiKey(const QString& key) { QSettings().setValue("country/apiKey", key.trimmed()); emit changed(); }
 QByteArray CountryDatabase::unpack(const QByteArray& data, QString* error) {
   if (!data.startsWith(QByteArray::fromHex("1f8b"))) return data;
   z_stream stream{};
@@ -195,11 +192,10 @@ bool CountryDatabase::importFile(const QUrl& url) {
 }
 void CountryDatabase::update() {
   if (updating_) return;
-  if (apiKey().trimmed().isEmpty()) { status_ = "Enter a Club Log API key"; emit changed(); return; }
   QUrl url("https://cdn.clublog.org/cty.php");
-  QUrlQuery query; query.addQueryItem("api", apiKey()); url.setQuery(query);
+  QUrlQuery query; query.addQueryItem("api", QString::fromLatin1(defaultKey)); url.setQuery(query);
   QNetworkRequest request(url);
-  request.setHeader(QNetworkRequest::UserAgentHeader, "shDigi/0.1 country updater");
+  request.setHeader(QNetworkRequest::UserAgentHeader, "shDigital/0.1 country updater");
   request.setTransferTimeout(30000);
   updating_ = true; status_ = "Downloading Club Log country data…"; emit changed();
   auto* reply = network_.get(request);

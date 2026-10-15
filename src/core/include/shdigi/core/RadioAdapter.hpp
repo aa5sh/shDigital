@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "shdigi/core/RadioCapabilities.hpp"
+#include "shdigi/core/TxRoute.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace shdigi {
+
+struct RadioRouteSnapshot {
+  std::uint64_t mainFrequencyHz{};
+  std::uint64_t subFrequencyHz{};
+  int mainMode{-1};
+  int subMode{-1};
+  bool split{};
+  bool complete{};
+};
+
+struct RadioRoutePlan {
+  RadioRouteSnapshot snapshot;
+  TxRouteIntent intent;
+  std::vector<std::string> prepareCommands;
+  std::vector<std::string> confirmationQueries;
+  std::vector<std::string> restoreCommands;
+  std::string error;
+
+  [[nodiscard]] bool succeeded() const noexcept { return error.empty(); }
+};
+
+struct RadioControlPlan {
+  std::vector<std::string> commands;
+  std::vector<std::string> confirmationQueries;
+  std::string error;
+
+  [[nodiscard]] bool succeeded() const noexcept { return error.empty(); }
+};
+
+class IRadioAdapterDescriptor {
+ public:
+  virtual ~IRadioAdapterDescriptor() = default;
+  [[nodiscard]] virtual std::string_view id() const noexcept = 0;
+  [[nodiscard]] virtual std::string_view displayName() const noexcept = 0;
+  [[nodiscard]] virtual const RadioCapabilities& capabilities() const noexcept = 0;
+  [[nodiscard]] virtual RadioRoutePlan buildRoutePlan(
+      const RadioRouteSnapshot& snapshot,
+      const TxRouteIntent& intent) const = 0;
+  [[nodiscard]] virtual bool routeMatches(
+      const RadioRouteSnapshot& telemetry,
+      const TxRouteIntent& intent) const = 0;
+  [[nodiscard]] virtual RadioControlPlan tuneReceiver(
+      std::string_view receiverId, std::uint64_t frequencyHz) const = 0;
+};
+
+}  // namespace shdigi

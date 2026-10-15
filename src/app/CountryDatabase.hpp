@@ -10,15 +10,12 @@ class CountryDatabase final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(bool updating READ updating NOTIFY changed)
-  Q_PROPERTY(QString apiKey READ apiKey WRITE setApiKey NOTIFY changed)
   Q_PROPERTY(int revision READ revision NOTIFY changed)
  public:
   explicit CountryDatabase(QObject* parent = nullptr);
   QString status() const { return status_; }
   bool updating() const { return updating_; }
   int revision() const { return revision_; }
-  QString apiKey() const;
-  void setApiKey(const QString& key);
   Q_INVOKABLE QVariantMap lookup(const QString& callsign, qint64 utcMilliseconds = 0) const;
   Q_INVOKABLE void update();
   void updateIfNeeded();

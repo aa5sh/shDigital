@@ -150,7 +150,7 @@ bool StationStore::worked(const QString& call, const QString& band, const QStrin
   return query.exec() && query.next();
 }
 bool StationStore::exportAdif(const QUrl& url) {
-  QByteArray output("<ADIF_VER:5>3.1.4 <PROGRAMID:6>shDigi <EOH>\n");
+  QByteArray output("<ADIF_VER:5>3.1.4 <PROGRAMID:9>shDigital <EOH>\n");
   auto field = [](const char* name, const QString& value) -> QByteArray {
     if (value.isEmpty()) return {};
     const auto data = value.toUtf8(); return QByteArray("<") + name + ":" + QByteArray::number(data.size()) + ">" + data + " ";

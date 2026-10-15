@@ -2,6 +2,10 @@
 #include "shdigi/radios/k4/K4FrameCodec.hpp"
 #include "shdigi/radios/k4/K4NetworkSession.hpp"
 #include "shdigi/radios/k4/K4SessionProtocol.hpp"
+#include "shdigi/radios/k4/K4Adapter.hpp"
+#include "shdigi/radios/k4/K4SessionFactory.hpp"
+#include "shdigi/radios/RadioAdapterRegistry.hpp"
+#include "shdigi/radios/icom/IC705Adapter.hpp"
 
 #include <QSignalSpy>
 #include <QTcpServer>
@@ -11,12 +15,49 @@ class K4NetworkSessionTests : public QObject {
   Q_OBJECT
 
  private slots:
+  void registersAndCreatesAdapter() {
+    shdigi::RadioAdapterRegistry registry;
+    const auto factory = [] { return shdigi::k4::createNetworkSession(); };
+    QVERIFY(registry.registerAdapter(shdigi::k4::adapterDescriptor(), factory));
+    QVERIFY(!registry.registerAdapter(shdigi::k4::adapterDescriptor(), factory));
+    QVERIFY(registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
+      return shdigi::icom::createIC705NetworkSession();
+    }));
+    QCOMPARE(registry.adapterIds().size(), std::size_t{2});
+    QVERIFY(registry.idForDisplayName("Elecraft K4") ==
+            std::optional<std::string>{"elecraft.k4"});
+    QVERIFY(registry.descriptor("elecraft.k4").displayName() ==
+            std::string_view{"Elecraft K4"});
+    auto session = registry.createSession("elecraft.k4");
+    QVERIFY(session != nullptr);
+    QVERIFY(dynamic_cast<shdigi::IRadioControl*>(session.get()) != nullptr);
+    QVERIFY(registry.createSession("missing") == nullptr);
+    const auto& ic705 = registry.descriptor("icom.ic705");
+    QVERIFY(ic705.capabilities().receivers.size() == 1);
+    QVERIFY(!ic705.capabilities().hasReceiver("sub"));
+    QVERIFY(!ic705.capabilities().networkTxAudio);
+    QVERIFY(ic705.capabilities().txCalibration ==
+            shdigi::TxCalibrationKind::liveRfMinimumAlc);
+  }
+
   void authenticatesAndGuardsBenchTransport() {
     QTcpServer server;
     QVERIFY(server.listen(QHostAddress::LocalHost, 0));
     shdigi::k4::NetworkSession session;
+    shdigi::IRadioControl& control = session;
+    shdigi::IRadioAudioSink& audioSink = session;
+    QVERIFY(control.connectionState() ==
+            shdigi::RadioConnectionState::disconnected);
     QSignalSpy readySpy(&session, &shdigi::k4::NetworkSession::ready);
     QSignalSpy catSpy(&session, &shdigi::k4::NetworkSession::catResponse);
+    QSignalSpy stateEventSpy(
+        &session, &shdigi::RadioEventSource::connectionStateChanged);
+    QSignalSpy connectedEventSpy(&session,
+                                 &shdigi::RadioEventSource::connected);
+    QSignalSpy telemetryEventSpy(&session,
+                                 &shdigi::RadioEventSource::telemetryUpdated);
+    QSignalSpy audioEventSpy(&session,
+                             &shdigi::RadioEventSource::receiveAudioFrame);
     session.connectToRadio("127.0.0.1", server.serverPort(), "test-password");
     QTRY_VERIFY_WITH_TIMEOUT(server.hasPendingConnections(), 2000);
     auto* peer = server.nextPendingConnection();
@@ -37,6 +78,9 @@ class K4NetworkSessionTests : public QObject {
     QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, 2000);
     QTRY_COMPARE_WITH_TIMEOUT(catSpy.count(), 1, 2000);
     QCOMPARE(session.state(), shdigi::k4::NetworkSession::State::ready);
+    QVERIFY(control.connectionState() == shdigi::RadioConnectionState::ready);
+    QVERIFY(stateEventSpy.count() >= 3);
+    QCOMPARE(connectedEventSpy.count(), 1);
 
     QTRY_VERIFY_WITH_TIMEOUT(peer->bytesAvailable() > 0, 2000);
     const auto initialization = peer->readAll();
@@ -54,7 +98,42 @@ class K4NetworkSessionTests : public QObject {
       QVERIFY(command != "TX;");
       QVERIFY(command != "RX;");
     }
-    QVERIFY(!session.beginBenchAudioStream());
+    QVERIFY(control.setSecondaryReceiverEnabled(true));
+    QTRY_VERIFY_WITH_TIMEOUT(peer->bytesAvailable() > 0, 1000);
+    const auto subEnableBytes = peer->readAll();
+    shdigi::k4::FrameCodec subEnableCodec;
+    subEnableCodec.append(std::span(
+        reinterpret_cast<const std::uint8_t*>(subEnableBytes.constData()),
+        static_cast<std::size_t>(subEnableBytes.size())));
+    const auto subCommands = subEnableCodec.takeFrames();
+    const auto commandText = [](const shdigi::k4::Bytes& payload) {
+      return QByteArray(reinterpret_cast<const char*>(payload.data() + 3),
+                        static_cast<qsizetype>(payload.size() - 3));
+    };
+    bool sawSubEnable = false;
+    bool sawSubMeterQuery = false;
+    for (const auto& payload : subCommands) {
+      if (payload.size() <= 3 || payload[0] != 0) continue;
+      sawSubEnable |= commandText(payload) == "SB1;";
+      sawSubMeterQuery |= commandText(payload) == "SM$;";
+    }
+    QVERIFY(sawSubEnable);
+    QVERIFY(sawSubMeterQuery);
+    QVERIFY(control.setSecondaryReceiverEnabled(false));
+    QTRY_VERIFY_WITH_TIMEOUT(peer->bytesAvailable() > 0, 1000);
+    const auto subDisableBytes = peer->readAll();
+    shdigi::k4::FrameCodec subDisableCodec;
+    subDisableCodec.append(std::span(
+        reinterpret_cast<const std::uint8_t*>(subDisableBytes.constData()),
+        static_cast<std::size_t>(subDisableBytes.size())));
+    const auto disableCommands = subDisableCodec.takeFrames();
+    bool sawSubDisable = false;
+    for (const auto& payload : disableCommands)
+      if (payload.size() > 3 && payload[0] == 0)
+        sawSubDisable |= commandText(payload) == "SB0;";
+    QVERIFY(sawSubDisable);
+    QVERIFY(!audioSink.beginTransmitAudio(
+        shdigi::TransmitEnvironment::noRfTest, 0.0));
 
     shdigi::k4::Bytes safetyPayload{0, 0, 0};
     const QByteArray safetyReplies("TS1;PC000L;TQ0;");
@@ -65,30 +144,73 @@ class K4NetworkSessionTests : public QObject {
                 static_cast<qint64>(safetyFrame.size()));
     peer->flush();
     QTRY_VERIFY_WITH_TIMEOUT(catSpy.count() >= 4, 1000);
-    QVERIFY(session.beginBenchAudioStream());
+    bool sawTestMode = false;
+    bool sawZeroPower = false;
+    bool sawReceiveState = false;
+    for (const auto& event : telemetryEventSpy) {
+      const auto update =
+          qvariant_cast<shdigi::RadioTelemetryUpdate>(event.at(0));
+      sawTestMode |= update.testModeEnabled.value_or(false);
+      sawZeroPower |= update.configuredPowerWatts &&
+                      *update.configuredPowerWatts == 0.0;
+      sawReceiveState |= update.transmitting && !*update.transmitting;
+    }
+    QVERIFY(sawTestMode);
+    QVERIFY(sawZeroPower);
+    QVERIFY(sawReceiveState);
+    QVERIFY(audioSink.beginTransmitAudio(
+        shdigi::TransmitEnvironment::noRfTest, 0.0));
 
     shdigi::k4::Bytes audioPayload{1, 1, 7, 3, 0xd0, 0x02, 0};
     audioPayload.insert(audioPayload.end(), 20, 0x55);
     const auto audioFrame = shdigi::k4::FrameCodec::encode(audioPayload);
-    QVERIFY(session.sendBenchAudioPacket(audioFrame));
-    session.endBenchAudioStream();
-    QTRY_VERIFY_WITH_TIMEOUT(peer->bytesAvailable() > 0, 1000);
+    const shdigi::k4::Bytes receiveAudioPayload{
+        1, 1, 0, 1, 2, 0, 0,
+        0x00, 0x10, 0x00, 0xf0,
+        0x00, 0x20, 0x00, 0xe0};
+    const auto receiveAudioFrame =
+        shdigi::k4::FrameCodec::encode(receiveAudioPayload);
+    peer->write(reinterpret_cast<const char*>(receiveAudioFrame.data()),
+                static_cast<qint64>(receiveAudioFrame.size()));
+    peer->flush();
+    QTRY_COMPARE_WITH_TIMEOUT(audioEventSpy.count(), 1, 1000);
+    const auto normalizedAudio =
+        qvariant_cast<shdigi::RadioPcmFrame>(audioEventSpy.at(0).at(0));
+    QCOMPARE(normalizedAudio.sampleRate, 12'000U);
+    QCOMPARE(normalizedAudio.main.size(), std::size_t{2});
+    QCOMPARE(normalizedAudio.sub.size(), std::size_t{2});
+    QVERIFY(audioSink.sendTransmitAudio(
+        shdigi::TransmitEnvironment::noRfTest, audioFrame));
+    audioSink.endTransmitAudio();
+    const auto shutdownBytes =
+        shdigi::k4::SessionProtocol::encodeCat("RX;").size() +
+        shdigi::k4::SessionProtocol::encodeCat("TQ;").size() +
+        shdigi::k4::SessionProtocol::encodeCat("PCX;").size() +
+        shdigi::k4::SessionProtocol::encodeCat("TS;").size();
+    const auto completeStreamBytes = static_cast<qint64>(
+        shdigi::k4::SessionProtocol::encodeCat("TX;").size() +
+        audioFrame.size() + shutdownBytes);
+    QTRY_VERIFY_WITH_TIMEOUT(peer->bytesAvailable() >= completeStreamBytes,
+                             1000);
     const auto benchBytes = peer->readAll();
     shdigi::k4::FrameCodec benchCodec;
     benchCodec.append(std::span(
         reinterpret_cast<const std::uint8_t*>(benchBytes.constData()),
         static_cast<std::size_t>(benchBytes.size())));
     bool sawAudio = false;
+    bool sawTransmit = false;
     bool sawReceive = false;
     for (const auto& payload : benchCodec.takeFrames()) {
       if (payload == audioPayload) sawAudio = true;
       if (payload.size() > 3 && payload[0] == 0) {
         const QByteArray command(reinterpret_cast<const char*>(payload.data() + 3),
                                  static_cast<qsizetype>(payload.size() - 3));
+        if (command == "TX;") sawTransmit = true;
         if (command == "RX;") sawReceive = true;
       }
     }
     QVERIFY(sawAudio);
+    QVERIFY(sawTransmit);
     QVERIFY(sawReceive);
 
     shdigi::k4::Bytes airSafetyPayload{0, 0, 0};
@@ -104,6 +226,24 @@ class K4NetworkSessionTests : public QObject {
     QVERIFY(session.beginOnAirAudioStream(5.0));
     QVERIFY(session.sendOnAirAudioPacket(audioFrame));
     session.endBenchAudioStream();
+    QTRY_VERIFY_WITH_TIMEOUT(peer->bytesAvailable() >= completeStreamBytes,
+                             1000);
+    const auto onAirBytes = peer->readAll();
+    shdigi::k4::FrameCodec onAirCodec;
+    onAirCodec.append(std::span(
+        reinterpret_cast<const std::uint8_t*>(onAirBytes.constData()),
+        static_cast<std::size_t>(onAirBytes.size())));
+    bool sawOnAirTransmit = false;
+    bool sawOnAirReceive = false;
+    for (const auto& payload : onAirCodec.takeFrames()) {
+      if (payload.size() <= 3 || payload[0] != 0) continue;
+      const QByteArray command(reinterpret_cast<const char*>(payload.data() + 3),
+                               static_cast<qsizetype>(payload.size() - 3));
+      sawOnAirTransmit |= command == "TX;";
+      sawOnAirReceive |= command == "RX;";
+    }
+    QVERIFY(sawOnAirTransmit);
+    QVERIFY(sawOnAirReceive);
     session.disconnectFromRadio();
   }
 

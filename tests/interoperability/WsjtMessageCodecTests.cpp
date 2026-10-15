@@ -27,12 +27,12 @@ void checkHeader(QDataStream& stream, const quint32 expectedType) {
   stream >> actualMagic >> actualSchema >> type >> id;
   require(actualMagic == shdigi::wsjt::magic, "magic number");
   require(actualSchema == 3 && type == expectedType, "schema and type");
-  require(id == "shDigi", "client id");
+  require(id == "shDigital", "client id");
 }
 }  // namespace
 
 int main() {
-  auto heartbeatBytes = shdigi::wsjt::heartbeat("shDigi", "0.1.0");
+  auto heartbeatBytes = shdigi::wsjt::heartbeat("shDigital", "0.1.0");
   QDataStream heartbeat(heartbeatBytes);
   configure(heartbeat);
   checkHeader(heartbeat, 0);
@@ -42,7 +42,7 @@ int main() {
   require(maximumSchema == 3 && version == "0.1.0", "heartbeat payload");
 
   auto statusBytes = shdigi::wsjt::status(
-      "shDigi", {.dialFrequencyHz = 14'074'000, .mode = "FT8",
+      "shDigital", {.dialFrequencyHz = 14'074'000, .mode = "FT8",
                   .txMode = "FT8", .deCall = "AA5SH", .deGrid = "EM00",
                   .transmitReceivePeriod = 15});
   QDataStream status(statusBytes);
@@ -55,7 +55,7 @@ int main() {
           "status dial frequency and mode");
 
   auto decodeBytes = shdigi::wsjt::decode(
-      "shDigi", {.time = QTime(12, 34, 45), .snr = -17,
+      "shDigital", {.time = QTime(12, 34, 45), .snr = -17,
                   .deltaTimeSeconds = 0.125, .deltaFrequencyHz = 1450,
                   .mode = "FT8", .text = "CQ K1ABC FN42"});
   QDataStream decode(decodeBytes);
@@ -78,7 +78,7 @@ int main() {
   const auto when = QDateTime(QDate(2026, 10, 14), QTime(12, 0),
                               QTimeZone::UTC);
   auto loggedBytes = shdigi::wsjt::qsoLogged(
-      "shDigi", {.timeOff = when, .dxCall = "K1ABC", .dxGrid = "FN42",
+      "shDigital", {.timeOff = when, .dxCall = "K1ABC", .dxGrid = "FN42",
                   .frequencyHz = 14'074'000, .mode = "FT8",
                   .reportSent = "-10", .reportReceived = "-08",
                   .timeOn = when.addSecs(-60), .operatorCall = "AA5SH",
@@ -94,7 +94,7 @@ int main() {
               frequency == 14'074'000 && mode == "FT8",
           "logged QSO prefix");
 
-  const auto clearBytes = shdigi::wsjt::clear("shDigi");
+  const auto clearBytes = shdigi::wsjt::clear("shDigital");
   QDataStream clear(clearBytes);
   configure(clear);
   checkHeader(clear, 3);

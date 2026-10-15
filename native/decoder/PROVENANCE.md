@@ -3,7 +3,7 @@
 ShDigiDecoderCore and its component-specific build and test files are licensed
 under the Apache License, Version 2.0. See `LICENSE` in this directory. This
 license applies to the new decoder component only; it does not relicense the
-rest of the shDigi repository or any third-party material bundled with shDigi.
+rest of the shDigital repository or any third-party material bundled with shDigital.
 
 ShDigiDecoderCore began as a source-independent receiver implementation. From
 milestone 25 onward, selected behavior is intentionally being aligned with the
@@ -35,7 +35,7 @@ candidate tone frequency. For each candidate base frequency, it averages the
 normalized expected-tone concentration over all published Costas symbols. A
 second API applies the same measurement to each possible tone in every channel
 symbol and emits the strongest hard decision plus a runner-up confidence ratio.
-This implementation and its ABI were written specifically for shDigi.
+This implementation and its ABI were written specifically for shDigital.
 
 Milestone 2 builds a Hann-windowed, radix-2 FFT spectrogram and evaluates the
 published synchronization tones on a coarse time/frequency grid. It retains
@@ -43,7 +43,7 @@ two-dimensional local maxima, suppresses duplicate peaks, then uses direct
 Goertzel measurements around each surviving peak to refine frame timing and
 carrier frequency. Separate synchronization groups provide frequency samples
 for a least-squares linear drift estimate. The overlap/noise fixtures and all
-acquisition code were written specifically for shDigi without consulting or
+acquisition code were written specifically for shDigital without consulting or
 translating a third-party decoder implementation.
 
 Milestone 3 applies the same direct tone-energy measurement to every non-sync
@@ -286,13 +286,13 @@ orchestration were written for this component.
 Faithful-port stage 3 implements the regular ordered-statistics behavior after
 consulting `lib/ft8/decode174_91.f90` and `lib/ft8/osd174_91.f90` at the same
 WSJT-X commit. Rather than copying the reference hexadecimal generator table,
-the C implementation derives the systematic generator from shDigi's existing
+the C implementation derives the systematic generator from shDigital's existing
 published parity-check matrix and validates every basis row against that
 matrix. It saves the first two accumulated sum-product outputs and applies the
 reference depth-2 most-reliable-basis column elimination, bounded pivot search,
 order-one/order-two enumeration, preprocessing threshold, CRC check, and
 hard-error limit. The existing distinct-hypothesis consensus requirement is an
-intentional shDigi acceptance safeguard around OSD output. On the fixed
+intentional shDigital acceptance safeguard around OSD output. On the fixed
 66-window comparison, this stage added 10 WSJT-X-confirmed messages with no net
 increase in native-only output. The aligned FT8 path no longer runs normalized
 min-sum; that decoder remains only in the legacy full-rate FT8/FT4 path.
@@ -322,7 +322,7 @@ estimates its time-varying complex amplitude with the reference normalized
 applies the reference endpoint correction, and subtracts the real reconstructed
 waveform at the decoder's already-refined timing and frequency. A direct
 replacement lost three existing corpus results, so the production schedule
-retains shDigi's original per-symbol pass and runs the faithful estimator as an
+retains shDigital's original per-symbol pass and runs the faithful estimator as an
 additional fallback only for candidates still undecoded. A same-binary paired
 66-window replay added 32 messages, 29 present in the WSJT-X reference log,
 with no losses. No Fortran source is embedded or compiled into

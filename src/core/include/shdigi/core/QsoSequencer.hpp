@@ -22,6 +22,9 @@ class QsoSequencer {
   void enableAutomatic(int maximumAttempts);
   void stopAutomatic();
   [[nodiscard]] bool automatic() const noexcept { return automatic_; }
+  [[nodiscard]] bool pausedForOtherQso() const noexcept {
+    return !busyCall_.empty();
+  }
   [[nodiscard]] bool beginReceivePeriod(std::int64_t slotStartNanoseconds,
                                         std::int64_t slotDurationNanoseconds);
   [[nodiscard]] std::optional<int> nextAutomaticMessage();
@@ -43,6 +46,7 @@ class QsoSequencer {
   std::int64_t lastReceiveSlot_{-1};
   std::string myCall_;
   std::string dxCall_;
+  std::string busyCall_;
   int selectedMessage_{-1};
   QsoSequenceState state_{QsoSequenceState::idle};
 };

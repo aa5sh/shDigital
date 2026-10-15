@@ -11,6 +11,7 @@ using RadioId = std::string;
 using ReceiverId = std::string;
 
 enum class ReceiverRole { main, sub, slice };
+enum class TxCalibrationKind { noRfAlcWindow, liveRfMinimumAlc, unsupported };
 
 struct ReceiverDescriptor {
   ReceiverId id;
@@ -30,6 +31,7 @@ struct RadioCapabilities {
   bool split{false};
   bool fullDuplex{false};
   bool voxTx{false};
+  TxCalibrationKind txCalibration{TxCalibrationKind::unsupported};
 
   [[nodiscard]] bool hasReceiver(const ReceiverId& id) const;
 };

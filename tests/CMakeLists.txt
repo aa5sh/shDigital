@@ -12,6 +12,13 @@ add_executable(shdigi_k4_protocol_tests radios/k4/K4ProtocolTests.cpp)
 target_link_libraries(shdigi_k4_protocol_tests PRIVATE shdigi_radio_k4)
 add_test(NAME shdigi_k4_protocol_tests COMMAND shdigi_k4_protocol_tests)
 
+if(TARGET shdigi_radio_icom)
+  add_executable(shdigi_icom_protocol_tests
+    radios/icom/IcomProtocolTests.cpp)
+  target_link_libraries(shdigi_icom_protocol_tests PRIVATE shdigi_radio_icom)
+  add_test(NAME shdigi_icom_protocol_tests COMMAND shdigi_icom_protocol_tests)
+endif()
+
 if(TARGET shdigi_radio_k4_audio)
   add_executable(shdigi_k4_audio_tests radios/k4/K4AudioDecoderTests.cpp)
   target_link_libraries(shdigi_k4_audio_tests PRIVATE shdigi_radio_k4_audio)
@@ -79,6 +86,7 @@ if(TARGET shdigi_app)
   add_executable(shdigi_display_tests app/DisplayTests.cpp
     ../src/app/AppController.cpp ../src/app/AppController.hpp
     ../src/app/DecodeListModel.cpp ../src/app/DecodeListModel.hpp
+    ../src/app/WaterfallItem.cpp ../src/app/WaterfallItem.hpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
     ../src/app/StationStore.cpp ../src/app/StationStore.hpp)
   target_include_directories(shdigi_display_tests PRIVATE ../src/app)

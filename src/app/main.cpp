@@ -3,14 +3,16 @@
 
 #include <QGuiApplication>
 #include <QFontDatabase>
+#include <QIcon>
 #include <QQmlContext>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 
 int main(int argc, char* argv[]) {
   QGuiApplication app(argc, argv);
-  QGuiApplication::setApplicationName("shDigi");
+  QGuiApplication::setApplicationName("shDigital");
   QGuiApplication::setOrganizationName("AA5SH");
+  QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/shDigital-256.png")));
   QQuickStyle::setStyle(QStringLiteral("Fusion"));
 
   QQmlApplicationEngine engine;

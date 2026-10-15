@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shdigi/radios/k4/K4CatCodec.hpp"
+#include "shdigi/radios/k4/K4Adapter.hpp"
 #include "shdigi/radios/k4/K4DiscoveryCodec.hpp"
 #include "shdigi/radios/k4/K4FrameCodec.hpp"
 #include "shdigi/radios/k4/K4SessionProtocol.hpp"
@@ -17,14 +18,30 @@ void require(const bool condition, const char* message) {
 }  // namespace
 
 int main() {
+  const auto& adapter = shdigi::k4::adapterDescriptor();
+  require(adapter.id() == "elecraft.k4" &&
+              adapter.displayName() == "Elecraft K4" &&
+              adapter.capabilities().hasReceiver("main") &&
+              adapter.capabilities().hasReceiver("sub") &&
+              adapter.capabilities().independentReceiverTuning &&
+              adapter.capabilities().networkRxAudio &&
+              adapter.capabilities().networkTxAudio &&
+              adapter.capabilities().meters,
+          "K4 adapter must publish its stable identity and capabilities");
+  require(shdigi::k4::frequencyCommand('A', 14'074'000) ==
+              "FA00014074000;" &&
+              shdigi::k4::frequencyCommand('B', 7'047'500) ==
+              "FB00007047500;" &&
+              shdigi::k4::frequencyCommand('X', 14'074'000).empty(),
+          "frequency command formatting and VFO validation");
   const shdigi::k4::RouteSnapshot snapshot{
-      .frequencyAHz = 14'074'000, .frequencyBHz = 7'074'000,
-      .modeA = 6, .modeB = 2, .split = false, .complete = true};
+      .mainFrequencyHz = 14'074'000, .subFrequencyHz = 7'074'000,
+      .mainMode = 6, .subMode = 2, .split = false, .complete = true};
   const shdigi::TxRouteIntent subRoute{
       .radio = "k4", .receiver = "sub", .vfoOrSlice = "B",
       .dialFrequencyHz = 14'080'000, .audioFrequencyHz = 1500,
       .mode = shdigi::DigitalMode::ft4};
-  const auto routePlan = shdigi::k4::buildRoutePlan(snapshot, subRoute);
+  const auto routePlan = adapter.buildRoutePlan(snapshot, subRoute);
   require(routePlan.succeeded() &&
               routePlan.prepareCommands == std::vector<std::string>{
                   "FB00014080000;", "MD$6;", "FT1;"} &&
@@ -35,11 +52,34 @@ int main() {
               "FB00007074000;", "MD$2;", "FT0;"},
           "route restoration must reproduce the exact prior K4 state");
   auto prepared = snapshot;
-  prepared.frequencyBHz = 14'080'000;
-  prepared.modeB = 6;
+  prepared.subFrequencyHz = 14'080'000;
+  prepared.subMode = 6;
   prepared.split = true;
-  require(shdigi::k4::routeMatches(prepared, subRoute),
+  require(adapter.routeMatches(prepared, subRoute),
           "matching telemetry must confirm the intended route");
+  const shdigi::TxRouteIntent mainRoute{
+      .radio = "k4", .receiver = "main", .vfoOrSlice = "A",
+      .dialFrequencyHz = 14'074'000, .audioFrequencyHz = 1200,
+      .mode = shdigi::DigitalMode::ft8};
+  const auto mainRoutePlan = adapter.buildRoutePlan(prepared, mainRoute);
+  require(mainRoutePlan.succeeded() &&
+              mainRoutePlan.prepareCommands ==
+                  std::vector<std::string>{"FT0;"} &&
+              mainRoutePlan.confirmationQueries ==
+                  std::vector<std::string>{"FA;", "MD;", "FT;"},
+          "switching from Sub to Main must disable split and confirm VFO A");
+  const auto tuneMain = adapter.tuneReceiver("main", 14'074'000);
+  const auto tuneSub = adapter.tuneReceiver("sub", 7'074'000);
+  require(tuneMain.succeeded() &&
+              tuneMain.commands ==
+                  std::vector<std::string>{"FA00014074000;"} &&
+              tuneMain.confirmationQueries ==
+                  std::vector<std::string>{"FA;"} &&
+              tuneSub.succeeded() &&
+              tuneSub.commands ==
+                  std::vector<std::string>{"FB00007074000;"} &&
+              !adapter.tuneReceiver("missing", 14'074'000).succeeded(),
+          "adapter receiver tuning must hide K4 VFO command details");
   require(shdigi::k4::isRouteOnlyCatCommand("FB00014080000;") &&
               !shdigi::k4::isRouteOnlyCatCommand("TQ1;") &&
               !shdigi::k4::isRouteOnlyCatCommand("TX;"),
@@ -85,6 +125,10 @@ int main() {
   const auto subMode = shdigi::k4::CatCodec::decodeToken("MD$6;");
   require(subMode && subMode->command == "MD$" && subMode->value == "6",
           "Sub/B suffix must remain part of the command");
+  const auto subMeter = shdigi::k4::CatCodec::decodeToken("SM$27;");
+  require(subMeter && subMeter->command == "SM$" &&
+              subMeter->value == "27",
+          "Sub S-meter suffix and reading must parse independently");
   const auto autoRef = shdigi::k4::CatCodec::decodeToken("#AR1;");
   require(autoRef && autoRef->command == "#AR" && autoRef->value == "1",
           "short extended K4 commands must retain their documented width");

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 add_library(shdigi_core STATIC
+  include/shdigi/core/RadioAdapter.hpp
+  include/shdigi/core/RadioSession.hpp
   src/QsoMessagePlan.cpp
   src/QsoSequencer.cpp
   src/RadioCapabilities.cpp

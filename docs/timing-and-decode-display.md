@@ -10,7 +10,7 @@ Decode timestamps now retain FT4 half seconds. Each receiver header shows the cu
 
 The mini waterfalls use actual independent Main/Sub PCM, a Hann-windowed 2048-point FFT, and a 0–3000 Hz frequency scale. The 56-pixel waterfalls fit inside the existing window size; receiver headers remain 58 pixels high. Sub RX hides the Sub pane and disables its accumulator/decoder submissions; pending Sub results are invalidated. The underlying stereo radio audio stream continues for Main RX.
 
-Meters use K4 SM/SM$ for signal strength, TM for measured power/ALC/SWR, and TQ for transmit state. Power range scaling follows PC/PCX readback. Unavailable or stale readings show a dash. TX bar scales are 100 W, ALC 7, and SWR 3:1. SM/SM$ are refreshed with normal telemetry polling.
+Meters use K4 SM/SM$ for signal strength, TM for measured power/ALC/SWR, and TQ for transmit state. Power range scaling follows PC/PCX readback. Unavailable or stale readings show a dash. TX bar scales are 100 W, ALC 7, and SWR 3:1. SM/SM$ are refreshed with normal telemetry polling. Enabling Sub RX explicitly sends `SB1;` before requesting `SM$;`; disabling it sends `SB0;`, so the radio's receiver state and the local decoder cannot drift apart.
 
 Highlight rules apply to both existing and incoming messages, in this priority:
 
@@ -25,6 +25,12 @@ Selection retains a cyan border without hiding the highlight. Entries match whol
 ## Decode latency
 
 FT8 submission begins after 13.5 seconds of slot audio, leaving 1.5 seconds before the next UTC period. Main/Sub already use two independent background decoder workers. Individual windows run their full candidate/refinement/LDPC/subtraction passes before the UI appends the results; adding receiver workers does not accelerate a single window.
+
+The Main and Sub waterfalls use a reusable C++ Qt Quick scene-graph item. Spectrum rows are retained in a bounded 44-line history and converted to a texture on the render thread. A smoothed per-receiver dynamic range follows the noise floor and signal peaks without abrupt row-to-row flashing. The palette progresses from deep navy through violet, blue, cyan, green, yellow, orange, and white. QML provides only the frequency labels and receiver-specific signal routing; it no longer paints individual FFT bins in JavaScript.
+
+Clicking either waterfall places an independent receive-only audio cursor from 0–3000 Hz; it does not select a decode, create a QSO, arm transmit, or alter the guarded TX route. The gear button exposes independent gain and contrast controls for Main and Sub, with reset support. Cursor and display settings persist locally.
+
+Each receiver header has an FT8/FT4-aware dial-frequency selector covering the common 160 m through 2 m calling frequencies. Clicking the live frequency opens a manual MHz/Hz entry dialog. Both paths address the receiver's explicit VFO (`FA` for Main and `FB` for Sub), are disabled or rejected during transmit, clear any stale selected-QSO route, and query the K4 after tuning. Operators remain responsible for regional band plans and license privileges.
 
 The desktop development preset previously compiled the DSP core without optimization (`Debug`, `-g`). On the checked-in recordings, isolated CLI measurements in the Linux ARM64 development environment were:
 

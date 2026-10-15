@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "shdigi/core/RadioAdapter.hpp"
+#include "shdigi/radios/RadioEventSource.hpp"
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace shdigi {
+
+class RadioAdapterRegistry {
+ public:
+  using SessionFactory =
+      std::function<std::unique_ptr<RadioEventSource>()>;
+
+  bool registerAdapter(const IRadioAdapterDescriptor& descriptor,
+                       SessionFactory factory);
+  [[nodiscard]] const IRadioAdapterDescriptor& descriptor(
+      std::string_view id) const;
+  [[nodiscard]] std::unique_ptr<RadioEventSource> createSession(
+      std::string_view id) const;
+  [[nodiscard]] std::optional<std::string> idForDisplayName(
+      std::string_view displayName) const;
+  [[nodiscard]] std::vector<std::string> adapterIds() const;
+
+ private:
+  struct Entry {
+    const IRadioAdapterDescriptor* descriptor{};
+    SessionFactory factory;
+  };
+  std::unordered_map<std::string, Entry> entries_;
+};
+
+}  // namespace shdigi

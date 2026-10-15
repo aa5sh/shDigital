@@ -17,13 +17,7 @@ void require(const bool condition, const char* message) {
 }  // namespace
 
 int main() {
-  constexpr std::uint16_t framesPerPacket = 1'440;
-  std::vector<std::uint8_t> packet(7 + framesPerPacket * 2 * 2, 0);
-  packet[0] = 1;
-  packet[1] = 1;
-  packet[3] = 1;
-  packet[4] = static_cast<std::uint8_t>(framesPerPacket & 0xffU);
-  packet[5] = static_cast<std::uint8_t>(framesPerPacket >> 8U);
+  constexpr std::uint32_t framesPerPacket = 1'440;
 
   shdigi::AsyncDecoder decoder(1, 2);
   shdigi::K4DualDecodePipeline pipeline(
@@ -33,10 +27,12 @@ int main() {
   constexpr std::int64_t slotStart = 300'000'000'000LL;
   constexpr std::int64_t packetDuration = 120'000'000LL;
   for (int index = 0; index < 50; ++index) {
-    packet[2] = static_cast<std::uint8_t>(index);
-    const auto jitter = index == 0 ? 0 : (index % 2 == 0 ? 3'000'000 : -2'000'000);
-    auto result = pipeline.ingest(
-        packet, slotStart + (index + 1) * packetDuration + jitter);
+    shdigi::RadioPcmFrame frame{
+        .main = std::vector<float>(framesPerPacket),
+        .sub = std::vector<float>(framesPerPacket),
+        .firstSampleEpochNanoseconds = slotStart + index * packetDuration,
+        .sampleRate = 12'000};
+    auto result = pipeline.ingest(frame);
     require(result && !result.audioDiscontinuity,
             "continuous K4 packets must feed both receivers");
     require(!result.main.rejectedFrame && !result.sub.rejectedFrame,
@@ -58,8 +54,12 @@ int main() {
   pipeline.reset();
   pipeline.setSubEnabled(false);
   for (int index = 0; index < 50; ++index) {
-    packet[2] = static_cast<std::uint8_t>(index);
-    auto result = pipeline.ingest(packet, slotStart + (index + 1) * packetDuration);
+    shdigi::RadioPcmFrame frame{
+        .main = std::vector<float>(framesPerPacket),
+        .sub = std::vector<float>(framesPerPacket),
+        .firstSampleEpochNanoseconds = slotStart + index * packetDuration,
+        .sampleRate = 12'000};
+    auto result = pipeline.ingest(frame);
     require(result && !result.sub.decode && result.subAudio.empty(),
             "disabling Sub must stop its decode work and waterfall audio");
     require(result.mainAudio.size() == framesPerPacket,
@@ -69,8 +69,12 @@ int main() {
   pipeline.reset();
   bool resumed = false;
   for (int index = 0; index < 50; ++index) {
-    packet[2] = static_cast<std::uint8_t>(index);
-    auto result = pipeline.ingest(packet, slotStart + (index + 1) * packetDuration);
+    shdigi::RadioPcmFrame frame{
+        .main = std::vector<float>(framesPerPacket),
+        .sub = std::vector<float>(framesPerPacket),
+        .firstSampleEpochNanoseconds = slotStart + index * packetDuration,
+        .sampleRate = 12'000};
+    auto result = pipeline.ingest(frame);
     if (result.sub.decode) {
       const auto batch = result.sub.decode->get();
       require(batch.succeeded() && batch.receiver == "k4.sub",

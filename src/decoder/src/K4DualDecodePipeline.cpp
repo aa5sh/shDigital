@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shdigi/decoder/K4DualDecodePipeline.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace shdigi {
@@ -14,30 +15,29 @@ K4DualDecodePipeline::K4DualDecodePipeline(
       sub_(subReceiver_, subMode, decoder) {}
 
 K4DualPipelineResult K4DualDecodePipeline::ingest(
-    const std::span<const std::uint8_t> audioPayload,
-    const std::int64_t arrivalEpochNanoseconds) {
+    const RadioPcmFrame& frame) {
   K4DualPipelineResult result;
-  auto audio = stream_.ingest(audioPayload, arrivalEpochNanoseconds);
-  if (!audio) {
-    result.audioError = std::move(audio.error);
+  if (frame.sampleRate != 12'000 || frame.main.empty()) {
+    result.audioError = "Unsupported or empty radio PCM frame";
     return result;
   }
 
-  result.audioDiscontinuity = audio.pcm.discontinuity;
-  result.droppedAudioPackets = audio.pcm.droppedPackets;
-  if (audio.pcm.discontinuity) {
+  result.audioDiscontinuity = frame.discontinuity;
+  result.droppedAudioPackets = static_cast<std::uint8_t>(
+      std::min<std::uint32_t>(frame.droppedPackets, 255));
+  if (frame.discontinuity) {
     main_.reset();
     sub_.reset();
   }
-  const auto timestamp = audio.pcm.firstSampleEpochNanoseconds;
+  const auto timestamp = frame.firstSampleEpochNanoseconds;
   result.main = main_.ingest({.receiver = mainReceiver_,
                               .firstSampleEpochNanoseconds = timestamp,
-                              .samples = audio.pcm.frame.main});
+                              .samples = frame.main});
   if (subEnabled_) result.sub = sub_.ingest({.receiver = subReceiver_,
                             .firstSampleEpochNanoseconds = timestamp,
-                            .samples = audio.pcm.frame.sub});
-  result.mainAudio = std::move(audio.pcm.frame.main);
-  if (subEnabled_) result.subAudio = std::move(audio.pcm.frame.sub);
+                            .samples = frame.sub});
+  result.mainAudio = frame.main;
+  if (subEnabled_) result.subAudio = frame.sub;
   return result;
 }
 
@@ -55,7 +55,6 @@ void K4DualDecodePipeline::setSubMode(const DigitalMode mode) {
 }
 
 void K4DualDecodePipeline::reset() {
-  stream_.reset();
   main_.reset();
   sub_.reset();
 }

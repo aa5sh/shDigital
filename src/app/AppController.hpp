@@ -9,10 +9,10 @@
 #include "shdigi/core/TxSequencer.hpp"
 #include "shdigi/core/TxSafetyArbiter.hpp"
 #include "shdigi/core/TxAudioLevel.hpp"
+#include "shdigi/core/RadioAdapter.hpp"
 #include "shdigi/decoder/K4DualDecodePipeline.hpp"
 #include "shdigi/interoperability/WsjtUdpReporter.hpp"
-#include "shdigi/radios/k4/K4NetworkSession.hpp"
-#include "shdigi/radios/k4/K4RoutePlan.hpp"
+#include "shdigi/radios/RadioAdapterRegistry.hpp"
 #include "shdigi/radios/k4/K4TxAudioPacketizer.hpp"
 
 #include <QObject>
@@ -21,6 +21,7 @@
 #include <QTimer>
 
 #include <future>
+#include <memory>
 #include <vector>
 
 class AppController final : public QObject {
@@ -89,6 +90,8 @@ class AppController final : public QObject {
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
 
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
+  Q_PROPERTY(bool supportsSubReceiver READ supportsSubReceiver CONSTANT)
+  Q_PROPERTY(bool transmitSupported READ transmitSupported CONSTANT)
   Q_PROPERTY(QVariantList mainMeterBars READ mainMeterBars NOTIFY displayChanged)
   Q_PROPERTY(QVariantList subMeterBars READ subMeterBars NOTIFY displayChanged)
   Q_PROPERTY(QString mainMeter READ mainMeter NOTIFY displayChanged)
@@ -114,6 +117,12 @@ class AppController final : public QObject {
   QVariantList mainMeterBars() const { return meterBars(true); }
   QVariantList subMeterBars() const { return meterBars(false); }
   bool subEnabled() const { return subEnabled_; }
+  bool supportsSubReceiver() const {
+    return radioAdapter_.capabilities().hasReceiver("sub");
+  }
+  bool transmitSupported() const {
+    return radioAdapter_.capabilities().networkTxAudio;
+  }
   void setSubEnabled(bool enabled);
   QString mainMeter() const { return meterText(true); }
   QString subMeter() const { return meterText(false); }
@@ -177,6 +186,7 @@ class AppController final : public QObject {
   Q_INVOKABLE void disconnectK4();
   Q_INVOKABLE void setMainDecodeMode(const QString& mode);
   Q_INVOKABLE void setSubDecodeMode(const QString& mode);
+  Q_INVOKABLE void tuneReceiver(bool mainReceiver, const QString& frequency);
   Q_INVOKABLE void setStationIdentity(const QString& callsign,
                                       const QString& grid);
   Q_INVOKABLE void setWsjtUdpSettings(bool enabled, const QString& host,
@@ -217,6 +227,7 @@ class AppController final : public QObject {
   void routeTestChanged();
   void txSafetyChanged();
   void benchSafetyChanged();
+  void benchConfirmationRequested();
   void txAudioLevelChanged();
   void onAirSafetyChanged();
   void txWorkflowChanged();
@@ -233,7 +244,6 @@ class AppController final : public QObject {
   bool subEnabled_{true};
   int signalMain_{-1}, signalSub_{-1}, liveAlc_{-1};
   double livePower_{-1}, liveSwr_{-1};
-  double powerRangeScale_{1.0};
   qint64 mainSpectrumAt_{}, subSpectrumAt_{}, mainMeterAt_{}, subMeterAt_{}, txMeterAt_{};
   std::vector<float> mainSpectrumSamples_, subSpectrumSamples_;
   struct PendingDecode {
@@ -244,9 +254,9 @@ class AppController final : public QObject {
   };
 
   static shdigi::DigitalMode digitalMode(const QString& mode);
-  static QString stateName(shdigi::k4::NetworkSession::State state);
+  static QString stateName(shdigi::RadioConnectionState state);
   static QString formatFrequency(const QString& digits);
-  void handleCat(const QString& response);
+  void handleTelemetry(const shdigi::RadioTelemetryUpdate& update);
   void pollDecodes();
   void processQsoReceiveBatch(const shdigi::DecodeBatch& batch);
   void resetSessionData();
@@ -256,7 +266,7 @@ class AppController final : public QObject {
   void updateTxPreview();
   void updateRouteTest();
   void restoreRouteTest();
-  [[nodiscard]] shdigi::k4::RouteSnapshot routeSnapshot() const;
+  [[nodiscard]] shdigi::RadioRouteSnapshot routeSnapshot() const;
   [[nodiscard]] shdigi::TxSafetySnapshot txSafetySnapshot() const;
   void startAutomaticCalibrationPass();
 
@@ -270,7 +280,13 @@ class AppController final : public QObject {
   void noteQsoTransmissionStarted(qint64 milliseconds);
   shdigi::AsyncDecoder decoder_{2, 6};
   shdigi::K4DualDecodePipeline pipeline_{decoder_};
-  shdigi::k4::NetworkSession session_;
+  shdigi::RadioAdapterRegistry radioRegistry_;
+  std::string selectedAdapterId_;
+  const shdigi::IRadioAdapterDescriptor& radioAdapter_;
+  std::unique_ptr<shdigi::RadioEventSource> radioSession_;
+  shdigi::IRadioControl& radioControl_;
+  shdigi::IRadioAudioSink& radioAudioSink_;
+  shdigi::RadioEventSource& radioEvents_;
   shdigi::wsjt::UdpReporter wsjtUdp_;
   DecodeListModel mainDecodes_;
   DecodeListModel subDecodes_;
@@ -318,7 +334,7 @@ class AppController final : public QObject {
   bool txOnAirPhysical_{};
   enum class RouteTestPhase { idle, preparing, holding, restoring, complete, fault };
   RouteTestPhase routeTestPhase_{RouteTestPhase::idle};
-  shdigi::k4::RoutePlan routeTestPlan_;
+  shdigi::RadioRoutePlan routeTestPlan_;
   qint64 routeTestDeadlineMilliseconds_{};
   int mainModeValue_{-1};
   int subModeValue_{-1};
@@ -344,6 +360,7 @@ class AppController final : public QObject {
   int maximumCallAttempts_{3};
   bool autoCalibrationRunning_{};
   int autoCalibrationPass_{};
+  int calibrationRouteConfirmationAttempts_{};
   bool wsjtUdpEnabled_{};
   QString wsjtUdpHost_{QStringLiteral("127.0.0.1")};
   int wsjtUdpPort_{2237};

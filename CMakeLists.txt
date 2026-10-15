@@ -2,7 +2,7 @@
 
 cmake_minimum_required(VERSION 3.24)
 
-project(shDigi VERSION 0.1.0 LANGUAGES C CXX)
+project(shDigital VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -27,6 +27,7 @@ endif()
 add_subdirectory(src/core)
 add_subdirectory(src/audio)
 add_subdirectory(src/ftx)
+add_subdirectory(src/radios/icom)
 add_subdirectory(src/radios/k4)
 
 if(SHDIGI_BUILD_APP)
@@ -49,6 +50,9 @@ endif()
 
 if(SHDIGI_BUILD_APP)
   qt_policy(SET QTP0001 NEW)
+  # Preserve the existing single-module layout: Main.qml lives in a source
+  # subdirectory but is exported as the ShDigi module's root Main type.
+  qt_policy(SET QTP0004 OLD)
   add_subdirectory(src/app)
 endif()
 

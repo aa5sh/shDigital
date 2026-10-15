@@ -60,9 +60,9 @@ if(TARGET shdigi_decoder)
   endif()
 
   set(SHDIGI_REFERENCE_FT8_WAV
-      "${PROJECT_SOURCE_DIR}/Reference/last-received-main-ft8.wav")
+      "${CMAKE_CURRENT_SOURCE_DIR}/last-received-main-ft8.wav")
   set(SHDIGI_REFERENCE_FT4_WAV
-      "${PROJECT_SOURCE_DIR}/Reference/last-received-sub-ft4.wav")
+      "${CMAKE_CURRENT_SOURCE_DIR}/last-received-sub-ft4.wav")
   if(EXISTS "${SHDIGI_REFERENCE_FT8_WAV}" AND
      EXISTS "${SHDIGI_REFERENCE_FT4_WAV}")
     add_test(NAME shdigi_decoder_recorded_corpus

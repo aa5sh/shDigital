@@ -1,5 +1,23 @@
 # Development handoff — 2026-10-16
 
+## FTX-1 USB Audio/CAT
+
+See [FTX-1 USB integration](FTX1_USB_INTEGRATION.md) for the capability matrix,
+setup and hardware acceptance. Operator checks confirm connection, Main HF
+reception/decoding, and Sub 2 m audio/spectrum. Only one receiver supports HF;
+no local Sub FT8/FT4 activity was available, which is not a receive blocker.
+
+Scheduled USB transmit is now implemented with a shared waveform interface and
+native FTX-1 route/input/PTT/meter guards, bounded output, partial-slot trimming,
+HALT/unkey and confirmed RX restoration. Select a USB output device to enable TX;
+profiles without one remain RX only. USB uses manual TX audio level, not automatic
+calibration. Set MODE DATA source USB and DATA SHIFT 0 Hz on the radio. RF power
+remains an operator setting. K4/IC-705 Network behavior is preserved.
+
+**Next hardware check:** controlled FTX-1 USB TX, output channel/latency, PTT/meters,
+HALT/RX restoration, then complete FT8/FT4 QSOs. These have fake-session coverage
+but no physical TX validation. Firmware/OS details remain unrecorded.
+
 ## Resume here
 
 The shared CQ/Auto Reply workflow, held TX audio selection, compact toolbar, and

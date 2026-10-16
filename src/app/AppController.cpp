@@ -8,7 +8,15 @@
 #include "shdigi/ftx/MessageEncoder.hpp"
 #include "shdigi/ftx/WaveformGenerator.hpp"
 
+#include "shdigi/radios/yaesu/FTX1Session.hpp"
+#include <QMediaDevices>
+#include <QAudioDevice>
+#include <QSerialPortInfo>
 #include <QDateTime>
+#ifdef Q_OS_MACOS
+#include <QCoreApplication>
+#include <QPermission>
+#endif
 #include <QSettings>
 #include <QTimeZone>
 #include <QUuid>
@@ -32,6 +40,9 @@ shdigi::RadioAdapterRegistry builtInRadioRegistry() {
   registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
     return shdigi::icom::createIC705NetworkSession();
   });
+  registry.registerAdapter(shdigi::yaesu::ftx1Descriptor(), [] {
+    return std::make_unique<shdigi::yaesu::FTX1Session>();
+  }, "usb-audio-cat");
   return registry;
 }
 }  // namespace
@@ -40,12 +51,11 @@ AppController::AppController(QObject* parent, const QString& databasePath,
     std::unique_ptr<shdigi::RadioEventSource> session)
     : QObject(parent), stationStore_(this, databasePath), countries_(this),
       radioRegistry_(builtInRadioRegistry()),
-      selectedAdapterId_(radioRegistry_.idForDisplayName(
-          stationStore_.activeProfile().value("radioType", "Elecraft K4")
-              .toString().toStdString()).value_or("elecraft.k4")),
-      radioAdapter_(&radioRegistry_.descriptor(selectedAdapterId_)),
+      selectedAdapterId_(stationStore_.activeProfile().value("adapterId", "elecraft.k4").toString().toStdString()),
+      radioAdapter_(&radioRegistry_.descriptor(radioRegistry_.supportsPath(selectedAdapterId_, "network") ||
+          radioRegistry_.supportsPath(selectedAdapterId_, "usb-audio-cat") ? selectedAdapterId_ : "elecraft.k4")),
       pipeline_(std::make_unique<shdigi::K4DualDecodePipeline>(decoder_, decodeReceiverId(true), decodeReceiverId(false))),
-      radioSession_(session ? std::move(session) : radioRegistry_.createSession(selectedAdapterId_)),
+      radioSession_(session ? std::move(session) : radioRegistry_.createSession(radioAdapter_->id())),
       radioControl_(dynamic_cast<shdigi::IRadioControl*>(radioSession_.get())),
       radioAudioSink_(dynamic_cast<shdigi::IRadioAudioSink*>(radioSession_.get())),
       wsjtUdp_(this), mainDecodes_(this),
@@ -207,19 +217,19 @@ QString AppController::qsoSequenceStatus() const {
 }
 
 bool AppController::transmitSupported() const {
-  const auto* tx = dynamic_cast<const shdigi::icom::IC705WaveformTransport*>(radioSession_.get());
-  if (radioAdapter_->id() == "icom.ic705") return tx && tx->waveformTransmitAvailable();
+  const auto* tx = dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get());
+  if (tx) return tx->waveformTransmitAvailable();
   return radioAdapter_->capabilities().networkTxAudio;
 }
 
 bool AppController::txPreviewRunning() const {
-  if (ic705Transmission_) return true;
+  if (waveformTransmission_) return true;
   return txPreview_.state() == shdigi::TxSequenceState::waiting ||
          txPreview_.state() == shdigi::TxSequenceState::active;
 }
 
 QString AppController::txPreviewStatus() const {
-  if (radioAdapter_->id() == "icom.ic705" && !ic705TxStatus_.isEmpty()) return ic705TxStatus_;
+  if (dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get()) && !waveformTxStatus_.isEmpty()) return waveformTxStatus_;
   using State = shdigi::TxSequenceState;
   const auto state = txPreview_.state();
   if (state == State::idle) return QStringLiteral("Dry run ready — no RF");
@@ -287,6 +297,14 @@ QString AppController::txSafetyStatus() const {
 }
 
 QString AppController::txFeedbackStatus() const {
+  if (radioAdapter_->capabilities().localTxAudio) {
+    const auto now=QDateTime::currentMSecsSinceEpoch();
+    auto reading=[now](double value,qint64 at,int decimals) {
+      return at>0 && now>=at && now-at<=2500 ? QString::number(value,'f',decimals) : QStringLiteral("—");
+    };
+    return QStringLiteral("ALC %1 · SWR %2:1 · Forward %3 W")
+      .arg(reading(liveAlc_,localAlcAt_,0),reading(liveSwr_,localSwrAt_,1),reading(livePower_,localForwardAt_,1));
+  }
   if (radioAdapter_->id() != "icom.ic705") return {};
   const auto now = QDateTime::currentMSecsSinceEpoch();
   auto reading = [now](std::optional<double> value, qint64 at, int decimals) {
@@ -299,6 +317,8 @@ QString AppController::txFeedbackStatus() const {
 }
 
 QString AppController::txAlcStatus() const {
+  if (radioAdapter_->capabilities().localTxAudio)
+    return QStringLiteral("TX audio %1% · ALC %2 (reference %3)").arg(txAudioLevelPercent_).arg(liveAlc_).arg(radioAdapter_->capabilities().alcReference);
   if (radioAdapter_->id() == "icom.ic705")
     return QStringLiteral("TX audio %1% · ALC limit %2%").arg(txAudioLevelPercent_).arg(ic705AlcLimitPercent_);
   const auto meter = benchAlcReports_ > 0
@@ -315,8 +335,8 @@ void AppController::setTxAudioLevel(const int percent) {
   const auto level = shdigi::validTxAudioLevel(percent);
   if (level == txAudioLevelPercent_) return;
   if (ic705ManualLevelTest()) {
-    auto& pending = *ic705Transmission_;
-    auto& tx = dynamic_cast<shdigi::icom::IC705WaveformTransport&>(*radioSession_);
+    auto& pending = *waveformTransmission_;
+    auto& tx = dynamic_cast<shdigi::IRadioWaveformTransport&>(*radioSession_);
     if (pending.started && !tx.setTransmitAudioGain(std::min(0.95, shdigi::txAudioGain(level)) / 0.95)) return;
     pending.calibrationLevel = level;
   } else haltTx();
@@ -391,9 +411,9 @@ bool AppController::txCalibrationCurrent() const {
 QString AppController::txWorkflowAction() const {
   if (!transmitSupported()) return QStringLiteral("Receive only");
   if (automaticQso()) return QStringLiteral("Stop auto QSO");
-  if (txPreviewRunning()) return (autoCalibrationRunning_ || (ic705Transmission_ && ic705Transmission_->calibration))
+  if (txPreviewRunning()) return (autoCalibrationRunning_ || (waveformTransmission_ && waveformTransmission_->calibration))
       ? QStringLiteral("Cancel calibration") : QStringLiteral("Cancel TX");
-  if (radioAdapter_->id() == "icom.ic705") {
+  if (dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get())) {
     if (stationCallsign_.isEmpty() || stationGrid_.isEmpty()) return QStringLiteral("Set callsign/grid");
     return decodeSelected_ ? QStringLiteral("Transmit") : QStringLiteral("Select a decode");
   }
@@ -404,8 +424,8 @@ QString AppController::txWorkflowAction() const {
 }
 
 QString AppController::txWorkflowStatus() const {
-  if (radioAdapter_->id() == "icom.ic705" && transmitSupported() && !ic705TxStatus_.isEmpty())
-    return ic705TxStatus_;
+  if (dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get()) && !waveformTxStatus_.isEmpty())
+    return waveformTxStatus_;
   if (radioAdapter_->id() == "icom.ic705") {
     const auto now = QDateTime::currentMSecsSinceEpoch();
     const auto input = dataModeNetworkInput_ && now - dataInputAt_ <= 2500
@@ -416,6 +436,15 @@ QString AppController::txWorkflowStatus() const {
         : QStringLiteral("unknown");
     return QStringLiteral("%1 · DATA input: %2 · RF power setting: %3")
         .arg(transmitSupported() ? QStringLiteral("Manual TX audio") : QStringLiteral("Receive only"), input, power);
+  }
+  if (radioAdapter_->capabilities().localTxAudio) {
+    if (!transmitSupported()) return QStringLiteral("Select a USB radio output device to enable transmit");
+    auto* transport=dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get());
+    if (decodeSelected_ && transport) {
+      const auto reason=transport->transmitReadiness(txSafetySnapshot());
+      if (!reason.empty()) return QString::fromStdString(reason);
+    }
+    return QStringLiteral("USB TX audio %1% · RF power is set on the radio").arg(txAudioLevelPercent_);
   }
   if (!transmitSupported())
     return QStringLiteral("Transmit is not enabled for the selected radio adapter.");
@@ -623,7 +652,7 @@ void AppController::updateRequestedTransmission() {
     return;
   }
   if (txPreviewRunning()) return; // Wait for a cancelled transmission to restore RX.
-  if (radioAdapter_->id() != "icom.ic705") {
+  if (!dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) {
     if (!txCalibrationCurrent()) {
       stopAutomaticOperation();
       startTxWorkflow(); // Retain the existing K4 calibration interlocks.
@@ -685,8 +714,8 @@ void AppController::prepareCq() {
 
 void AppController::startTxWorkflow() {
   if (automaticQso()) { haltTx(); return; }
-  if (radioAdapter_->id() == "icom.ic705" && transmitSupported()) {
-    if (ic705Transmission_) cancelTxPreview();
+  if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get()) && transmitSupported()) {
+    if (waveformTransmission_) cancelTxPreview();
     else startOnAirTransmission();
     return;
   }
@@ -764,7 +793,7 @@ QString AppController::onAirSafetyStatus() const {
 }
 
 void AppController::prepareOnAir() {
-  if (radioAdapter_->id() == "icom.ic705") return;
+  if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) return;
   if (!transmitSupported()) return;
   haltTx();
   benchConfirmationMilliseconds_ = 0;
@@ -808,7 +837,7 @@ void AppController::confirmOnAir() {
 }
 
 void AppController::prepareBenchTest() {
-  if (radioAdapter_->id() == "icom.ic705") return;
+  if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) return;
   if (!transmitSupported()) return;
   benchConfirmationMilliseconds_ = 0;
   if (!radioControl_->prepareTransmitEnvironment(shdigi::TransmitEnvironment::noRfTest)) {
@@ -843,13 +872,13 @@ void AppController::startBenchTransmission() {
 
 void AppController::startOnAirTransmission() {
   if (!ensureTargetAvailable()) return;
-  if (radioAdapter_->id() == "icom.ic705") {
+  if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) {
     if (txPreviewRunning()) return;
-    startIC705Transmission();
-    if (!ic705Transmission_) {
+    startWaveformTransmission();
+    if (!waveformTransmission_) {
       if (automaticQso()) {
         errorText_ = QStringLiteral("Auto QSO stopped: ") +
-            (errorText_.isEmpty() ? QStringLiteral("IC-705 is not ready to transmit") : errorText_);
+            (errorText_.isEmpty() ? QStringLiteral("Radio is not ready to transmit") : errorText_);
         emit errorTextChanged();
       }
       stopAutomaticOperation();
@@ -941,7 +970,7 @@ void AppController::connectK4(const QString& host, const int port,
           QString::fromLatin1(adapterName.data(),
                               static_cast<qsizetype>(adapterName.size())) ||
       stationStore_.activeProfile().value("connectionMethod").toString() != "Network") {
-    errorText_ = "Select a Network profile matching the active radio adapter, then restart after changing radio type.";
+    errorText_ = "Select a Network profile matching the active radio adapter.";
     emit errorTextChanged(); return;
   }
   auto profile = stationStore_.activeProfile();
@@ -960,10 +989,14 @@ void AppController::connectK4(const QString& host, const int port,
   QSettings settings;
   settings.setValue(QStringLiteral("k4/host"), host.trimmed());
   settings.setValue(QStringLiteral("k4/port"), port);
-  radioControl_->setNetworkUsername(profile.value("username").toString().toStdString());
-  radioControl_->connectNetwork(host.trimmed().toStdString(),
-                               static_cast<std::uint16_t>(port),
-                               password.toStdString());
+  const shdigi::RadioConnectionOptions options{
+    .pathId = "network", .host = host.trimmed().toStdString(),
+    .port = static_cast<std::uint16_t>(port),
+    .username = profile.value("username").toString().toStdString(),
+    .credential = password.toStdString()};
+  if (!radioControl_->connectRadio(options)) {
+    errorText_ = "Unsupported radio connection options"; emit errorTextChanged();
+  }
   emit passwordConsumed();
 }
 
@@ -1211,7 +1244,7 @@ void AppController::selectStation(bool mainReceiver, const DecodeListModel::Sele
   emit logDraftChanged();
   emit selectionChanged();
   emit onAirSafetyChanged();
-  if (transmitSupported() && radioAdapter_->id() != "icom.ic705" && !txCalibrationCurrent()) prepareBenchTest();
+  if (transmitSupported() && !dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get()) && !txCalibrationCurrent()) prepareBenchTest();
 }
 
 void AppController::clearSelection() {
@@ -1262,14 +1295,14 @@ void AppController::startIC705Calibration(int alcLimitPercent, bool autoFind) {
     emit txAudioLevelChanged();
   }
   haltTx();
-  startIC705Transmission(true, autoFind);
+  startWaveformTransmission(true, autoFind);
 }
 
-void AppController::startIC705Transmission(bool calibration, bool autoFind) {
-  if (ic705Transmission_ || !transmitSupported() || !connected() || routeTestRunning() ||
+void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
+  if (waveformTransmission_ || !transmitSupported() || !connected() || routeTestRunning() ||
       (!calibration && (!decodeSelected_ || selectedRxSlotEpochNanoseconds_ <= 0))) return;
   if (!calibration && (stationCallsign_.isEmpty() || stationGrid_.isEmpty() || selectedQsoMessage().trimmed().isEmpty())) {
-    errorText_ = QStringLiteral("IC-705 TX needs a reply message. Set your callsign and grid in Settings, then select a station and TX message.");
+    errorText_ = QStringLiteral("Radio TX needs a reply message. Set your callsign and grid in Settings, then select a station and TX message.");
     emit errorTextChanged(); return;
   }
   // A decode can be selected before the first frequency readback arrives.
@@ -1287,31 +1320,41 @@ void AppController::startIC705Transmission(bool calibration, bool autoFind) {
   }
   if (!shdigi::amateurEmissionAllowed(safety.route.dialFrequencyHz,
                                      safety.route.audioFrequencyHz, safety.route.mode)) {
-    errorText_ = QStringLiteral("IC-705 TX requires an amateur-band frequency.");
+    errorText_ = QStringLiteral("Radio TX requires an amateur-band frequency.");
     emit errorTextChanged(); return;
   }
-  const auto* source = dynamic_cast<const shdigi::icom::IC705TxPreflightSource*>(radioSession_.get());
-  if (!source) return;
-  const auto actual = source->transmitObservation(safety);
-  const auto failures = shdigi::evaluateTxGuards(actual.safety);
-  if ((calibration && (!actual.safety.powerFresh || exactPowerWatts_ <= 0)) ||
-      !failures.empty() || !actual.networkInputConfirmed ||
-      !actual.feedbackFresh || !std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2 ||
-      !std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) {
-    QStringList reasons;
-    if (calibration && exactPowerWatts_ <= 0) reasons << QStringLiteral("Set RF power above zero");
-    for (auto failure : failures) reasons << QString::fromStdString(shdigi::txGuardFailureText(failure));
-    if (!actual.networkInputConfirmed) reasons << QStringLiteral("DATA input must be WLAN");
-    if (!actual.feedbackFresh) reasons << QStringLiteral("ALC/SWR/forward power stale");
-    if (!std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2) reasons << QStringLiteral("SWR must be at most 2:1");
-    if (!std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) reasons << QStringLiteral("ALC must be at most %1%").arg(ic705AlcLimitPercent_);
-    if (!actual.readbackProblems.empty())
-      reasons << QStringLiteral("Readbacks: ") + QString::fromStdString(actual.readbackProblems);
-    reasons << QStringLiteral("Dial selected %1 Hz / radio %2 Hz")
-        .arg(safety.route.dialFrequencyHz).arg(actual.dialFrequencyHz);
-    errorText_ = QStringLiteral("IC-705 TX blocked: ") + reasons.join(QStringLiteral(" · "));
-    emit errorTextChanged();
-    return;
+  if (radioAdapter_->id() == "icom.ic705") {
+    const auto* source = dynamic_cast<const shdigi::icom::IC705TxPreflightSource*>(radioSession_.get());
+    if (!source) return;
+    const auto actual = source->transmitObservation(safety);
+    const auto failures = shdigi::evaluateTxGuards(actual.safety);
+    if ((calibration && (!actual.safety.powerFresh || exactPowerWatts_ <= 0)) ||
+        !failures.empty() || !actual.networkInputConfirmed ||
+        !actual.feedbackFresh || !std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2 ||
+        !std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) {
+      QStringList reasons;
+      if (calibration && exactPowerWatts_ <= 0) reasons << QStringLiteral("Set RF power above zero");
+      for (auto failure : failures) reasons << QString::fromStdString(shdigi::txGuardFailureText(failure));
+      if (!actual.networkInputConfirmed) reasons << QStringLiteral("DATA input must be WLAN");
+      if (!actual.feedbackFresh) reasons << QStringLiteral("ALC/SWR/forward power stale");
+      if (!std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2) reasons << QStringLiteral("SWR must be at most 2:1");
+      if (!std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) reasons << QStringLiteral("ALC must be at most %1%").arg(ic705AlcLimitPercent_);
+      if (!actual.readbackProblems.empty())
+        reasons << QStringLiteral("Readbacks: ") + QString::fromStdString(actual.readbackProblems);
+      reasons << QStringLiteral("Dial selected %1 Hz / radio %2 Hz")
+          .arg(safety.route.dialFrequencyHz).arg(actual.dialFrequencyHz);
+      errorText_ = QStringLiteral("Radio TX blocked: ") + reasons.join(QStringLiteral(" · "));
+      emit errorTextChanged();
+      return;
+    }
+  } else {
+    if (calibration) return;
+    auto* transport = dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get());
+    if (!transport) return;
+    const auto reason = transport->transmitReadiness(safety);
+    if (!reason.empty()) {
+      errorText_ = QString::fromStdString(reason); emit errorTextChanged(); return;
+    }
   }
   const auto message = calibration ? std::string("Calibration tone") : selectedQsoMessage().toStdString();
   std::vector<float> samples;
@@ -1327,7 +1370,7 @@ void AppController::startIC705Transmission(bool calibration, bool autoFind) {
     auto waveform = shdigi::ftx::generateWaveform(safety.route.mode, encoded.tones,
         safety.route.audioFrequencyHz, std::min(0.95, shdigi::txAudioGain(txAudioLevelPercent_)));
     if (waveform.samples.empty()) {
-      errorText_ = QStringLiteral("IC-705 waveform rejected: %1, %2 Hz, audio %3%, %4 tones.")
+      errorText_ = QStringLiteral("Radio waveform rejected: %1, %2 Hz, audio %3%, %4 tones.")
           .arg(safety.route.mode == shdigi::DigitalMode::ft4 ? "FT4" : "FT8")
           .arg(safety.route.audioFrequencyHz).arg(txAudioLevelPercent_).arg(encoded.tones.size());
       emit errorTextChanged(); return;
@@ -1338,7 +1381,7 @@ void AppController::startIC705Transmission(bool calibration, bool autoFind) {
   const qint64 duration = safety.route.mode == shdigi::DigitalMode::ft4 ? 7'500'000'000LL : 15'000'000'000LL;
   const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
   const auto parity = 1 - (selectedRxSlotEpochNanoseconds_ / duration) % 2;
-  IC705Transmission transmission;
+  WaveformTransmission transmission;
   if (calibration) {
     transmission.plan = {.route = safety.route, .message = message,
         .slotStartEpochNanoseconds = now + 800'000'000,
@@ -1366,49 +1409,51 @@ void AppController::startIC705Transmission(bool calibration, bool autoFind) {
   transmission.epochBaseline = now;
   transmission.messageIndex = qsoMessageIndex_;
   transmission.clock.start();
-  ic705Transmission_ = std::move(transmission);
+  waveformTransmission_ = std::move(transmission);
   errorText_.clear(); emit errorTextChanged();
-  ic705TxStatus_ = calibration ? QStringLiteral("IC-705 preparing %1 · audio %2%")
-      .arg(autoFind ? "power plateau search" : "manual level test").arg(ic705Transmission_->calibrationLevel)
-      : ic705Transmission_->partialStart ? QStringLiteral("IC-705 preparing remaining portion of current slot")
-      : QStringLiteral("IC-705 waiting for next %1 slot")
+  waveformTxStatus_ = calibration ? QStringLiteral("Radio preparing %1 · audio %2%")
+      .arg(autoFind ? "power plateau search" : "manual level test").arg(waveformTransmission_->calibrationLevel)
+      : waveformTransmission_->partialStart ? QStringLiteral("Radio preparing remaining portion of current slot")
+      : QStringLiteral("Radio waiting for next %1 slot")
       .arg(parity == 0 ? "even" : "odd");
   emit txPreviewChanged();
 }
 
-void AppController::updateIC705Transmission() {
-  if (!ic705Transmission_) return;
-  auto& pending = *ic705Transmission_;
-  auto& tx = dynamic_cast<shdigi::icom::IC705WaveformTransport&>(*radioSession_);
+void AppController::updateWaveformTransmission() {
+  if (!waveformTransmission_) return;
+  auto& pending = *waveformTransmission_;
+  auto& tx = dynamic_cast<shdigi::IRadioWaveformTransport&>(*radioSession_);
   const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
   const bool healthy = std::abs(now - pending.epochBaseline - pending.clock.nsecsElapsed()) <= 100'000'000;
   if (!connected()) {
-    ic705TxStatus_ = QStringLiteral("IC-705 TX stopped · connection lost");
+    waveformTxStatus_ = QStringLiteral("Radio TX stopped · connection lost");
     stopAutomaticOperation(); emit qsoMessagePlanChanged();
-    ic705Transmission_.reset(); emit txPreviewChanged(); return;
+    waveformTransmission_.reset(); emit txPreviewChanged(); return;
   }
   if (!healthy && !pending.cancelled) {
-    errorText_ = QStringLiteral("IC-705 TX stopped: system clock changed."); emit errorTextChanged();
+    errorText_ = QStringLiteral("Radio TX stopped: system clock changed."); emit errorTextChanged();
     cancelTxPreview();
-    if (!ic705Transmission_) return;
+    if (!waveformTransmission_) return;
   }
-  if (!pending.started && now >= pending.plan.slotStartEpochNanoseconds - 750'000'000) {
+  if (!pending.started && now >= pending.plan.slotStartEpochNanoseconds - tx.preparationLeadNanoseconds()) {
     pending.safety.clockHealthy = healthy;
     pending.started = true;
     if (!tx.startTransmitWaveform(pending.samples, 12000,
                                  pending.calibration ? std::min(0.95, shdigi::txAudioGain(pending.calibrationLevel)) / 0.95 : 1.0,
                                  pending.safety, pending.plan.slotStartEpochNanoseconds, pending.partialStart)) {
-      errorText_ = QStringLiteral("IC-705 TX preflight or slot timing changed; transmission was not started.");
+      errorText_ = tx.transmitError().empty()
+          ? QStringLiteral("Radio TX preflight or slot timing changed; transmission was not started.")
+          : QString::fromStdString(tx.transmitError());
       emit errorTextChanged();
       stopAutomaticOperation(); emit qsoMessagePlanChanged();
-      ic705TxStatus_ = errorText_; ic705Transmission_.reset(); emit txPreviewChanged(); return;
+      waveformTxStatus_ = errorText_; waveformTransmission_.reset(); emit txPreviewChanged(); return;
     }
     pending.started = true;
     pending.samples.clear();
   }
   if (!pending.started) return;
   tx.refreshTransmitClockHealth(healthy);
-  using State = shdigi::icom::TxSessionState;
+  using State = shdigi::WaveformTransmitState;
   const auto state = tx.transmitState();
   if (!pending.calibration && !pending.loggedStart && state == State::streaming &&
       now >= pending.plan.slotStartEpochNanoseconds) {
@@ -1473,7 +1518,7 @@ void AppController::updateIC705Transmission() {
       }
     }
     if (!pending.calibrationResult.isEmpty()) tx.haltTransmitWaveform();
-    ic705TxStatus_ = QStringLiteral("%1 · audio %2% · %3 W · ALC %4")
+    waveformTxStatus_ = QStringLiteral("%1 · audio %2% · %3 W · ALC %4")
         .arg(!pending.autoFind ? "Manual level test" : pending.plateauChecking ? "Checking lower plateau level" : "Finding power plateau")
         .arg(pending.calibrationLevel).arg(ic705ForwardPower_.value_or(0), 0, 'f', 1).arg(ic705Alc_.value_or(0), 0, 'f', 2);
     emit txPreviewChanged();
@@ -1481,15 +1526,19 @@ void AppController::updateIC705Transmission() {
   }
   if (state == State::complete || state == State::fault) {
     if (!tx.receiveRestored()) {
-      ic705TxStatus_ = QStringLiteral("IC-705 restoring receive stream"); emit txPreviewChanged(); return;
+      waveformTxStatus_ = QStringLiteral("Radio restoring receive stream"); emit txPreviewChanged(); return;
     }
     const bool complete = state == State::complete && !pending.cancelled;
     if (complete && !pending.calibration) {
       completeQsoTransmission(pending.messageIndex, pending.plan.slotStartEpochNanoseconds);
     }
-    ic705TxStatus_ = complete ? QStringLiteral("IC-705 TX complete · receive restored")
-        : pending.cancelled ? QStringLiteral("IC-705 TX cancelled · receive restored")
-                            : QStringLiteral("IC-705 TX stopped by guard · receive restored");
+    waveformTxStatus_ = complete ? QStringLiteral("Radio TX complete · receive restored")
+        : pending.cancelled ? QStringLiteral("Radio TX cancelled · receive restored")
+                            : QStringLiteral("Radio TX stopped by guard · receive restored");
+    if (!pending.calibration && state==State::fault && !tx.transmitError().empty()) {
+      waveformTxStatus_ += QStringLiteral(" · ")+QString::fromStdString(tx.transmitError());
+      errorText_=waveformTxStatus_; emit errorTextChanged();
+    }
     if (pending.calibration) {
       if (state == State::fault && !tx.transmitError().empty())
         pending.calibrationResult = QStringLiteral("Calibration stopped: ") + QString::fromStdString(tx.transmitError());
@@ -1510,23 +1559,24 @@ void AppController::updateIC705Transmission() {
         saveRadioCalibration();
         emit txAudioLevelChanged();
       }
-      ic705TxStatus_ = pending.cancelled ? QStringLiteral("Level test cancelled · receive restored")
+      waveformTxStatus_ = pending.cancelled ? QStringLiteral("Level test cancelled · receive restored")
           : !pending.autoFind && state == State::complete ? QStringLiteral("Manual level test complete · audio %1% saved · receive restored").arg(txAudioLevelPercent_)
           : success ? pending.calibrationResult + QStringLiteral(" · receive restored")
           : pending.calibrationResult.isEmpty() ? QStringLiteral("No power plateau found · receive restored")
                                                : pending.calibrationResult + QStringLiteral(" · receive restored");
-      if (!success && !pending.cancelled && (pending.autoFind || state == State::fault)) { errorText_ = ic705TxStatus_; emit errorTextChanged(); }
+      if (!success && !pending.cancelled && (pending.autoFind || state == State::fault)) { errorText_ = waveformTxStatus_; emit errorTextChanged(); }
     }
-    ic705Transmission_.reset(); emit txPreviewChanged(); return;
+    waveformTransmission_.reset(); emit txPreviewChanged(); return;
   }
-  if (!pending.cancelled) ic705TxStatus_ = state == State::streaming
-      ? QStringLiteral("IC-705 transmitting · %1").arg(QString::fromStdString(pending.plan.message))
-      : state == State::stopping ? QStringLiteral("IC-705 waiting for receive confirmation")
-                                : QStringLiteral("IC-705 preparing transmit stream");
+  if (!pending.cancelled) waveformTxStatus_ = state == State::streaming
+      ? QStringLiteral("Radio transmitting · %1").arg(QString::fromStdString(pending.plan.message))
+      : state == State::stopping ? QStringLiteral("Radio waiting for receive confirmation")
+                                : QStringLiteral("Radio preparing transmit stream");
   emit txPreviewChanged();
 }
 
 void AppController::startTxPreview() {
+  if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) return;
   if (routeTestRunning()) return;
   if (!connected() || !decodeSelected_ || selectedQsoMessage().isEmpty() ||
       selectedRxSlotEpochNanoseconds_ == 0) {
@@ -1641,6 +1691,7 @@ shdigi::TxSafetySnapshot AppController::txSafetySnapshot() const {
 }
 
 void AppController::toggleTxSafetyArm() {
+  if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) return;
   if (txSafetyArmed()) {
     haltTx();
     return;
@@ -1651,7 +1702,7 @@ void AppController::toggleTxSafetyArm() {
 }
 
 void AppController::haltTx() {
-  if (ic705Transmission_) cancelTxPreview();
+  if (waveformTransmission_) cancelTxPreview();
   stopAutomaticOperation();
   emit qsoMessagePlanChanged();
   emit txWorkflowChanged();
@@ -1662,7 +1713,7 @@ void AppController::haltTx() {
     if (calibrationWasRunning) emit txWorkflowChanged();
     return;
   }
-  radioAudioSink_->endTransmitAudio();
+  if (radioAudioSink_) radioAudioSink_->endTransmitAudio();
   txSafety_.halt();
   // No route or transport is owned yet, so mock restoration is immediate.
   txSafety_.restorationComplete(true);
@@ -1671,6 +1722,7 @@ void AppController::haltTx() {
 }
 
 void AppController::testSelectedRoute() {
+  if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) return;
   if (!connected() || !decodeSelected_ || txPreviewRunning() ||
       routeTestRunning()) return;
   const shdigi::TxRouteIntent intent{
@@ -1768,21 +1820,21 @@ void AppController::cancelTxPreview() {
   stopAutomaticOperation();
   emit qsoMessagePlanChanged();
   emit txWorkflowChanged();
-  if (ic705Transmission_) {
-    if (ic705Transmission_->cancelled) return;
-    ic705Transmission_->cancelled = true;
-    ic705TxStatus_ = QStringLiteral("IC-705 cancelling · waiting for receive confirmation");
-    if (ic705Transmission_->started)
-      dynamic_cast<shdigi::icom::IC705WaveformTransport&>(*radioSession_).haltTransmitWaveform();
+  if (waveformTransmission_) {
+    if (waveformTransmission_->cancelled) return;
+    waveformTransmission_->cancelled = true;
+    waveformTxStatus_ = QStringLiteral("Cancelling · waiting for receive confirmation");
+    if (waveformTransmission_->started)
+      dynamic_cast<shdigi::IRadioWaveformTransport&>(*radioSession_).haltTransmitWaveform();
     else {
-      ic705Transmission_.reset();
-      ic705TxStatus_ = QStringLiteral("IC-705 TX cancelled");
+      waveformTransmission_.reset();
+      waveformTxStatus_ = QStringLiteral("TX cancelled");
     }
     emit txPreviewChanged();
     return;
   }
   if (!txPreviewRunning()) return;
-  radioAudioSink_->endTransmitAudio();
+  if (radioAudioSink_) radioAudioSink_->endTransmitAudio();
   txPreview_.cancel();
   txPreviewWaveform_.clear();
   txPreviewPackets_.clear();
@@ -1869,13 +1921,13 @@ void AppController::handleTelemetry(
   }
   if (update.mainSignalLevel) {
     mainSignalDbAboveS9_.reset();
-    signalMain_ = std::clamp(*update.mainSignalLevel, 0, 42);
+    signalMain_ = std::clamp(*update.mainSignalLevel, 0, radioAdapter_->capabilities().rawSignalMaximum);
     mainMeterAt_ = now;
     emit displayChanged();
   }
   if (update.subSignalLevel) {
     subSignalDbAboveS9_.reset();
-    signalSub_ = std::clamp(*update.subSignalLevel, 0, 42);
+    signalSub_ = std::clamp(*update.subSignalLevel, 0, radioAdapter_->capabilities().rawSignalMaximum);
     subMeterAt_ = now;
     emit displayChanged();
   }
@@ -1894,14 +1946,20 @@ void AppController::handleTelemetry(
     store(update.alcFraction, ic705Alc_, ic705AlcAt_);
     store(update.swr, ic705Swr_, ic705SwrAt_);
     store(update.forwardPowerWatts, ic705ForwardPower_, ic705ForwardPowerAt_);
-    if (ic705Transmission_ && ic705Transmission_->calibration && ic705Transmission_->started) {
+    if (waveformTransmission_ && waveformTransmission_->calibration && waveformTransmission_->started) {
       // Capture brief peaks as replies arrive, even if RX is restored before
       // the next 50 ms workflow update.
       if (update.alcFraction && std::isfinite(*update.alcFraction))
-        ic705Transmission_->calibrationPeakAlc = std::max(ic705Transmission_->calibrationPeakAlc, *update.alcFraction);
+        waveformTransmission_->calibrationPeakAlc = std::max(waveformTransmission_->calibrationPeakAlc, *update.alcFraction);
       if (update.forwardPowerWatts && std::isfinite(*update.forwardPowerWatts))
-        ic705Transmission_->calibrationPeakPowerWatts = std::max(ic705Transmission_->calibrationPeakPowerWatts, *update.forwardPowerWatts);
+        waveformTransmission_->calibrationPeakPowerWatts = std::max(waveformTransmission_->calibrationPeakPowerWatts, *update.forwardPowerWatts);
     }
+    emit displayChanged();
+  }
+  if (radioAdapter_->capabilities().localTxAudio) {
+    if (update.alcLevel) { liveAlc_=*update.alcLevel; localAlcAt_=now; }
+    if (update.forwardPowerWatts) { livePower_=*update.forwardPowerWatts; localForwardAt_=now; }
+    if (update.swr) { liveSwr_=*update.swr; localSwrAt_=now; }
     emit displayChanged();
   }
   if (update.alcLevel && update.forwardPowerWatts && update.swr) {
@@ -2084,7 +2142,7 @@ void AppController::pollDecodes() {
 }
 
 void AppController::updateTxPreview() {
-  if (txPreviewRunning() && (txOnAirPhysical_ || (ic705Transmission_ && !ic705Transmission_->calibration)) &&
+  if (txPreviewRunning() && (txOnAirPhysical_ || (waveformTransmission_ && !waveformTransmission_->calibration)) &&
       qsoMessageIndex_ != shdigi::QsoSequencer::cqMessageIndex &&
       targetBusy(selectedMainReceiver_, selectedTarget_)) {
     haltTx();
@@ -2092,7 +2150,7 @@ void AppController::updateTxPreview() {
     emit errorTextChanged();
     return;
   }
-  if (ic705Transmission_) { updateIC705Transmission(); return; }
+  if (waveformTransmission_) { updateWaveformTransmission(); return; }
   if (!txPreviewRunning()) return;
   if (txBenchPhysical_ && !benchConfirmed()) {
     errorText_ = QStringLiteral("K4 TEST transmission stopped: bench interlock changed.");
@@ -2191,7 +2249,7 @@ void AppController::updateTxPreview() {
     if (wasOnAir && txPreview_.state() == shdigi::TxSequenceState::complete) {
       completeQsoTransmission(transmittedMessageIndex, txPreview_.plan()->slotStartEpochNanoseconds);
     }
-    radioAudioSink_->endTransmitAudio();
+    if (radioAudioSink_) radioAudioSink_->endTransmitAudio();
     if (txBenchPhysical_ && benchAlcReports_ > 0) {
       const auto previous = txAudioLevelPercent_;
       txAudioLevelPercent_ = shdigi::nextK4TxAudioLevel(
@@ -2248,9 +2306,10 @@ void AppController::updateTxPreview() {
 
 void AppController::resetSessionData() {
   if (!connected()) {
-    ic705Transmission_.reset(); ic705TxStatus_.clear();
+    waveformTransmission_.reset(); waveformTxStatus_.clear();
     emit txPreviewChanged();
   }
+  localAlcAt_=localSwrAt_=localForwardAt_=0;
   ic705Alc_.reset(); ic705Swr_.reset(); ic705ForwardPower_.reset();
   ic705AlcAt_ = ic705SwrAt_ = ic705ForwardPowerAt_ = 0;
   mainSignalDbAboveS9_.reset(); subSignalDbAboveS9_.reset();
@@ -2313,7 +2372,7 @@ QString AppController::meterText(bool main) const {
   const auto now = QDateTime::currentMSecsSinceEpoch();
   if (!connected()) return QStringLiteral("S —");
   if (radioTransmitting_ && now - txTelemetryMilliseconds_ < 2500) {
-    if (radioAdapter_->id() == "icom.ic705") return txFeedbackStatus();
+    if (radioAdapter_->id() == "icom.ic705" || radioAdapter_->capabilities().localTxAudio) return txFeedbackStatus();
     if (txMeterAt_ == 0 || now - txMeterAt_ > 2500) return QStringLiteral("P —  ALC —  SWR —");
     return QStringLiteral("%1 W  ALC %2/7  SWR %3")
         .arg(livePower_, 0, 'f', 1).arg(liveAlc_).arg(liveSwr_, 0, 'f', 1);
@@ -2322,6 +2381,8 @@ QString AppController::meterText(bool main) const {
   const auto at = main ? mainMeterAt_ : subMeterAt_;
   const auto normalized = main ? mainSignalDbAboveS9_ : subSignalDbAboveS9_;
   if ((!normalized && level < 0) || at == 0 || now - at > 2500) return QStringLiteral("S —");
+  if (!normalized && radioAdapter_->capabilities().rawSignalMaximum != 42)
+    return QStringLiteral("S raw %1").arg(level);
   const double dbAboveS9 = normalized.value_or(-57.0 + level * 80.0 / 42.0);
   return dbAboveS9 <= 0 ? QStringLiteral("S%1").arg(std::clamp(qRound((dbAboveS9 + 54) / 6), 0, 9))
                         : QStringLiteral("S9+%1").arg(qRound(dbAboveS9));
@@ -2383,6 +2444,12 @@ QVariantList AppController::meterBars(bool main) const {
               bar(fresh(ic705AlcAt_) ? QStringLiteral("ALC %1").arg(*ic705Alc_, 0, 'f', 2) : "ALC —", fresh(ic705AlcAt_) ? *ic705Alc_ : 0),
               bar(fresh(ic705SwrAt_) ? QStringLiteral("SWR %1").arg(*ic705Swr_, 0, 'f', 1) : "SWR —", fresh(ic705SwrAt_) ? (*ic705Swr_ - 1) / 2 : 0)};
     }
+    if (radioAdapter_->capabilities().localTxAudio) {
+      auto fresh=[now](qint64 at) { return at>0 && now>=at && now-at<=2500; };
+      return {bar(fresh(localForwardAt_) ? QStringLiteral("P %1 W").arg(livePower_,0,'f',1) : "P —",0),
+        bar(fresh(localAlcAt_) ? QStringLiteral("ALC %1").arg(liveAlc_) : "ALC —",fresh(localAlcAt_) ? liveAlc_/static_cast<double>(radioAdapter_->capabilities().alcReference) : 0),
+        bar(fresh(localSwrAt_) ? QStringLiteral("SWR %1").arg(liveSwr_,0,'f',1) : "SWR —",fresh(localSwrAt_) ? (liveSwr_-1)/2 : 0)};
+    }
     const bool fresh = txMeterAt_ > 0 && now - txMeterAt_ <= 2500;
     return {bar(fresh ? QStringLiteral("P %1 W").arg(livePower_, 0, 'f', 1) : "P —", fresh ? livePower_ / 100 : 0),
             bar(fresh ? QStringLiteral("ALC %1").arg(liveAlc_) : "ALC —", fresh ? liveAlc_ / 7.0 : 0),
@@ -2392,7 +2459,7 @@ QVariantList AppController::meterBars(bool main) const {
   const bool fresh = connected() && at > 0 && now - at <= 2500;
   const auto normalized = main ? mainSignalDbAboveS9_ : subSignalDbAboveS9_;
   const auto fraction = normalized ? (*normalized + 54.0) / 114.0
-                                   : (main ? signalMain_ : signalSub_) / 42.0;
+                                   : (main ? signalMain_ : signalSub_) / static_cast<double>(radioAdapter_->capabilities().rawSignalMaximum);
   return {bar(meterText(main), fresh ? fraction : 0)};
 }
 
@@ -2567,7 +2634,68 @@ QString AppController::selectedCountry() const {
   if (selectedTarget_.isEmpty() || selectedTarget_ == QStringLiteral("CQ")) return {};
   return countries_.lookup(selectedTarget_).value("country").toString();
 }
+QVariantList AppController::usbAudioInputs() const {
+  QVariantList result;
+  for (const auto& device : QMediaDevices::audioInputs())
+    result.append(QVariantMap{{"id", QString::fromLatin1(device.id().toBase64())}, {"name", device.description()}});
+  return result;
+}
+QVariantList AppController::usbAudioOutputs() const {
+  QVariantList result;
+  for (const auto& device : QMediaDevices::audioOutputs())
+    result.append(QVariantMap{{"id", QString::fromLatin1(device.id().toBase64())}, {"name", device.description()}});
+  return result;
+}
+QVariantList AppController::catPorts() const {
+  QVariantList result;
+  for (const auto& port : QSerialPortInfo::availablePorts())
+    result.append(QVariantMap{{"id", port.systemLocation()}, {"name", port.portName() + " · " + port.description()}});
+  return result;
+}
 void AppController::connectRadio() {
+  const auto profile = stationStore_.activeProfile();
+  const auto path = profile.value("pathId").toString().toStdString();
+  if (!radioRegistry_.supportsPath(selectedAdapterId_, path)) {
+    errorText_ = "This radio/connection path is not installed"; emit errorTextChanged(); return;
+  }
+  if (path == "usb-audio-cat") {
+    if (radioControl_->connectionState() != shdigi::RadioConnectionState::disconnected &&
+        radioControl_->connectionState() != shdigi::RadioConnectionState::error) return;
+#ifdef Q_OS_MACOS
+    QMicrophonePermission capturePermission;
+    const auto permission = qApp->checkPermission(capturePermission);
+    if (permission == Qt::PermissionStatus::Undetermined) {
+      const auto requestedGeneration = generation_;
+      const auto requestedProfile = profile.value("id");
+      qApp->requestPermission(capturePermission, this,
+        [this, requestedGeneration, requestedProfile](const QPermission& result) {
+          if (generation_ != requestedGeneration ||
+              stationStore_.activeProfile().value("id") != requestedProfile) return;
+          if (result.status() == Qt::PermissionStatus::Granted) connectRadio();
+          else { errorText_ = "Allow microphone access for USB radio capture in macOS Privacy settings."; emit errorTextChanged(); }
+        });
+      return;
+    }
+    if (permission != Qt::PermissionStatus::Granted) {
+      errorText_ = "Allow microphone access for USB radio capture in macOS Privacy settings.";
+      emit errorTextChanged(); return;
+    }
+#endif
+    ++generation_; ++mainModeGeneration_; ++subModeGeneration_;
+    pipeline_->reset(); resetSessionData();
+    const shdigi::RadioConnectionOptions options{
+      .pathId = path, .serialPort = profile.value("serialPort").toString().toStdString(),
+      .baudRate = profile.value("baudRate", 38400).toInt(),
+      .audioInputId = profile.value("audioInput").toString().toStdString(),
+      .audioOutputId = profile.value("audioOutput").toString().toStdString(),
+      .outputChannel = profile.value("outputChannel",0).toInt(),
+      .outputLatencyMilliseconds = profile.value("outputLatencyMs",0).toInt(),
+      .mainChannel = profile.value("mainChannel", 0).toInt(),
+      .subChannel = profile.value("subChannel", 1).toInt()};
+    (void)radioControl_->setSecondaryReceiverEnabled(subEnabled_);
+    (void)radioControl_->connectRadio(options);
+    return;
+  }
   connectK4(savedHost(), savedPort(), savedPassword(),
       mainDecodeMode_ == shdigi::DigitalMode::ft4 ? "FT4" : "FT8",
       subDecodeMode_ == shdigi::DigitalMode::ft4 ? "FT4" : "FT8");
@@ -2575,6 +2703,7 @@ void AppController::connectRadio() {
 
 bool AppController::selectRadioProfile(const QString& id) {
   if (!activateRadioProfile(id)) return false;
+  if (pendingProfileActivation_==id) { pendingProfileConnect_=true; return true; }
   connectRadio();
   return true;
 }
@@ -2585,13 +2714,42 @@ bool AppController::activateRadioProfile(const QString& id) {
     return value.toMap().value("id").toString() == id;
   });
   if (found == profiles.end()) return false;
-  const auto requestedAdapter = radioRegistry_.idForDisplayName(
-      found->toMap().value("radioType", "Elecraft K4").toString().toStdString());
-  if (!requestedAdapter) {
-    errorText_ = QStringLiteral("This radio type has no installed adapter.");
+  const auto requestedAdapter = found->toMap().value("adapterId").toString().toStdString();
+  const auto requestedPath = found->toMap().value("pathId").toString().toStdString();
+  if (!radioRegistry_.supportsPath(requestedAdapter, requestedPath)) {
+    errorText_ = QStringLiteral("This radio/connection path has no installed adapter.");
     emit errorTextChanged();
     return false;
   }
+  if (radioAdapter_->capabilities().localTxAudio && !pendingProfileActivation_.isEmpty() && !connected()) {
+    auto* transport=dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get());
+    if (transport && !transport->receiveRestored()) {
+      pendingProfileActivation_.clear();
+      errorText_="Profile switch stopped: USB radio receive restoration is unconfirmed.";
+      emit errorTextChanged(); return false;
+    }
+  }
+  if (radioAdapter_->capabilities().localTxAudio && waveformTransmission_ && waveformTransmission_->started) {
+    auto* transport=dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get());
+    if (transport && !transport->receiveRestored()) {
+      if (pendingProfileActivation_!=id) {
+        pendingProfileActivation_=id; pendingProfileConnect_=false; pendingProfileDeadline_=QDateTime::currentMSecsSinceEpoch()+5000;
+      }
+      haltTx();
+      if (!connected() || QDateTime::currentMSecsSinceEpoch()>=pendingProfileDeadline_) {
+        pendingProfileActivation_.clear();
+        errorText_="Profile switch stopped: USB radio receive restoration is unconfirmed.";
+        emit errorTextChanged(); return false;
+      }
+      const auto requestedGeneration=generation_;
+      QTimer::singleShot(100,this,[this,id,requestedGeneration] {
+        if (generation_==requestedGeneration && pendingProfileActivation_==id) activateRadioProfile(id);
+      });
+      return true;
+    }
+  }
+  const bool connectAfterSwitch=pendingProfileActivation_==id && pendingProfileConnect_;
+  pendingProfileActivation_.clear(); pendingProfileConnect_=false;
   // Disconnect before replacing transport ownership or applying another profile.
   if (routeTestRunning()) restoreRouteTest();
   disconnectK4();
@@ -2604,9 +2762,9 @@ bool AppController::activateRadioProfile(const QString& id) {
   emit routeTestChanged(); emit txSafetyChanged();
   QObject::disconnect(radioSession_.get(), nullptr, this, nullptr);
   if (!stationStore_.activateProfile(id)) { bindRadioSession(); return false; }
-  selectedAdapterId_ = *requestedAdapter;
+  selectedAdapterId_ = requestedAdapter;
   radioAdapter_ = &radioRegistry_.descriptor(selectedAdapterId_);
-  radioSession_ = radioRegistry_.createSession(selectedAdapterId_);
+  radioSession_ = radioRegistry_.createSession(selectedAdapterId_, requestedPath);
   radioControl_ = dynamic_cast<shdigi::IRadioControl*>(radioSession_.get());
   radioAudioSink_ = dynamic_cast<shdigi::IRadioAudioSink*>(radioSession_.get());
   ++generation_; ++mainModeGeneration_; ++subModeGeneration_;
@@ -2626,6 +2784,7 @@ bool AppController::activateRadioProfile(const QString& id) {
   resetSessionData();
   emit profileChanged(); emit connectionStateChanged(); emit displayChanged();
   emit txAudioLevelChanged(); emit txWorkflowChanged();
+  if (connectAfterSwitch) connectRadio();
   return true;
 }
 

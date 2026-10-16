@@ -19,6 +19,7 @@ class StationStore final : public QObject {
  public:
   explicit StationStore(QObject* parent = nullptr, const QString& databasePath = {});
   ~StationStore() override;
+  static QVariantMap migrateProfile(QVariantMap profile);
   QVariantList profiles() const;
   QVariantMap activeProfile() const;
   QVariantList logEntries() const;

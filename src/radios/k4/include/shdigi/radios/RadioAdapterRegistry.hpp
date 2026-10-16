@@ -20,11 +20,12 @@ class RadioAdapterRegistry {
       std::function<std::unique_ptr<RadioEventSource>()>;
 
   bool registerAdapter(const IRadioAdapterDescriptor& descriptor,
-                       SessionFactory factory);
+                       SessionFactory factory, std::string pathId = "network");
   [[nodiscard]] const IRadioAdapterDescriptor& descriptor(
       std::string_view id) const;
   [[nodiscard]] std::unique_ptr<RadioEventSource> createSession(
-      std::string_view id) const;
+      std::string_view id, std::string_view pathId = {}) const;
+  [[nodiscard]] bool supportsPath(std::string_view id, std::string_view pathId) const;
   [[nodiscard]] std::optional<std::string> idForDisplayName(
       std::string_view displayName) const;
   [[nodiscard]] std::vector<std::string> adapterIds() const;
@@ -33,6 +34,7 @@ class RadioAdapterRegistry {
   struct Entry {
     const IRadioAdapterDescriptor* descriptor{};
     SessionFactory factory;
+    std::string pathId;
   };
   std::unordered_map<std::string, Entry> entries_;
 };

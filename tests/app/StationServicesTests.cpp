@@ -43,6 +43,31 @@ class StationServicesTests : public QObject {
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_.path());
   }
   void init() { QSettings().clear(); }
+  void radioPathMigration() {
+    StationStore store;
+    const QVariantMap legacy{{"id", "legacy"}, {"name", "Old Icom"},
+      {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"},
+      {"password", "secret"}, {"layout", QVariantMap{{"mainTxAudioHz", 1750}}},
+      {"calibration", QVariantMap{{"valid", true}}}};
+    QSettings().setValue("radio/profiles", QVariantList{legacy});
+    auto migrated = store.profiles().first().toMap();
+    QCOMPARE(migrated.value("adapterId").toString(), QString("icom.ic705"));
+    QCOMPARE(migrated.value("pathId").toString(), QString("network"));
+    QCOMPARE(migrated.value("password"), legacy.value("password"));
+    QCOMPARE(migrated.value("calibration"), legacy.value("calibration"));
+    QVERIFY(!store.saveProfile(migrated).isEmpty());
+    QCOMPARE(store.profiles().first().toMap().value("layout"), legacy.value("layout"));
+    const auto id = store.saveProfile({{"name", "USB"}, {"radioType", "Yaesu FTX-1"},
+      {"connectionMethod", "Serial CAT + USB audio"}, {"serialPort", "fake"},
+      {"audioInput", "saved-device"}, {"port", 0}});
+    QVERIFY(!id.isEmpty()); QVERIFY(store.activateProfile(id));
+    auto usb=store.activeProfile();
+    QCOMPARE(usb.value("adapterId").toString(),QString("yaesu.ftx1"));
+    QCOMPARE(usb.value("pathId").toString(),QString("usb-audio-cat"));
+    usb["calibration"]=QVariantMap{{"valid",true}}; QVERIFY(!store.saveProfile(usb).isEmpty());
+    usb["audioInput"]="different-device"; QVERIFY(!store.saveProfile(usb).isEmpty());
+    QVERIFY(store.activeProfile().value("calibration").toMap().isEmpty());
+  }
   void countryRules() {
     CountryDatabase countries;
     QVERIFY(countries.loadXml(xml));

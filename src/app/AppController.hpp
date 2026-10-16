@@ -125,6 +125,9 @@ class AppController final : public QObject {
   int mainRxAudioFrequency() const { return mainRxAudioHz_; }
   int subRxAudioFrequency() const { return subRxAudioHz_; }
   Q_INVOKABLE void setWaterfallFrequency(bool mainReceiver, int hz, bool transmit);
+  Q_INVOKABLE QVariantList usbAudioInputs() const;
+  Q_INVOKABLE QVariantList usbAudioOutputs() const;
+  Q_INVOKABLE QVariantList catPorts() const;
   Q_INVOKABLE void connectRadio();
   Q_INVOKABLE bool selectRadioProfile(const QString& id);
   Q_INVOKABLE bool activateRadioProfile(const QString& id);
@@ -193,7 +196,7 @@ class AppController final : public QObject {
   [[nodiscard]] int txAudioLevel() const { return txAudioLevelPercent_; }
   [[nodiscard]] int ic705AlcLimit() const { return ic705AlcLimitPercent_; }
   [[nodiscard]] bool ic705ManualLevelTest() const {
-    return ic705Transmission_ && ic705Transmission_->calibration && !ic705Transmission_->autoFind && !ic705Transmission_->cancelled;
+    return waveformTransmission_ && waveformTransmission_->calibration && !waveformTransmission_->autoFind && !waveformTransmission_->cancelled;
   }
   [[nodiscard]] QString txFeedbackStatus() const;
   [[nodiscard]] QString txAlcStatus() const;
@@ -391,9 +394,9 @@ class AppController final : public QObject {
   QStringList qsoMessages_;
   int qsoMessageIndex_{-1};
   shdigi::QsoSequencer qsoSequencer_;
-  void startIC705Transmission(bool calibration = false, bool autoFind = true);
-  void updateIC705Transmission();
-  struct IC705Transmission {
+  void startWaveformTransmission(bool calibration = false, bool autoFind = true);
+  void updateWaveformTransmission();
+  struct WaveformTransmission {
     shdigi::TxSequencePlan plan;
     shdigi::TxSafetySnapshot safety;
     std::vector<float> samples;
@@ -410,8 +413,12 @@ class AppController final : public QObject {
     double calibrationTargetWatts{}, calibrationPowerWatts{}, calibrationPeakPowerWatts{}, calibrationPeakAlc{};
     QString calibrationResult;
   };
-  std::optional<IC705Transmission> ic705Transmission_;
-  QString ic705TxStatus_;
+  std::optional<WaveformTransmission> waveformTransmission_;
+  QString waveformTxStatus_;
+  QString pendingProfileActivation_;
+  bool pendingProfileConnect_{};
+  qint64 pendingProfileDeadline_{};
+  qint64 localAlcAt_{}, localSwrAt_{}, localForwardAt_{};
   int ic705AlcLimitPercent_{10};
   double ic705CalibratedTargetWatts_{};
   double ic705CalibratedPowerWatts_{};

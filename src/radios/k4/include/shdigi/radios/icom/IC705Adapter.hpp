@@ -30,23 +30,10 @@ class IC705AdapterDescriptor final : public IRadioAdapterDescriptor {
 };
 
 [[nodiscard]] const IC705AdapterDescriptor& ic705AdapterDescriptor();
-class IC705WaveformTransport {
+// Compatibility name for existing callers; waveform scheduling is radio neutral.
+class IC705WaveformTransport : public IRadioWaveformTransport {
  public:
-  virtual ~IC705WaveformTransport() = default;
-  // Explicit partial starts retain the original slot epoch and skip elapsed
-  // samples after PTT confirms. Ordinary scheduled starts retain the 100 ms limit.
-  [[nodiscard]] virtual bool startTransmitWaveform(std::span<const float> samples,
-      std::uint32_t sampleRate, double gain, const TxSafetySnapshot& requirements,
-      std::int64_t audioStartEpochNanoseconds = 0,
-      bool allowPartialStart = false) = 0;
-  [[nodiscard]] virtual bool waveformTransmitAvailable() const = 0;
-  [[nodiscard]] virtual bool receiveRestored() const = 0;
-  virtual void haltTransmitWaveform() = 0;
-  [[nodiscard]] virtual bool setTransmitAudioGain(double gain) = 0;
   [[nodiscard]] virtual bool setTransmitAlcLimit(double fraction) = 0;
-  virtual void refreshTransmitClockHealth(bool healthy) = 0;
-  [[nodiscard]] virtual TxSessionState transmitState() const = 0;
-  [[nodiscard]] virtual std::string transmitError() const = 0;
 };
 // Optional transport injection supports deterministic UDP failure tests.
 // RF power is selected by the operator on the radio.

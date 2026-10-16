@@ -7,10 +7,10 @@
 namespace shdigi {
 
 bool RadioAdapterRegistry::registerAdapter(
-    const IRadioAdapterDescriptor& descriptor, SessionFactory factory) {
-  if (descriptor.id().empty() || !factory) return false;
+    const IRadioAdapterDescriptor& descriptor, SessionFactory factory, std::string pathId) {
+  if (descriptor.id().empty() || pathId.empty() || !factory) return false;
   return entries_.emplace(std::string(descriptor.id()),
-                          Entry{&descriptor, std::move(factory)}).second;
+                          Entry{&descriptor, std::move(factory), std::move(pathId)}).second;
 }
 
 const IRadioAdapterDescriptor& RadioAdapterRegistry::descriptor(
@@ -22,10 +22,15 @@ const IRadioAdapterDescriptor& RadioAdapterRegistry::descriptor(
 }
 
 std::unique_ptr<RadioEventSource> RadioAdapterRegistry::createSession(
-    const std::string_view id) const {
+    const std::string_view id, const std::string_view pathId) const {
   const auto found = entries_.find(std::string(id));
-  if (found == entries_.end()) return {};
+  if (found == entries_.end() || (!pathId.empty() && found->second.pathId != pathId)) return {};
   return found->second.factory();
+}
+
+bool RadioAdapterRegistry::supportsPath(std::string_view id, std::string_view pathId) const {
+  const auto found = entries_.find(std::string(id));
+  return found != entries_.end() && found->second.pathId == pathId;
 }
 
 std::optional<std::string> RadioAdapterRegistry::idForDisplayName(

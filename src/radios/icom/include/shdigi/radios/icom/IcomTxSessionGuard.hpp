@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "shdigi/core/TxSafetyArbiter.hpp"
+#include "shdigi/core/RadioWaveformTransport.hpp"
 
 #include <optional>
 #include <string>
 
 namespace shdigi::icom {
 
-enum class TxSessionState { idle, negotiating, confirmingRoute, keying, streaming,
-                            stopping, complete, fault };
+using TxSessionState = shdigi::WaveformTransmitState;
 enum class TxSessionAction { negotiate, queryRoute, key, forceReceive };
 
 struct TxSessionObservation {

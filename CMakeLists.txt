@@ -20,7 +20,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 if(SHDIGI_BUILD_APP)
   set(CMAKE_AUTOMOC ON)
   find_package(Qt6 6.5 REQUIRED COMPONENTS
-    Core Gui Network Quick QuickControls2 Test Sql)
+    Core Gui Network Quick QuickControls2 Test Sql SerialPort Multimedia)
   find_package(ZLIB REQUIRED)
 endif()
 
@@ -28,7 +28,9 @@ add_subdirectory(src/core)
 add_subdirectory(src/audio)
 add_subdirectory(src/ftx)
 add_subdirectory(src/radios/icom)
+add_subdirectory(src/radios/common)
 add_subdirectory(src/radios/k4)
+add_subdirectory(src/radios/yaesu)
 
 if(SHDIGI_BUILD_APP)
   add_subdirectory(src/interoperability)

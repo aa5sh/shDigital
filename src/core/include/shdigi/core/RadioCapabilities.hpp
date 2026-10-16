@@ -33,6 +33,11 @@ struct RadioCapabilities {
   bool voxTx{false};
   TxCalibrationKind txCalibration{TxCalibrationKind::unsupported};
 
+  bool localRxAudio{false};
+  bool localTxAudio{false};
+  int rawSignalMaximum{42};
+  int alcReference{7};
+
   [[nodiscard]] bool hasReceiver(const ReceiverId& id) const;
 };
 

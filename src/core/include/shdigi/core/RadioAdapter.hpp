@@ -5,6 +5,7 @@
 #include "shdigi/core/TxRoute.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +19,7 @@ struct RadioRouteSnapshot {
   int subMode{-1};
   bool split{};
   bool complete{};
+  std::optional<int> transmitReceiverIndex;
 };
 
 struct RadioRoutePlan {

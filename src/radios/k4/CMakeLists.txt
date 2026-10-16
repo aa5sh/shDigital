@@ -53,9 +53,6 @@ endif()
 
 if(TARGET Qt6::Network AND TARGET shdigi_radio_k4_audio)
   add_library(shdigi_radio_k4_qt STATIC
-    include/shdigi/radios/RadioEventSource.hpp
-    include/shdigi/radios/RadioAdapterRegistry.hpp
-    src/RadioAdapterRegistry.cpp
     include/shdigi/radios/k4/K4SessionFactory.hpp
     include/shdigi/radios/icom/IC705Adapter.hpp
     src/IC705Adapter.cpp
@@ -67,7 +64,7 @@ if(TARGET Qt6::Network AND TARGET shdigi_radio_k4_audio)
     src/K4NetworkSession.cpp)
   target_include_directories(shdigi_radio_k4_qt PUBLIC include)
   target_link_libraries(shdigi_radio_k4_qt PUBLIC
-    shdigi_radio_k4 shdigi_radio_k4_audio shdigi_radio_icom Qt6::Core Qt6::Network)
+    shdigi_radio_common shdigi_radio_k4 shdigi_radio_k4_audio shdigi_radio_icom Qt6::Core Qt6::Network)
 
   add_executable(shdigi_k4_probe tools/K4Probe.cpp)
   target_link_libraries(shdigi_k4_probe PRIVATE

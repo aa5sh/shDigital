@@ -37,7 +37,25 @@ StationStore::StationStore(QObject* parent, const QString& databasePath) : QObje
 }
 StationStore::~StationStore() { db_.close(); db_ = {}; QSqlDatabase::removeDatabase(connectionName_); }
 bool StationStore::fail(const QString& text) { status_ = text; emit statusChanged(); return false; }
-QVariantList StationStore::profiles() const { return QSettings().value("radio/profiles").toList(); }
+QVariantMap StationStore::migrateProfile(QVariantMap profile) {
+  if (!profile.contains("adapterId")) {
+    const auto type = profile.value("radioType", "Elecraft K4").toString();
+    profile["adapterId"] = type == "Elecraft K4" ? "elecraft.k4" :
+      type == "Icom IC-705" ? "icom.ic705" : type == "Yaesu FTX-1" ? "yaesu.ftx1" : "";
+  }
+  if (!profile.contains("pathId")) {
+    const auto path = profile.value("connectionMethod", "Network").toString();
+    profile["pathId"] = path == "Network" ? "network" :
+      path == "Serial CAT + USB audio" ? "usb-audio-cat" : "unsupported";
+  }
+  profile["schemaVersion"] = 2;
+  return profile;
+}
+QVariantList StationStore::profiles() const {
+  auto list = QSettings().value("radio/profiles").toList();
+  for (auto& item : list) item = migrateProfile(item.toMap());
+  return list;
+}
 QVariantMap StationStore::activeProfile() const {
   const auto id = QSettings().value("radio/activeProfile").toString();
   const auto list = profiles();
@@ -53,18 +71,19 @@ bool StationStore::writeProfiles(const QVariantList& list) {
 }
 QString StationStore::saveProfile(QVariantMap profile) {
   const auto name = profile.value("name").toString().trimmed();
-  const int port = profile.value("port", 9205).toInt();
+  profile = migrateProfile(profile);
+  const int port = profile.value("pathId") == "network" ? profile.value("port", 9205).toInt() : 9205;
   if (name.isEmpty() || port < 1 || port > 65535) { fail("A profile needs a name and a valid port"); return {}; }
   auto list = profiles();
   auto id = profile.value("id").toString();
   if (id.isEmpty()) id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-  profile["id"] = id; profile["name"] = name; profile["schemaVersion"] = 1;
+  profile["id"] = id; profile["name"] = name; profile["schemaVersion"] = 2;
   if (!profile.contains("radioType")) profile["radioType"] = "Elecraft K4";
   if (!profile.contains("connectionMethod")) profile["connectionMethod"] = "Network";
   bool replaced = false;
   for (auto& item : list) if (item.toMap().value("id").toString() == id) {
     const auto old = item.toMap();
-    for (const auto* field : {"host", "port", "radioType", "connectionMethod", "audioInput", "audioOutput"})
+    for (const auto* field : {"host", "port", "radioType", "connectionMethod", "audioInput", "audioOutput", "adapterId", "pathId", "serialPort", "baudRate", "mainChannel", "subChannel", "outputChannel", "outputLatencyMs"})
       if (old.value(field) != profile.value(field)) { profile["calibration"] = QVariantMap{}; break; }
     item = profile; replaced = true; break;
   }

@@ -19,7 +19,7 @@ qt_add_qml_module(shdigi_app
   VERSION 1.0
   QML_FILES qml/Main.qml)
 target_link_libraries(shdigi_app PRIVATE
-  shdigi_core shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp
+  shdigi_core shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_radio_yaesu shdigi_wsjt_udp
   Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2 Qt6::Sql ZLIB::ZLIB)
 qt_add_resources(shdigi_app country_data PREFIX "/countries" BASE data
   FILES data/cty.csv data/country-files-copyright.txt)

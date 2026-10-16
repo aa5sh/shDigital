@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "AppController.hpp"
 #include "WaterfallItem.hpp"
+#include "../radios/yaesu/FTX1TestEndpoints.hpp"
+#include "shdigi/radios/yaesu/FTX1Session.hpp"
 #include "../radios/icom/IC705TestRadio.hpp"
 #include "shdigi/radios/icom/IC705Adapter.hpp"
 #include <QDateTime>
@@ -120,20 +122,20 @@ class DisplayTests : public QObject {
     QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
     const int before = controller.txAudioLevel();
     controller.startIC705Calibration(10, ending != 4);
-    QVERIFY2(controller.ic705Transmission_.has_value(), qPrintable(controller.errorText_));
+    QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText_));
     auto* tx = dynamic_cast<shdigi::icom::IC705WaveformTransport*>(controller.radioSession_.get());
     QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
     QTRY_VERIFY(!radio.transmitAudio.empty());
     // Exercise the no-output terminal decision without a 12-second UDP run:
     // real packet deadlines remain covered by the waveform/transport tests.
-    if (ending == 1) controller.ic705Transmission_->calibrationLevel = 100;
+    if (ending == 1) controller.waveformTransmission_->calibrationLevel = 100;
     if (ending == 3) radio.ignoreForwardPowerQueries = true;
     if (ending == 5) radio.powerBcd = QByteArray::fromHex("0064");
     if (ending == 6) radio.swrBcd = QByteArray::fromHex("0120");
     QTimer meters;
     meters.setInterval(10);
     connect(&meters, &QTimer::timeout, &controller, [&] {
-      if (!controller.ic705Transmission_ || !radio.transmitting || radio.transmitAudio.empty()) return;
+      if (!controller.waveformTransmission_ || !radio.transmitting || radio.transmitAudio.empty()) return;
       int peak = 0;
       const auto& packet = radio.transmitAudio.back();
       for (int i = 0; i < 240; ++i)
@@ -151,7 +153,7 @@ class DisplayTests : public QObject {
     if (ending == 4) {
       QVERIFY(controller.ic705ManualLevelTest());
       QTest::qWait(300);
-      QCOMPARE(controller.ic705Transmission_->calibrationLevel, before);
+      QCOMPARE(controller.waveformTransmission_->calibrationLevel, before);
       const auto packetPeak = [&] {
         int peak = 0;
         const auto& packet = radio.transmitAudio.back();
@@ -161,9 +163,9 @@ class DisplayTests : public QObject {
       };
       const int oldPeak = packetPeak();
       controller.setTxAudioLevel(28);
-      QCOMPARE(controller.ic705Transmission_->calibrationLevel, 28);
+      QCOMPARE(controller.waveformTransmission_->calibrationLevel, 28);
       QTRY_VERIFY(packetPeak() > oldPeak);
-      QCOMPARE(controller.ic705Transmission_->calibrationLevel, 28);
+      QCOMPARE(controller.waveformTransmission_->calibrationLevel, 28);
       AppController restored(nullptr, settings.filePath("manual-reload.sqlite"));
       QCOMPARE(restored.txAudioLevel(), 28);
       controller.haltTx();
@@ -209,7 +211,7 @@ class DisplayTests : public QObject {
     QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
     controller.setTxAudioLevel(45);
     controller.startIC705Calibration(10, false);
-    QVERIFY2(controller.ic705Transmission_.has_value(), qPrintable(controller.errorText_));
+    QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText_));
     QTRY_VERIFY_WITH_TIMEOUT(!controller.txPreviewRunning(), 16000);
     QTRY_VERIFY(!radio.transmitting);
     QVERIFY2(controller.txWorkflowStatus().contains("Manual level test complete"),
@@ -284,10 +286,10 @@ class DisplayTests : public QObject {
     controller.mainDecodes()->append(batch);
     controller.selectDecode(true, 0);
     controller.startTxWorkflow();
-    QVERIFY2(controller.ic705Transmission_.has_value(), qPrintable(controller.errorText_));
-    QVERIFY(controller.ic705Transmission_->partialStart);
-    QCOMPARE(controller.ic705Transmission_->plan.slotStartEpochNanoseconds, (now / duration) * duration);
-    QVERIFY(controller.ic705Transmission_->plan.waveformOffsetNanoseconds > 0);
+    QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText_));
+    QVERIFY(controller.waveformTransmission_->partialStart);
+    QCOMPARE(controller.waveformTransmission_->plan.slotStartEpochNanoseconds, (now / duration) * duration);
+    QVERIFY(controller.waveformTransmission_->plan.waveformOffsetNanoseconds > 0);
     QVERIFY(controller.txWorkflowStatus().contains("current slot"));
     controller.haltTx();
     QCOMPARE(radio.keyRequests, 0);
@@ -390,31 +392,31 @@ class DisplayTests : public QObject {
       return;
     }
     controller.startTxWorkflow();
-    QVERIFY2(controller.ic705Transmission_.has_value(), qPrintable(controller.errorText_));
-    const auto& plan = controller.ic705Transmission_->plan;
+    QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText_));
+    const auto& plan = controller.waveformTransmission_->plan;
     QVERIFY(plan.slotStartEpochNanoseconds > now);
     QCOMPARE((plan.slotStartEpochNanoseconds / duration) % 2,
              1 - (batch.slotStartEpochNanoseconds / duration) % 2);
     QVERIFY(controller.txPreviewPackets_.empty()); // Icom PCM bypasses the K4 Opus packetizer.
-    const auto expected = controller.ic705Transmission_->samples;
+    const auto expected = controller.waveformTransmission_->samples;
     const auto count = expected.size();
     const auto silence = ft4 ? 3600 : 6000;
-    QVERIFY(std::all_of(controller.ic705Transmission_->samples.begin(),
-        controller.ic705Transmission_->samples.begin() + silence, [](float value) { return value == 0; }));
+    QVERIFY(std::all_of(controller.waveformTransmission_->samples.begin(),
+        controller.waveformTransmission_->samples.begin() + silence, [](float value) { return value == 0; }));
     if (ending == 1) {
       controller.haltTx(); QVERIFY(!controller.txPreviewRunning()); QCOMPARE(radio.keyRequests, 0); return;
     }
     // Keep actual full-slot/parity assertions above; move only the test deadline to avoid a 30 s wait.
-    controller.ic705Transmission_->plan.slotStartEpochNanoseconds =
+    controller.waveformTransmission_->plan.slotStartEpochNanoseconds =
         QDateTime::currentMSecsSinceEpoch() * 1'000'000LL + 500'000'000;
-    const auto actualTxSlot = controller.ic705Transmission_->plan.slotStartEpochNanoseconds;
+    const auto actualTxSlot = controller.waveformTransmission_->plan.slotStartEpochNanoseconds;
     QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
     QTRY_VERIFY(!radio.transmitAudio.empty());
     QVERIFY(controller.txPreviewRunning());
     QVERIFY(controller.automaticQso());
     if (ending == 2 || ending == 12) { controller.haltTx(); QVERIFY(controller.txPreviewRunning()); }
     if (ending == 3) radio.swrBcd = QByteArray::fromHex("0120");
-    if (ending == 4) controller.ic705Transmission_->epochBaseline -= 1'000'000'000;
+    if (ending == 4) controller.waveformTransmission_->epochBaseline -= 1'000'000'000;
     if (ending == 5) controller.disconnectK4();
     if (ending == 8) {
       auto closed = radio.packet(80, 0, radio.controlId); closed[64] = 1;
@@ -448,12 +450,12 @@ class DisplayTests : public QObject {
       batch.messages.push_back({.text = "AA5SH K1ABC -08"});
       controller.processQsoReceiveBatch(batch);
       QCOMPARE(controller.qsoMessageIndex_, 2);
-      QVERIFY2(controller.ic705Transmission_.has_value(), qPrintable(controller.errorText_));
-      QCOMPARE(controller.ic705Transmission_->messageIndex, 2);
+      QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText_));
+      QCOMPARE(controller.waveformTransmission_->messageIndex, 2);
       controller.haltTx();
       QVERIFY(!controller.automaticQso());
       controller.processQsoReceiveBatch(batch);
-      QVERIFY(!controller.ic705Transmission_);
+      QVERIFY(!controller.waveformTransmission_);
     }
     const auto stopped = radio.transmitAudio.size();
     QTest::qWait(100);
@@ -912,6 +914,121 @@ class DisplayTests : public QObject {
     QVERIFY(!shdigi::amateurEmissionAllowed(14'348'215, 1700, shdigi::DigitalMode::ft4));
   }
 
+  void ftx1TransmitWorkflow_data() {
+    QTest::addColumn<bool>("ft4");
+    QTest::newRow("FT8")<<false; QTest::newRow("FT4")<<true;
+  }
+  void ftx1TransmitWorkflow() {
+    QFETCH(bool,ft4);
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
+    QSettings().clear();
+    QSettings().setValue("radio/profiles",QVariantList{QVariantMap{
+      {"id","ftx"},{"name","FTX-1"},{"radioType","Yaesu FTX-1"},
+      {"connectionMethod","Serial CAT + USB audio"},{"serialPort","fake"},
+      {"audioInput","fake"},{"audioOutput","fake-output"},{"mainMode",ft4 ? "FT4" : "FT8"}}});
+    QSettings().setValue("radio/activeProfile","ftx");
+    qint64 mono=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto endpoint=std::make_unique<shdigi::yaesu::testing::FakeUsb>(); auto* fake=endpoint.get(); fake->now=&mono;
+    auto session=std::make_unique<shdigi::yaesu::FTX1Session>(std::move(endpoint),[&] {
+      mono=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+      return std::pair<qint64,qint64>{QDateTime::currentMSecsSinceEpoch()*1000000LL,mono};
+    });
+    auto* transport=session.get();
+    AppController controller(nullptr,settings.filePath("ftx-tx.sqlite"),std::move(session));
+    controller.setStationIdentity("AA5SH","EM13");
+    QVERIFY(controller.radioControl_->connectRadio({.pathId="usb-audio-cat",.serialPort="fake",.audioInputId="fake",.audioOutputId="fake-output"}));
+    fake->reply("FA014074000;FB144174000;MD02;MD1C;FT0;TX0;EX0104131;EX0104180000;PC1005;RM4000000;RM6012000;RM5000000;");
+    emit fake->audioBlock(std::vector<float>(480),12000,mono);
+    QTimer capture;
+    connect(&capture,&QTimer::timeout,fake,[&] {
+      mono=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+      emit fake->audioBlock(std::vector<float>(480),12000,mono-20000000);
+    }); capture.start(20);
+    QVERIFY(controller.transmitSupported()); QVERIFY(controller.connected());
+    QCOMPARE(fake->keys,0); // Connecting alone does not key.
+    controller.callCq(); QVERIFY2(controller.waveformTransmission_.has_value(),qPrintable(controller.errorText()));
+    QVERIFY(controller.callingCq());
+    // Preserve the generated waveform and workflow, schedule this fake test promptly.
+    auto& pending=*controller.waveformTransmission_;
+    pending.partialStart=false;
+    pending.plan.slotStartEpochNanoseconds=QDateTime::currentMSecsSinceEpoch()*1000000LL+1500000000LL;
+    pending.plan.transmitDurationNanoseconds=static_cast<qint64>(pending.samples.size())*1000000000LL/12000;
+    const auto heldOffset=controller.mainTxAudioFrequency();
+    QTRY_COMPARE_WITH_TIMEOUT(transport->transmitState(),shdigi::WaveformTransmitState::streaming,3500);
+    QTRY_VERIFY_WITH_TIMEOUT(!fake->received.empty(),1000);
+    QCOMPARE(controller.mainTxAudioFrequency(),heldOffset);
+    QVERIFY(!controller.txPreviewStatus().contains("no RF"));
+    QVERIFY(!controller.txPreviewStatus().contains("Dry run"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.waveformTransmission_ && controller.waveformTransmission_->loggedStart,500);
+    if (ft4) {
+      // Runtime switch while keyed waits for unkey and route/audio restoration.
+      FakeRadio nextRadio;
+      const auto id=controller.stationStore_.saveProfile({{"name","705"},{"radioType","Icom IC-705"},
+        {"connectionMethod","Network"},{"host","127.0.0.1"},{"port",nextRadio.control.localPort()},
+        {"username","user"},{"password","password"}});
+      QPointer<shdigi::RadioEventSource> old=controller.radioSession_.get();
+      QVERIFY(controller.selectRadioProfile(id)); QVERIFY(!old.isNull());
+      QTRY_VERIFY_WITH_TIMEOUT(old.isNull(),4500);
+      QCOMPARE(controller.radioAdapter_->id(),std::string_view("icom.ic705"));
+      QTRY_VERIFY(nextRadio.audioId!=0); nextRadio.sendAudio(1);
+      QTRY_VERIFY(controller.connected());
+    } else {
+      controller.haltTx();
+      QTRY_VERIFY_WITH_TIMEOUT(!controller.waveformTransmission_,4000);
+      QVERIFY(!fake->ptt); QCOMPARE(fake->mode[0],2);
+      QVERIFY(transport->receiveRestored()); QVERIFY(!controller.callingCq());
+      const auto sent=fake->received.size(); QTest::qWait(100); QCOMPARE(fake->received.size(),sent);
+    }
+  }
+  void ftx1ReceiveProfileSwitching() {
+    class Endpoints final : public shdigi::yaesu::FTX1Endpoints {
+     public:
+      bool open(const shdigi::RadioConnectionOptions& o, QString&) override { return o.credential.empty() && o.host.empty(); }
+      bool writeCat(const QByteArray&) override { return true; }
+      void close() override {}
+    };
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
+    QSettings().clear();
+    QSettings().setValue("radio/profiles",QVariantList{QVariantMap{
+      {"id","ftx"},{"name","FTX-1"},{"radioType","Yaesu FTX-1"},
+      {"connectionMethod","Serial CAT + USB audio"},{"serialPort","fake"},{"audioInput","fake"}}});
+    QSettings().setValue("radio/activeProfile","ftx");
+    auto endpoint=std::make_unique<Endpoints>(); auto* fake=endpoint.get();
+    auto session=std::make_unique<shdigi::yaesu::FTX1Session>(std::move(endpoint));
+    AppController controller(nullptr,settings.filePath("ftx.sqlite"),std::move(session));
+#ifdef Q_OS_MACOS
+    // Fake capture must not request a real OS microphone permission dialog.
+    QVERIFY(controller.radioControl_->connectRadio({.pathId="usb-audio-cat",
+      .serialPort="fake", .audioInputId="fake"}));
+#else
+    controller.connectRadio();
+#endif
+    emit fake->catBytes("FA014074000;FB007047500;MD0C;MD1C;RM0123067;TX0;");
+    const auto mono=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    emit fake->audioBlock(std::vector<float>(2400),12000,mono);
+    QVERIFY(controller.connected()); QVERIFY(controller.supportsSubReceiver());
+    QCOMPARE(controller.decodeReceiverId(true),std::string("ftx1.main"));
+    QCOMPARE(controller.decodeReceiverId(false),std::string("ftx1.sub"));
+    QCOMPARE(controller.mainFrequencyHz_,14074000ULL); QCOMPARE(controller.subFrequencyHz_,7047500ULL);
+    QCOMPARE(controller.meterText(true),QString("S raw 123"));
+    QCOMPARE(controller.meterText(false),QString("S raw 67"));
+    QVERIFY(!controller.transmitSupported());
+    controller.callCq(); QVERIFY(!controller.callingCq()); QVERIFY(!controller.txPreviewRunning());
+    const auto bad=controller.stationStore_.saveProfile({{"name","Unsupported"},{"radioType","Yaesu FTX-1"},{"connectionMethod","Network"}});
+    QVERIFY(!controller.activateRadioProfile(bad)); QVERIFY(controller.connected());
+    QCOMPARE(controller.radioAdapter_->id(),std::string_view("yaesu.ftx1"));
+    const auto k4=controller.stationStore_.saveProfile({{"name","K4"},{"radioType","Elecraft K4"},{"connectionMethod","Network"}});
+    QPointer<shdigi::RadioEventSource> old=controller.radioSession_.get();
+    QVERIFY(controller.activateRadioProfile(k4)); QVERIFY(old.isNull());
+    QCOMPARE(controller.radioAdapter_->id(),std::string_view("elecraft.k4"));
+    QVERIFY(controller.activateRadioProfile("ftx"));
+    QVERIFY(!controller.connected()); QVERIFY(!controller.transmitSupported());
+    QCOMPARE(controller.decodeReceiverId(false),std::string("ftx1.sub"));
+  }
   void switchRadioWithoutRestart() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -951,7 +1068,7 @@ class DisplayTests : public QObject {
     QCOMPARE(batch.mode, shdigi::DigitalMode::ft4);
     controller.callCq();
     QVERIFY(controller.callingCq());
-    QVERIFY(controller.ic705Transmission_);
+    QVERIFY(controller.waveformTransmission_);
     old = controller.radioSession_.get();
     QVERIFY(controller.activateRadioProfile(k4Id)); // A connected radio can be replaced in place.
     QVERIFY(old.isNull());
@@ -1002,10 +1119,10 @@ class DisplayTests : public QObject {
     controller.callCq();
     QVERIFY(controller.callingCq());
     QVERIFY(controller.automaticQso());
-    QVERIFY(controller.ic705Transmission_);
-    QVERIFY(!controller.ic705Transmission_->started);
+    QVERIFY(controller.waveformTransmission_);
+    QVERIFY(!controller.waveformTransmission_->started);
     QCOMPARE(controller.selectedQsoMessage(), QString("CQ AA5SH EM13"));
-    controller.ic705Transmission_.reset(); // Simulate completion before any PTT request.
+    controller.waveformTransmission_.reset(); // Simulate completion before any PTT request.
     controller.completeQsoTransmission(5, period * 40);
     shdigi::DecodeBatch batch;
     batch.mode = ft4 ? shdigi::DigitalMode::ft4 : shdigi::DigitalMode::ft8;
@@ -1020,15 +1137,15 @@ class DisplayTests : public QObject {
     controller.processQsoReceiveBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("K1ABC"));
     QVERIFY(controller.automaticQso());
-    QVERIFY(controller.ic705Transmission_);
-    controller.ic705Transmission_.reset();
+    QVERIFY(controller.waveformTransmission_);
+    controller.waveformTransmission_.reset();
     controller.qsoMessageIndex_ = 4;
     controller.qsoSequencer_.selectMessage(4);
     controller.completeQsoTransmission(4, period * 44);
     controller.updateRequestedTransmission();
     QVERIFY(controller.callingCq());
     QCOMPARE(controller.selectedTarget(), QString("CQ"));
-    QVERIFY(controller.ic705Transmission_);
+    QVERIFY(controller.waveformTransmission_);
     controller.haltTx();
     QVERIFY(!controller.callingCq());
     QVERIFY(!controller.replyListening());
@@ -1052,44 +1169,44 @@ class DisplayTests : public QObject {
     auto wrongReceiver = batch;
     wrongReceiver.receiver = controller.decodeReceiverId(false);
     controller.processAutoReplyBatch(wrongReceiver);
-    QVERIFY(!controller.ic705Transmission_);
+    QVERIFY(!controller.waveformTransmission_);
     controller.processAutoReplyBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("W1XYZ"));
     QCOMPARE(controller.selectedQsoMessage(), QString("W1XYZ AA5SH -04"));
     QCOMPARE(controller.selectedAudioFrequencyHz_, 1500U);
     QCOMPARE(controller.mainRxAudioFrequency(), 1700);
     QVERIFY(controller.autoReply());
-    QVERIFY(controller.ic705Transmission_);
+    QVERIFY(controller.waveformTransmission_);
     controller.processAutoReplyBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("W1XYZ")); // Busy QSO cannot be replaced.
-    controller.ic705Transmission_.reset();
+    controller.waveformTransmission_.reset();
     controller.qsoMessageIndex_ = 4;
     controller.qsoSequencer_.selectMessage(4);
     controller.completeQsoTransmission(4, period * 44);
     controller.processAutoReplyBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("K1ABC")); // Already attempted W1XYZ is skipped.
-    QVERIFY(controller.ic705Transmission_);
+    QVERIFY(controller.waveformTransmission_);
     controller.haltTx();
     controller.processAutoReplyBatch(batch);
     QVERIFY(!controller.autoReply());
-    QVERIFY(!controller.ic705Transmission_);
+    QVERIFY(!controller.waveformTransmission_);
 
     controller.mainDecodes_.append(batch);
     controller.activateDecode(true, 0);
-    QVERIFY2(controller.ic705Transmission_.has_value(), qPrintable(controller.errorText()));
+    QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText()));
     QVERIFY(controller.automaticQso());
     QCOMPARE(radio.keyRequests, 0);
-    controller.ic705Transmission_->plan.slotStartEpochNanoseconds =
+    controller.waveformTransmission_->plan.slotStartEpochNanoseconds =
         QDateTime::currentMSecsSinceEpoch() * 1'000'000LL + 500'000'000;
     auto* tx = dynamic_cast<shdigi::icom::IC705WaveformTransport*>(controller.radioSession_.get());
     QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
     controller.activateDecode(true, 1); // Switch callers while TX is active.
     QVERIFY(controller.transmitRequested());
-    QVERIFY(controller.ic705Transmission_->cancelled);
-    QTRY_VERIFY(controller.ic705Transmission_ && !controller.ic705Transmission_->cancelled);
+    QVERIFY(controller.waveformTransmission_->cancelled);
+    QTRY_VERIFY(controller.waveformTransmission_ && !controller.waveformTransmission_->cancelled);
     QVERIFY(!controller.transmitRequested());
     QVERIFY(controller.automaticQso());
-    controller.ic705Transmission_->plan.slotStartEpochNanoseconds =
+    controller.waveformTransmission_->plan.slotStartEpochNanoseconds =
         QDateTime::currentMSecsSinceEpoch() * 1'000'000LL + 500'000'000;
     QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
     controller.setWaterfallFrequency(true, 2050, true);
@@ -1103,18 +1220,18 @@ class DisplayTests : public QObject {
     controller.haltTx(); // Must cancel the queued return to CQ.
     QCoreApplication::processEvents();
     QVERIFY(!controller.callingCq());
-    QVERIFY(!controller.ic705Transmission_);
+    QVERIFY(!controller.waveformTransmission_);
     QVERIFY(radio.keyRequests >= 1);
     // Manual selection still authorizes working a station logged today.
     controller.activateDecode(true, 4);
     QCOMPARE(controller.selectedTarget(), QString("N2ABC"));
-    QVERIFY(controller.ic705Transmission_);
-    QVERIFY(!controller.ic705Transmission_->started);
+    QVERIFY(controller.waveformTransmission_);
+    QVERIFY(!controller.waveformTransmission_->started);
     // A late-arriving decode must cancel an already queued waveform.
     auto competing = batch;
     competing.messages = {{.text = "W9XYZ N2ABC R-07", .call2 = "N2ABC"}};
     controller.processQsoReceiveBatch(competing);
-    QVERIFY(!controller.ic705Transmission_);
+    QVERIFY(!controller.waveformTransmission_);
     QVERIFY(!controller.automaticQso());
     QVERIFY(controller.errorText().contains("working someone else"));
     controller.haltTx();

@@ -23,6 +23,8 @@
   <string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
   <key>NSHumanReadableCopyright</key>
   <string>Copyright 2026 Michael Morgan, AA5SH</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>shDigital captures USB radio audio for waterfall display and FT8/FT4 decoding.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>shDigital connects directly to amateur radios on your local network for control and receive audio.</string>
 </dict>

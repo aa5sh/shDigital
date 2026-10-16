@@ -52,6 +52,25 @@ struct RadioTelemetryUpdate {
   // Normalized Icom ALC reference (raw 120 = 1.0), separate from K4's 0–7.
   std::optional<double> alcFraction;
   std::optional<double> swr;
+  std::optional<bool> dataModeUsbInput;
+  std::optional<int> transmitReceiverIndex;
+};
+
+// A model and a connection path are separate identities. USB has no credentials.
+struct RadioConnectionOptions {
+  std::string pathId{"network"};
+  std::string host;
+  std::uint16_t port{};
+  std::string username;
+  std::string credential;
+  std::string serialPort;
+  int baudRate{38400};
+  std::string audioInputId;
+  std::string audioOutputId;
+  int outputChannel{0};
+  int outputLatencyMilliseconds{0};
+  int mainChannel{0};
+  int subChannel{1};
 };
 
 class IRadioControl {
@@ -61,6 +80,14 @@ class IRadioControl {
   virtual void setNetworkUsername(std::string_view) {}
   virtual void connectNetwork(std::string_view host, std::uint16_t port,
                               std::string_view credential) = 0;
+  // Compatibility bridge preserves both existing network implementations.
+  [[nodiscard]] virtual bool connectRadio(const RadioConnectionOptions& options) {
+    if (options.pathId != "network" || options.host.empty() ||
+        !options.port || options.credential.empty()) return false;
+    setNetworkUsername(options.username);
+    connectNetwork(options.host, options.port, options.credential);
+    return true;
+  }
   virtual void disconnect() = 0;
   [[nodiscard]] virtual bool setSecondaryReceiverEnabled(bool enabled) = 0;
   [[nodiscard]] virtual bool sendGuardedControl(std::string_view command) = 0;

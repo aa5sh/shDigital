@@ -110,7 +110,7 @@ if(TARGET shdigi_app)
   target_compile_definitions(shdigi_display_tests PRIVATE
     SHDIGI_MAIN_QML="${PROJECT_SOURCE_DIR}/src/app/qml/Main.qml")
   target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_decoder
-    shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp Qt6::Core Qt6::Gui
+    shdigi_ftx shdigi_radio_k4_qt shdigi_radio_yaesu shdigi_wsjt_udp Qt6::Core Qt6::Gui
     Qt6::Quick Qt6::QuickControls2 Qt6::Test Qt6::Sql ZLIB::ZLIB)
   qt_add_resources(shdigi_display_tests country_data_test PREFIX "/countries"
     BASE ../src/app/data FILES ../src/app/data/cty.csv)
@@ -133,4 +133,16 @@ if(TARGET shdigi_app)
   qt_add_resources(shdigi_station_services_tests country_data_services PREFIX "/countries"
     BASE ../src/app/data FILES ../src/app/data/cty.csv)
   add_test(NAME shdigi_station_services_tests COMMAND shdigi_station_services_tests)
+endif()
+
+if(TARGET shdigi_radio_yaesu AND TARGET shdigi_decoder)
+  add_executable(shdigi_ftx1_session_tests radios/yaesu/FTX1SessionTests.cpp)
+  target_link_libraries(shdigi_ftx1_session_tests PRIVATE shdigi_radio_yaesu shdigi_decoder shdigi_ftx Qt6::Test)
+  add_test(NAME shdigi_ftx1_session_tests COMMAND shdigi_ftx1_session_tests)
+endif()
+
+if(TARGET shdigi_radio_yaesu)
+  add_executable(shdigi_ftx1_transmit_tests radios/yaesu/FTX1TransmitTests.cpp)
+  target_link_libraries(shdigi_ftx1_transmit_tests PRIVATE shdigi_radio_yaesu Qt6::Test)
+  add_test(NAME shdigi_ftx1_transmit_tests COMMAND shdigi_ftx1_transmit_tests)
 endif()

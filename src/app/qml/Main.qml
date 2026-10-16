@@ -756,6 +756,9 @@ ApplicationWindow {
         property var editing: ({})
         function edit(profile) {
             editing = profile
+            profileSerialDevices.model = appController.catPorts()
+            profileInputDevices.model = appController.usbAudioInputs()
+            profileOutputDevices.model = appController.usbAudioOutputs()
             profileName.text = profile.name || ""
             profileType.currentIndex = Math.max(0, profileType.model.indexOf(profile.radioType || "Elecraft K4"))
             profileTransport.currentIndex = Math.max(0, profileTransport.model.indexOf(profile.connectionMethod || "Network"))
@@ -767,6 +770,8 @@ ApplicationWindow {
             profileBaud.value = profile.baudRate || 38400
             profileAudioIn.text = profile.audioInput || ""
             profileAudioOut.text = profile.audioOutput || ""
+            profileOutputChannel.value = (profile.outputChannel || 0) + 1
+            profileOutputLatency.value = profile.outputLatencyMs || 0
         }
         onOpened: edit(appController.stationStore.activeProfile)
         ScrollView {
@@ -785,30 +790,61 @@ ApplicationWindow {
                 Label { text: "Name" }
                 TextField { id: profileName; Layout.fillWidth: true }
                 RowLayout {
-                    ComboBox { id: profileType; model: ["Elecraft K4", "Icom IC-705", "Yaesu", "FlexRadio", "Other"]; Layout.fillWidth: true
+                    ComboBox { id: profileType; model: ["Elecraft K4", "Icom IC-705", "Yaesu FTX-1"]; Layout.fillWidth: true
                         onActivated: {
                             if (currentText === "Icom IC-705" && profilePort.value === 9205) profilePort.value = 50001
                             else if (currentText === "Elecraft K4" && profilePort.value === 50001) profilePort.value = 9205
                         }
                     }
-                    ComboBox { id: profileTransport; model: ["Network", "Serial CAT + USB audio", "USB audio"]; Layout.fillWidth: true }
+                    ComboBox { id: profileTransport; model: profileType.currentText === "Yaesu FTX-1" ? ["Serial CAT + USB audio"] : ["Network"]; Layout.fillWidth: true }
                 }
-                Label { text: "Host / port" }
+                Label { text: "Host / port"; visible: profileTransport.currentText === "Network" }
                 RowLayout {
+                    visible: profileTransport.currentText === "Network"
                     TextField { id: profileHost; Layout.fillWidth: true; placeholderText: "Radio IP address" }
                     SpinBox { id: profilePort; from: 1; to: 65535; editable: true; value: 9205 }
                 }
-                TextField { id: profileUsername; placeholderText: "Network username (required for IC-705)"; Layout.fillWidth: true }
-                Label { text: "Password (saved locally with this profile)" }
-                TextField { id: profilePassword; echoMode: TextInput.Password; Layout.fillWidth: true }
-                Label { text: "Future radio support: serial port, baud rate, audio devices" }
+                TextField { id: profileUsername; visible: profileTransport.currentText === "Network"; placeholderText: "Network username (required for IC-705)"; Layout.fillWidth: true }
+                Label { text: "Password (saved locally with this profile)"; visible: profileTransport.currentText === "Network" }
+                TextField { id: profilePassword; visible: profileTransport.currentText === "Network"; echoMode: TextInput.Password; Layout.fillWidth: true }
+                Label { text: "FTX-1 USB Audio/CAT · Enhanced CAT-1 · firmware 1.08+"; visible: profileType.currentText === "Yaesu FTX-1" }
+                ComboBox {
+                    visible: profileType.currentText === "Yaesu FTX-1"
+                    Layout.fillWidth: true
+                    id: profileSerialDevices
+                    model: appController.catPorts(); textRole: "name"
+                    onActivated: function(index) { profileSerial.text = model[index].id }
+                }
                 RowLayout {
+                    visible: profileType.currentText === "Yaesu FTX-1"
                     TextField { id: profileSerial; placeholderText: "/dev/… or COM port"; Layout.fillWidth: true }
                     SpinBox { id: profileBaud; from: 1200; to: 921600; stepSize: 1200; editable: true; value: 38400 }
                 }
-                TextField { id: profileAudioIn; placeholderText: "Audio input device"; Layout.fillWidth: true }
-                TextField { id: profileAudioOut; placeholderText: "Audio output device"; Layout.fillWidth: true }
-                Label { text: "Profiles retain layout and decode modes. K4 Network is operational; IC-705 Network supports receive audio and telemetry; transmit remains disabled. Restart after changing radio type."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                ComboBox {
+                    visible: profileType.currentText === "Yaesu FTX-1"
+                    Layout.fillWidth: true
+                    id: profileInputDevices
+                    model: appController.usbAudioInputs(); textRole: "name"
+                    onActivated: function(index) { profileAudioIn.text = model[index].id }
+                }
+                TextField { id: profileAudioIn; visible: profileType.currentText === "Yaesu FTX-1"; placeholderText: "Saved USB input device ID (select above)"; Layout.fillWidth: true }
+                Label { text: "USB transmit output (optional for receive)"; visible: profileType.currentText === "Yaesu FTX-1" }
+                ComboBox {
+                    visible: profileType.currentText === "Yaesu FTX-1"
+                    Layout.fillWidth: true
+                    id: profileOutputDevices
+                    model: appController.usbAudioOutputs(); textRole: "name"
+                    onActivated: function(index) { profileAudioOut.text = model[index].id }
+                }
+                TextField { id: profileAudioOut; visible: profileType.currentText === "Yaesu FTX-1"; placeholderText: "Saved USB output device ID"; Layout.fillWidth: true }
+                RowLayout {
+                    visible: profileType.currentText === "Yaesu FTX-1"
+                    Label { text: "Output channel (1–2)" }
+                    SpinBox { id: profileOutputChannel; from: 1; to: 2; value: 1 }
+                    Label { text: "Output latency estimate (ms)" }
+                    SpinBox { id: profileOutputLatency; from: 0; to: 500; editable: true }
+                }
+                Label { text: "K4 and IC-705 Network support RX/TX. FTX-1: Main RX channel 1, Sub RX channel 2; only one HF receiver. TX requires MODE DATA source USB and DATA SHIFT 0 Hz. Start with low TX audio; verify output latency on hardware. Disable RTS/DTR PTT and VOX on the radio. Profiles switch without restarting."; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 RowLayout {
                     Button { text: "New"; enabled: appController.profileEditable; onClicked: profileDialog.edit({}) }
                     Button {
@@ -817,10 +853,13 @@ ApplicationWindow {
                         onClicked: {
                             const profile = Object.assign({}, profileDialog.editing, {
                                 name: profileName.text, radioType: profileType.currentText,
+                                adapterId: profileType.currentText === "Elecraft K4" ? "elecraft.k4" : profileType.currentText === "Icom IC-705" ? "icom.ic705" : "yaesu.ftx1",
+                                pathId: profileType.currentText === "Yaesu FTX-1" ? "usb-audio-cat" : "network",
                                 connectionMethod: profileTransport.currentText, host: profileHost.text,
                                 port: profilePort.value, password: profilePassword.text, username: profileUsername.text,
                                 serialPort: profileSerial.text, baudRate: profileBaud.value,
-                                audioInput: profileAudioIn.text, audioOutput: profileAudioOut.text })
+                                audioInput: profileAudioIn.text, audioOutput: profileAudioOut.text,
+                                outputChannel: profileOutputChannel.value - 1, outputLatencyMs: profileOutputLatency.value })
                             if (appController.saveRadioProfile(profile).length) profileDialog.close()
                         }
                     }

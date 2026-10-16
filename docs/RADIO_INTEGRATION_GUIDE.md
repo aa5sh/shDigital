@@ -2,7 +2,9 @@
 
 This is a development handoff based on the K4 and IC-705 integrations. It describes
 both the existing implementation and proposed improvements; USB support described
-below is a plan, not a claim that it already works.
+below describes the broader plan. The first implemented USB path is
+[FTX-1 USB Audio/CAT](FTX1_USB_INTEGRATION.md); receive is operator-confirmed,
+and USB transmit is implemented with fake-session validation pending physical TX checks.
 
 Suggested new-session prompt:
 
@@ -26,25 +28,27 @@ Do not copy the entire IC-705 controller branch to add another model.
 | Registration | `RadioAdapterRegistry`, app `builtInRadioRegistry()` | Descriptor/session factory selection |
 | Profiles/UI | `StationStore`, `AppController`, `Main.qml` | Saved settings, runtime session replacement and capability-driven controls |
 
-Current debt to account for explicitly:
+Current debt and the first USB increment:
 
-- `IRadioControl::connectNetwork()` and `AppController::connectK4()` assume a
-  network host/port/password. USB settings are saved by the profile editor but
-  have no operational USB session behind them.
-- Model selection resolves display names; the registry factory is keyed only by
-  adapter ID. It does not yet select a transport for the same model.
-- `IC705WaveformTransport` and controller dynamic casts carry IC-705-specific TX
-  assumptions. `IRadioAudioSink` accepts encoded packet bytes rather than a
-  general scheduled PCM waveform. A new transport needs a deliberate boundary.
-- Capabilities include network audio and serial CAT booleans, but do not fully
-  describe local audio or PTT strategies. Do not equate no network audio with
-  no TX support.
-- Common Qt event/registry code and IC-705 networking are currently built under
-  `src/radios/k4/`. Its Qt target also depends on K4/Opus support. Avoid making
-  serial/USB support depend on the presence of the K4 network codec.
-- The profile UI contains outdated text saying IC-705 TX is disabled and a
-  restart is required. A connection error also mentions restarting. These are
-  stale strings, not actual requirements; runtime switching and TX work.
+- `RadioConnectionOptions` and `IRadioControl::connectRadio()` now distinguish
+  network and USB Audio/CAT. The old network entry remains a compatibility bridge.
+  FTX-1 receive uses explicit serial/input-device settings without a password.
+- Profiles migrate to stable adapter/path IDs. Registry creation validates the
+  path, but currently registers only one path per model; a second path for an
+  existing model still needs a per-path factory table.
+- `IC705WaveformTransport` and controller dynamic casts still carry Icom-specific
+  calibration assumptions. `IRadioWaveformTransport` now shares scheduled PCM,
+  slot timing, native readiness, state/error, HALT and RX restoration across
+  IC-705 and FTX-1. Icom guard/ALC details remain in its native transport.
+- Capabilities now distinguish local RX/TX audio. FTX-1 advertises both; runtime
+  TX requires an available saved output device. USB calibration is not implemented.
+- Shared events/registration now build in an Opus-independent neutral target;
+  existing public include paths stay compatible. IC-705 network sources remain
+  under `src/radios/k4/`. USB sources live in `src/radios/yaesu/` and explicitly
+  link Qt SerialPort and Multimedia.
+- The profile editor now lists installed combinations, selects USB devices, and
+  describes runtime switching and current TX support. Full macOS/device/RF
+  validation remains separate from fake-session tests.
 
 ## 1. Write a model/path capability matrix
 

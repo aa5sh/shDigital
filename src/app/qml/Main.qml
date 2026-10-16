@@ -119,6 +119,42 @@ ApplicationWindow {
     }
 
     Dialog {
+        id: ic705CalibrationDialog
+        objectName: "ic705CalibrationDialog"
+        title: "Test IC-705 transmit level"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(460, window.width - 40)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: ic705AlcCeiling.currentIndex = Math.max(0, [10, 15, 20, 25].indexOf(appController.ic705AlcLimit))
+        onAccepted: appController.startIC705Calibration([10, 15, 20, 25][ic705AlcCeiling.currentIndex], ic705AutoFind.checked)
+        ColumnLayout {
+            width: parent.width
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "This transmits a test tone for up to 12 seconds on the current frequency. "
+                      + "Use a dummy load or a clear frequency. Choose RF power on the radio (50% = 5 W). "
+                      + "Automatic search uses 1% audio steps, then backs off and checks the lowest level where power stops rising. It saves the actual power reached. Manual testing holds a constant 1500 Hz tone and lets you adjust TX audio. HALT TX stops the test."
+            }
+            CheckBox { id: ic705AutoFind; text: "Find power plateau automatically"; checked: true }
+            Label { text: "ALC ceiling (% of app meter reference)" }
+            ComboBox {
+                id: ic705AlcCeiling
+                objectName: "ic705AlcCeiling"
+                model: ["10%", "15%", "20%", "25%"]
+                Layout.fillWidth: true
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "These are app meter limits, not Icom recommendations or RF power percentages. "
+                      + "The selected ceiling and calibrated audio level are saved with this radio and used for normal TX."
+            }
+        }
+    }
+
+    Dialog {
         id: frequencyDialog
         objectName: "frequencyDialog"
         property bool mainReceiver: true
@@ -300,7 +336,12 @@ ApplicationWindow {
                         Layout.preferredWidth: 116
                         model: receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
                         textRole: "label"
-                        currentIndex: -1
+                        currentIndex: {
+                            const mhz = parseFloat(dialFrequency)
+                            for (let i = 0; i < model.length; ++i)
+                                if (Math.abs(parseFloat(model[i].mhz) - mhz) < 0.0000005) return i
+                            return -1
+                        }
                         displayText: currentIndex < 0 ? "Dial…" : currentText
                         enabled: appController.connected
                         visible: receiverPane.width >= 520
@@ -310,12 +351,22 @@ ApplicationWindow {
                         ToolTip.visible: hovered
                         ToolTip.text: "Common " + receiverMode.currentText + " dial frequencies"
                     }
+                    Label {
+                        objectName: mainReceiver ? "mainRadioOperationStatus" : "subRadioOperationStatus"
+                        text: appController.radioOperationStatus
+                        color: text === "TX" ? "#ef6b73" : "#aeb9c6"
+                        font.pixelSize: 11
+                    }
                     Label { text: "MD " + radioMode; color: "#8f9cac"; font.pixelSize: 11 }
                     ComboBox {
                         id: receiverMode
+                        objectName: mainReceiver ? "mainDecodeMode" : "subDecodeMode"
                         Layout.preferredWidth: 82
                         model: ["FT8", "FT4"]
-                        enabled: true
+                        enabled: !appController.connected ||
+                                 (appController.radioOperationStatus.indexOf("RX") === 0 &&
+                                  appController.radioOperationStatus !== "RX/TX unknown" &&
+                                  !appController.txPreviewRunning)
                         onActivated: {
                             if (mainReceiver)
                                 appController.setMainDecodeMode(currentText)
@@ -688,7 +739,7 @@ ApplicationWindow {
             profileType.currentIndex = Math.max(0, profileType.model.indexOf(profile.radioType || "Elecraft K4"))
             profileTransport.currentIndex = Math.max(0, profileTransport.model.indexOf(profile.connectionMethod || "Network"))
             profileHost.text = profile.host || ""
-            profilePort.value = profile.port || 9205
+            profilePort.value = profile.port || (profile.radioType === "Icom IC-705" ? 50001 : 9205)
             profilePassword.text = profile.password || ""
             profileUsername.text = profile.username || ""
             profileSerial.text = profile.serialPort || ""
@@ -713,7 +764,12 @@ ApplicationWindow {
                 Label { text: "Name" }
                 TextField { id: profileName; Layout.fillWidth: true }
                 RowLayout {
-                    ComboBox { id: profileType; model: ["Elecraft K4", "Icom IC-705", "Yaesu", "FlexRadio", "Other"]; Layout.fillWidth: true }
+                    ComboBox { id: profileType; model: ["Elecraft K4", "Icom IC-705", "Yaesu", "FlexRadio", "Other"]; Layout.fillWidth: true
+                        onActivated: {
+                            if (currentText === "Icom IC-705" && profilePort.value === 9205) profilePort.value = 50001
+                            else if (currentText === "Elecraft K4" && profilePort.value === 50001) profilePort.value = 9205
+                        }
+                    }
                     ComboBox { id: profileTransport; model: ["Network", "Serial CAT + USB audio", "USB audio"]; Layout.fillWidth: true }
                 }
                 Label { text: "Host / port" }
@@ -721,7 +777,7 @@ ApplicationWindow {
                     TextField { id: profileHost; Layout.fillWidth: true; placeholderText: "Radio IP address" }
                     SpinBox { id: profilePort; from: 1; to: 65535; editable: true; value: 9205 }
                 }
-                TextField { id: profileUsername; placeholderText: "Username (for future radio transports)"; Layout.fillWidth: true }
+                TextField { id: profileUsername; placeholderText: "Network username (required for IC-705)"; Layout.fillWidth: true }
                 Label { text: "Password (saved locally with this profile)" }
                 TextField { id: profilePassword; echoMode: TextInput.Password; Layout.fillWidth: true }
                 Label { text: "Future radio support: serial port, baud rate, audio devices" }
@@ -731,7 +787,7 @@ ApplicationWindow {
                 }
                 TextField { id: profileAudioIn; placeholderText: "Audio input device"; Layout.fillWidth: true }
                 TextField { id: profileAudioOut; placeholderText: "Audio output device"; Layout.fillWidth: true }
-                Label { text: "Profiles retain layout and decode modes. K4 Network is operational; IC-705 Network is being enabled receive-first and currently keeps transmit disabled. Restart after changing radio type."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Label { text: "Profiles retain layout and decode modes. K4 Network is operational; IC-705 Network supports receive audio and telemetry; transmit remains disabled. Restart after changing radio type."; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 RowLayout {
                     Button { text: "New"; enabled: appController.profileEditable; onClicked: profileDialog.edit({}) }
                     Button {
@@ -943,7 +999,7 @@ ApplicationWindow {
                     id: passwordField
                     Layout.preferredWidth: 120
                     text: appController.savedPassword
-                    placeholderText: "Saved K4 password"
+                    placeholderText: "Saved network password"
                     echoMode: TextInput.Password
                     readOnly: appController.connected
                     color: "#eef4fa"
@@ -1055,6 +1111,13 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: 1
                     Label {
+                        objectName: "ic705TxFeedback"
+                        text: appController.txFeedbackStatus
+                        visible: text.length > 0
+                        color: "#aeb9c6"
+                        font.family: fixedFontFamily
+                    }
+                    Label {
                         text: appController.decodeSelected
                               ? appController.selectedReceiver + "  •  " + appController.selectedTarget
                                 + (appController.selectedCountry.length ? "  ·  " + appController.selectedCountry : "")
@@ -1106,7 +1169,7 @@ ApplicationWindow {
                                   : "Set your callsign and grid in Settings"
                 }
                 Button {
-                    visible: appController.decodeSelected
+                    visible: (appController.decodeSelected || appController.ic705LevelTestAvailable)
                              && appController.transmitSupported
                     Layout.preferredWidth: 150
                     highlighted: appController.txCalibrationCurrent
@@ -1117,6 +1180,12 @@ ApplicationWindow {
                     onClicked: appController.startTxWorkflow()
                     ToolTip.visible: hovered
                     ToolTip.text: appController.txWorkflowStatus
+                }
+                Button {
+                    visible: appController.ic705LevelTestAvailable && appController.transmitSupported
+                    text: "Test TX level"
+                    enabled: !appController.txPreviewRunning && !appController.automaticQso
+                    onClicked: ic705CalibrationDialog.open()
                 }
                 Button {
                     text: "HALT TX"
@@ -1165,11 +1234,11 @@ ApplicationWindow {
                 to: 100
                 value: appController.txAudioLevel
                 editable: true
-                enabled: !appController.txPreviewRunning
+                enabled: !appController.txPreviewRunning || appController.ic705ManualLevelTest
                 Layout.preferredWidth: 72
                 onValueModified: appController.setTxAudioLevel(value)
                 ToolTip.visible: hovered
-                ToolTip.text: "Saved TX audio level percent; K4 TEST TX automatically targets ALC 4–5"
+                ToolTip.text: "Saved TX audio level percent; monitor the selected radio’s ALC and SWR"
             }
             Label {
                 visible: appController.transmitSupported
@@ -1196,13 +1265,16 @@ ApplicationWindow {
             }
             Item { Layout.fillWidth: true }
             Label {
-                text: appController.routeTestRunning
-                      ? appController.routeTestStatus : appController.txPreviewStatus
+                objectName: "radioWorkflowStatus"
+                text: appController.ic705LevelTestAvailable || !appController.transmitSupported
+                      ? appController.txWorkflowStatus
+                      : appController.routeTestRunning
+                        ? appController.routeTestStatus : appController.txPreviewStatus
                 color: appController.txPreviewRunning || appController.routeTestRunning
                        ? "#d6a84b" : "#65c7e8"
                 font.bold: true
                 font.pixelSize: 11
-                Layout.maximumWidth: 280
+                Layout.maximumWidth: appController.ic705LevelTestAvailable || !appController.transmitSupported ? 560 : 280
                 elide: Text.ElideRight
                 ToolTip.visible: previewHover.hovered
                 ToolTip.text: text

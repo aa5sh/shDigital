@@ -2,7 +2,10 @@
 
 add_library(shdigi_radio_icom STATIC
   src/IcomCivCodec.cpp
-  src/IcomNetworkPacketCodec.cpp)
+  src/IcomNetworkPacketCodec.cpp
+  src/IcomTxAudioStream.cpp
+  src/IcomTxReadback.cpp
+  src/IcomTxSessionGuard.cpp)
 target_include_directories(shdigi_radio_icom PUBLIC include)
 target_link_libraries(shdigi_radio_icom PUBLIC shdigi_core)
 if(MSVC)

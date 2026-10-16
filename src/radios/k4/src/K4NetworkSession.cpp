@@ -102,9 +102,9 @@ bool NetworkSession::prepareTransmitEnvironment(
 }
 
 bool NetworkSession::beginTransmitAudio(
-    const TransmitEnvironment environment, const double maximumPowerWatts) {
+    const TransmitEnvironment environment) {
   return environment == TransmitEnvironment::noRfTest
-      ? beginBenchAudioStream() : beginOnAirAudioStream(maximumPowerWatts);
+      ? beginBenchAudioStream() : beginOnAirAudioStream();
 }
 
 bool NetworkSession::sendTransmitAudio(
@@ -199,17 +199,15 @@ bool NetworkSession::sendBenchAudioPacket(
   return false;
 }
 
-bool NetworkSession::beginOnAirAudioStream(const double maximumPowerWatts) {
+bool NetworkSession::beginOnAirAudioStream() {
   const auto now = QDateTime::currentMSecsSinceEpoch();
   if (state_ != State::ready || benchAudioActive_ || onAirAudioActive_ ||
-      observedTestMode_ || observedTransmitting_ || observedPowerWatts_ <= 0.0 ||
-      observedPowerWatts_ > maximumPowerWatts ||
+      observedTestMode_ || observedTransmitting_ ||
       now - testModeObservedMilliseconds_ > 2500 ||
       now - txObservedMilliseconds_ > 2500 ||
       now - powerObservedMilliseconds_ > 2500)
     return false;
   onAirAudioActive_ = true;
-  onAirAuthorizedPowerWatts_ = observedPowerWatts_;
   benchAudioDeadlineMilliseconds_ = now + 14'000;
   // As with TEST calibration, audio packets alone do not assert PTT.  The
   // caller has already armed the route and this method has rechecked current
@@ -222,9 +220,7 @@ bool NetworkSession::sendOnAirAudioPacket(
     const std::span<const std::uint8_t> packet) {
   const auto now = QDateTime::currentMSecsSinceEpoch();
   if (!onAirAudioActive_ || state_ != State::ready || observedTestMode_ ||
-      now > benchAudioDeadlineMilliseconds_ || observedPowerWatts_ <= 0.0 ||
-      observedPowerWatts_ > onAirAuthorizedPowerWatts_ ||
-      std::abs(observedPowerWatts_ - onAirAuthorizedPowerWatts_) > 0.001 ||
+      now > benchAudioDeadlineMilliseconds_ ||
       now - testModeObservedMilliseconds_ > 2500 ||
       now - powerObservedMilliseconds_ > 2500) {
     endBenchAudioStream();
@@ -255,7 +251,6 @@ void NetworkSession::endBenchAudioStream() {
   if (!benchAudioActive_ && !onAirAudioActive_) return;
   benchAudioActive_ = false;
   onAirAudioActive_ = false;
-  onAirAuthorizedPowerWatts_ = 0.0;
   benchAudioDeadlineMilliseconds_ = 0;
   sendCat("RX;");
   sendCat("TQ;");
@@ -282,7 +277,6 @@ void NetworkSession::connectToRadio(const QString& host, const quint16 port,
   receiveAudioStream_.reset();
   benchAudioActive_ = false;
   onAirAudioActive_ = false;
-  onAirAuthorizedPowerWatts_ = 0.0;
   observedTestMode_ = false;
   observedTransmitting_ = false;
   observedPowerWatts_ = -1.0;
@@ -406,11 +400,7 @@ void NetworkSession::observeBenchTelemetry(const QString& response) {
     observedPowerScale_ = range == QLatin1Char('L') ? 0.1
         : range == QLatin1Char('X') ? 0.0001 : 1.0;
     powerObservedMilliseconds_ = now;
-    if ((benchAudioActive_ && observedPowerWatts_ != 0.0) ||
-        (onAirAudioActive_ &&
-         (observedPowerWatts_ <= 0.0 ||
-          observedPowerWatts_ > onAirAuthorizedPowerWatts_ ||
-          std::abs(observedPowerWatts_ - onAirAuthorizedPowerWatts_) > 0.001)))
+    if (benchAudioActive_ && observedPowerWatts_ != 0.0)
       endBenchAudioStream();
   }
 }

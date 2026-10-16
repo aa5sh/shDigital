@@ -5,6 +5,19 @@
 #include <array>
 
 namespace shdigi::icom {
+namespace {
+struct MeterPoint { int raw; double value; };
+std::optional<double> meterValue(int raw, std::span<const MeterPoint> points) {
+  if (raw < 0 || raw > 255) return std::nullopt;
+  for (std::size_t i = 1; i < points.size(); ++i) {
+    if (raw > points[i].raw) continue;
+    const auto& low = points[i - 1];
+    const auto& high = points[i];
+    return low.value + (raw - low.raw) * (high.value - low.value) / (high.raw - low.raw);
+  }
+  return points.back().value;
+}
+}  // namespace
 
 void CivCodec::append(const std::span<const std::uint8_t> bytes) {
   buffer_.insert(buffer_.end(), bytes.begin(), bytes.end());
@@ -43,6 +56,19 @@ Bytes CivCodec::buildFrame(const std::uint8_t destination,
 
 Bytes CivCodec::frequencyQuery(const std::uint8_t destination) {
   return buildFrame(destination, 0x03);
+}
+Bytes CivCodec::transmitStateQuery(const std::uint8_t destination) {
+  const std::array<std::uint8_t, 1> data{0x00};
+  return buildFrame(destination, 0x1c, data);
+}
+Bytes CivCodec::splitQuery(const std::uint8_t destination) {
+  return buildFrame(destination, 0x0f);
+}
+Bytes CivCodec::configuredPowerQuery(const std::uint8_t destination) {
+  return buildFrame(destination, 0x14, Bytes{0x0a});
+}
+Bytes CivCodec::dataInputQuery(const std::uint8_t destination) {
+  return buildFrame(destination, 0x1a, Bytes{0x05, 0x01, 0x19});
 }
 Bytes CivCodec::modeQuery(const std::uint8_t destination) {
   return buildFrame(destination, 0x04);
@@ -87,6 +113,48 @@ std::optional<std::uint64_t> CivCodec::decodeFrequency(
     place *= 10;
   }
   return value;
+}
+
+std::optional<double> CivCodec::ic705SignalDbAboveS9(const int raw) {
+  if (raw < 0 || raw > 255) return std::nullopt;
+  // Approximate IC-705 calibration, shared with IC-7300 in Hamlib's
+  // rigs/icom/ic7300.c: raw 90 = S7, raw 120 = S9. These are protocol
+  // calibration points, not a measurement of absolute received power.
+  struct Point { int raw; double db; };
+  constexpr Point points[] = {{0, -54}, {10, -48}, {30, -36}, {60, -24},
+                              {90, -12}, {120, 0}, {241, 64}};
+  for (std::size_t i = 1; i < std::size(points); ++i) {
+    if (raw > points[i].raw) continue;
+    const auto& low = points[i - 1];
+    const auto& high = points[i];
+    return low.db + (raw - low.raw) * (high.db - low.db) / (high.raw - low.raw);
+  }
+  return points[std::size(points) - 1].db;
+}
+
+std::optional<double> CivCodec::ic705ConfiguredPowerWatts(const int raw) {
+  if (raw < 0 || raw > 255) return std::nullopt;
+  // The radio setting is an integer percentage of 10 W. Both BCD values
+  // 127 and 128 represent the displayed 50% setting, not a 5.02 W setting.
+  // Battery operation caps the setting at 50%; it does not rescale it.
+  const auto percent = (raw * 100 + 127) / 255;
+  return percent / 10.0;
+}
+
+std::optional<double> CivCodec::ic705Swr(int raw) {
+  // IC-705 calibration points shared with IC-7300 in Hamlib's ic7300.c.
+  constexpr MeterPoint points[] = {{0,1}, {48,1.5}, {80,2}, {120,3}, {240,6}};
+  return meterValue(raw, points);
+}
+std::optional<double> CivCodec::ic705AlcFraction(int raw) {
+  if (raw < 0 || raw > 255) return std::nullopt;
+  // Raw 120 is Hamlib's calibrated full-scale reference, not K4 ALC 4–5.
+  return raw / 120.0;
+}
+std::optional<double> CivCodec::ic705ForwardPowerWatts(int raw) {
+  constexpr MeterPoint points[] = {{0,0}, {21,0.5}, {43,1}, {65,1.5}, {83,2},
+      {95,2.5}, {105,3}, {114,3.5}, {124,4}, {143,5}, {183,7.5}, {213,10}, {255,12}};
+  return meterValue(raw, points);
 }
 
 std::optional<int> CivCodec::decodeMeterValue(

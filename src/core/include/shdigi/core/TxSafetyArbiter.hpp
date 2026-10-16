@@ -20,8 +20,7 @@ enum class TxGuardFailure {
   invalidPayload,
   invalidDialFrequency,
   invalidAudioFrequency,
-  stalePower,
-  excessivePower
+  stalePower
 };
 
 struct TxSafetySnapshot {
@@ -33,7 +32,6 @@ struct TxSafetySnapshot {
   bool payloadReady{};
   bool powerFresh{};
   std::uint32_t powerWatts{};
-  std::uint32_t maximumPowerWatts{20};
   TxRouteIntent route;
 };
 

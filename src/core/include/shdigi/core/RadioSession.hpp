@@ -38,11 +38,19 @@ struct RadioTelemetryUpdate {
   std::optional<bool> splitEnabled;
   std::optional<bool> transmitting;
   std::optional<double> configuredPowerWatts;
+  // Icom's normalized 0–255 RF power setting, not a measurement in watts.
+  std::optional<int> configuredPowerLevel;
+  std::optional<bool> dataModeNetworkInput;
   std::optional<bool> testModeEnabled;
   std::optional<int> mainSignalLevel;
   std::optional<int> subSignalLevel;
+  // Normalized S-meter reading: S9 = 0 dB; each S unit below S9 = -6 dB.
+  std::optional<double> mainSignalDbAboveS9;
+  std::optional<double> subSignalDbAboveS9;
   std::optional<double> forwardPowerWatts;
   std::optional<int> alcLevel;
+  // Normalized Icom ALC reference (raw 120 = 1.0), separate from K4's 0–7.
+  std::optional<double> alcFraction;
   std::optional<double> swr;
 };
 
@@ -50,6 +58,7 @@ class IRadioControl {
  public:
   virtual ~IRadioControl() = default;
   [[nodiscard]] virtual RadioConnectionState connectionState() const noexcept = 0;
+  virtual void setNetworkUsername(std::string_view) {}
   virtual void connectNetwork(std::string_view host, std::uint16_t port,
                               std::string_view credential) = 0;
   virtual void disconnect() = 0;
@@ -63,7 +72,7 @@ class IRadioAudioSink {
  public:
   virtual ~IRadioAudioSink() = default;
   [[nodiscard]] virtual bool beginTransmitAudio(
-      TransmitEnvironment environment, double maximumPowerWatts) = 0;
+      TransmitEnvironment environment) = 0;
   [[nodiscard]] virtual bool sendTransmitAudio(
       TransmitEnvironment environment,
       std::span<const std::uint8_t> packet) = 0;

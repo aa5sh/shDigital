@@ -45,6 +45,26 @@ void putText(Bytes& out, std::size_t at, std::size_t maximum,
 }
 }  // namespace
 
+Bytes NetworkPacketCodec::transmitAudioPacket(
+    const std::span<const std::int16_t> samples, const std::uint16_t sequence,
+    const std::uint16_t audioSequence, const std::uint32_t senderId,
+    const std::uint32_t receiverId) {
+  if (samples.size() != transmitSamplesPerPacket) return {};
+  constexpr std::size_t headerSize = 24;
+  const auto payloadSize = samples.size() * 2;
+  Bytes packet(headerSize + payloadSize);
+  putLe32(packet, 0, static_cast<std::uint32_t>(packet.size()));
+  putLe16(packet, 6, sequence);
+  putLe32(packet, 8, senderId);
+  putLe32(packet, 12, receiverId);
+  putLe16(packet, 16, 0x0080);  // Icom transmit LPCM identifier.
+  putBe16(packet, 18, audioSequence);
+  putBe16(packet, 22, static_cast<std::uint16_t>(payloadSize));
+  for (std::size_t i = 0; i < samples.size(); ++i)
+    putLe16(packet, headerSize + i * 2, static_cast<std::uint16_t>(samples[i]));
+  return packet;
+}
+
 Bytes NetworkPacketCodec::controlPacket(const std::uint16_t type,
                                         const std::uint16_t sequence,
                                         const std::uint32_t senderId,
@@ -133,6 +153,23 @@ Bytes NetworkPacketCodec::receiveStreamRequest(
   putBe32(packet, 128, audioLocalPort);
   putBe32(packet, 132, 0);
   packet[136] = 1;
+  return packet;
+}
+
+Bytes NetworkPacketCodec::transmitStreamRequest(
+    const std::string_view username, const std::string_view deviceName,
+    const std::span<const std::uint8_t> identity, const std::uint16_t sequence,
+    const std::uint16_t innerSequence, const std::uint16_t tokenRequest,
+    const std::uint32_t token, const std::uint16_t civLocalPort,
+    const std::uint16_t audioLocalPort, const std::uint32_t senderId,
+    const std::uint32_t receiverId) {
+  auto packet = receiveStreamRequest(username, deviceName, identity, sequence,
+      innerSequence, tokenRequest, token, civLocalPort, audioLocalPort, senderId, receiverId);
+  if (packet.empty()) return {};
+  packet[113] = 1;
+  packet[115] = lpcm16Codec;
+  putBe32(packet, 120, 12'000);
+  putBe32(packet, 132, transmitBufferMilliseconds);
   return packet;
 }
 

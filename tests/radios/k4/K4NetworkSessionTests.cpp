@@ -35,7 +35,7 @@ class K4NetworkSessionTests : public QObject {
     const auto& ic705 = registry.descriptor("icom.ic705");
     QVERIFY(ic705.capabilities().receivers.size() == 1);
     QVERIFY(!ic705.capabilities().hasReceiver("sub"));
-    QVERIFY(!ic705.capabilities().networkTxAudio);
+    QVERIFY(ic705.capabilities().networkTxAudio);
     QVERIFY(ic705.capabilities().txCalibration ==
             shdigi::TxCalibrationKind::liveRfMinimumAlc);
   }
@@ -133,7 +133,7 @@ class K4NetworkSessionTests : public QObject {
         sawSubDisable |= commandText(payload) == "SB0;";
     QVERIFY(sawSubDisable);
     QVERIFY(!audioSink.beginTransmitAudio(
-        shdigi::TransmitEnvironment::noRfTest, 0.0));
+        shdigi::TransmitEnvironment::noRfTest));
 
     shdigi::k4::Bytes safetyPayload{0, 0, 0};
     const QByteArray safetyReplies("TS1;PC000L;TQ0;");
@@ -159,7 +159,7 @@ class K4NetworkSessionTests : public QObject {
     QVERIFY(sawZeroPower);
     QVERIFY(sawReceiveState);
     QVERIFY(audioSink.beginTransmitAudio(
-        shdigi::TransmitEnvironment::noRfTest, 0.0));
+        shdigi::TransmitEnvironment::noRfTest));
 
     shdigi::k4::Bytes audioPayload{1, 1, 7, 3, 0xd0, 0x02, 0};
     audioPayload.insert(audioPayload.end(), 20, 0x55);
@@ -214,7 +214,7 @@ class K4NetworkSessionTests : public QObject {
     QVERIFY(sawReceive);
 
     shdigi::k4::Bytes airSafetyPayload{0, 0, 0};
-    const QByteArray airSafetyReplies("TS0;PC050L;TQ0;");
+    const QByteArray airSafetyReplies("TS0;PC200H;TQ0;");
     airSafetyPayload.insert(airSafetyPayload.end(), airSafetyReplies.begin(),
                             airSafetyReplies.end());
     const auto airSafetyFrame =
@@ -223,7 +223,16 @@ class K4NetworkSessionTests : public QObject {
                 static_cast<qint64>(airSafetyFrame.size()));
     peer->flush();
     QTRY_VERIFY_WITH_TIMEOUT(catSpy.count() >= 7, 1000);
-    QVERIFY(session.beginOnAirAudioStream(5.0));
+    QVERIFY(session.beginOnAirAudioStream());
+    QVERIFY(session.sendOnAirAudioPacket(audioFrame));
+    shdigi::k4::Bytes changedPower{0, 0, 0};
+    const QByteArray powerReply("PC300H;");
+    changedPower.insert(changedPower.end(), powerReply.begin(), powerReply.end());
+    const auto changedFrame = shdigi::k4::FrameCodec::encode(changedPower);
+    const auto beforePowerReply = catSpy.count();
+    peer->write(reinterpret_cast<const char*>(changedFrame.data()), changedFrame.size());
+    peer->flush();
+    QTRY_VERIFY(catSpy.count() > beforePowerReply);
     QVERIFY(session.sendOnAirAudioPacket(audioFrame));
     session.endBenchAudioStream();
     QTRY_VERIFY_WITH_TIMEOUT(peer->bytesAvailable() >= completeStreamBytes,

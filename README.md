@@ -1,8 +1,10 @@
 # shDigital
 
 shDigital is a Qt 6 desktop application for FT8/FT4 operation with Elecraft K4
-radios. It includes native decoding, dual-receiver audio handling, logging,
-country lookup, and WSJT-X UDP reporting.
+radios and Icom IC-705 network receive and shared automatic QSO sequencing. It
+includes native decoding, dual-receiver audio handling, logging, country lookup,
+and WSJT-X UDP reporting. See [IC-705 hardware testing](docs/IC705_RECEIVE_TEST.md)
+for the transmit test procedure. RF power is selected on the radio by the operator.
 
 ## Requirements
 
@@ -32,6 +34,18 @@ Homebrew Qt installation:
 ```bash
 cmake --preset macos-app -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
 ```
+
+If configuration reports a missing `/usr/bin/ninja`, the build directory contains
+a cache from another environment. Reconfigure with a fresh cache and the local
+Homebrew Ninja executable:
+
+```bash
+cmake --fresh --preset macos-app \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" \
+  -DCMAKE_MAKE_PROGRAM="$(brew --prefix ninja)/bin/ninja"
+```
+
+Keep build directories separate when switching between macOS and Linux.
 
 Build the application and test executables:
 

@@ -29,6 +29,10 @@ class CivCodec {
                                         std::uint8_t command,
                                         std::span<const std::uint8_t> data = {});
   [[nodiscard]] static Bytes frequencyQuery(std::uint8_t destination);
+  [[nodiscard]] static Bytes transmitStateQuery(std::uint8_t destination);
+  [[nodiscard]] static Bytes splitQuery(std::uint8_t destination);
+  [[nodiscard]] static Bytes configuredPowerQuery(std::uint8_t destination);
+  [[nodiscard]] static Bytes dataInputQuery(std::uint8_t destination);
   [[nodiscard]] static Bytes modeQuery(std::uint8_t destination);
   [[nodiscard]] static Bytes dataModeQuery(std::uint8_t destination);
   [[nodiscard]] static Bytes meterQuery(std::uint8_t destination,
@@ -37,6 +41,11 @@ class CivCodec {
                                              std::size_t byteCount = 5);
   [[nodiscard]] static std::optional<std::uint64_t> decodeFrequency(
       std::span<const std::uint8_t> data);
+  [[nodiscard]] static std::optional<double> ic705SignalDbAboveS9(int raw);
+  [[nodiscard]] static std::optional<double> ic705ConfiguredPowerWatts(int raw);
+  [[nodiscard]] static std::optional<double> ic705Swr(int raw);
+  [[nodiscard]] static std::optional<double> ic705AlcFraction(int raw);
+  [[nodiscard]] static std::optional<double> ic705ForwardPowerWatts(int raw);
   [[nodiscard]] static std::optional<int> decodeMeterValue(
       std::span<const std::uint8_t> data);
 

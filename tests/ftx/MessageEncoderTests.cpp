@@ -61,6 +61,13 @@ int main() {
   require(!shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8,
                                       "BAD MESSAGE").succeeded(),
           "unsupported messages must fail closed");
+  for (const auto mode : {shdigi::DigitalMode::ft8, shdigi::DigitalMode::ft4}) {
+    for (const auto message : {"", "   ", "\t\n"}) {
+      const auto empty = shdigi::ftx::encodeMessage(mode, message);
+      require(!empty.succeeded() && !empty.error.empty() && empty.tones.empty(),
+              "empty messages must fail encoding before payload authorization");
+    }
+  }
   std::cout << "shdigi_ftx_message_tests: PASS\n";
   return EXIT_SUCCESS;
 }

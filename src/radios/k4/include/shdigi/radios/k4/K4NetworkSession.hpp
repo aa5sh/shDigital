@@ -36,8 +36,7 @@ class NetworkSession final : public RadioEventSource, public IRadioControl,
   [[nodiscard]] bool sendGuardedControl(std::string_view command) override;
   [[nodiscard]] bool prepareTransmitEnvironment(
       TransmitEnvironment environment) override;
-  [[nodiscard]] bool beginTransmitAudio(TransmitEnvironment environment,
-                                        double maximumPowerWatts) override;
+  [[nodiscard]] bool beginTransmitAudio(TransmitEnvironment environment) override;
   [[nodiscard]] bool sendTransmitAudio(
       TransmitEnvironment environment,
       std::span<const std::uint8_t> packet) override;
@@ -51,7 +50,7 @@ class NetworkSession final : public RadioEventSource, public IRadioControl,
   [[nodiscard]] bool requestOnAirMode();
   [[nodiscard]] bool beginBenchAudioStream();
   [[nodiscard]] bool sendBenchAudioPacket(std::span<const std::uint8_t> packet);
-  [[nodiscard]] bool beginOnAirAudioStream(double maximumPowerWatts);
+  [[nodiscard]] bool beginOnAirAudioStream();
   [[nodiscard]] bool sendOnAirAudioPacket(std::span<const std::uint8_t> packet);
   void endBenchAudioStream();
 
@@ -92,7 +91,6 @@ class NetworkSession final : public RadioEventSource, public IRadioControl,
   int connectionRetryCount_{0};
   bool benchAudioActive_{false};
   bool onAirAudioActive_{false};
-  double onAirAuthorizedPowerWatts_{};
   bool observedTestMode_{false};
   bool observedTransmitting_{false};
   double observedPowerWatts_{-1.0};

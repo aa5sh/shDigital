@@ -158,7 +158,6 @@ int main() {
       .payloadReady = true,
       .powerFresh = true,
       .powerWatts = 10,
-      .maximumPowerWatts = 20,
       .route = subFt4};
   shdigi::TxSafetyArbiter arbiter;
   require(arbiter.arm(safe), "all guards must permit explicit arming");
@@ -196,11 +195,11 @@ int main() {
           "an externally keyed radio must never arm a new stream");
 
   auto highPower = safe;
-  highPower.powerWatts = 30;
-  require(!arbiter.arm(highPower) &&
-              arbiter.failures().front() ==
-                  shdigi::TxGuardFailure::excessivePower,
-          "power above the operator limit must fail closed");
+  highPower.powerWatts = 1500;
+  require(arbiter.arm(highPower), "operator-selected RF power must not be capped by the app");
+  highPower.powerFresh = false;
+  shdigi::TxSafetyArbiter stalePower;
+  require(!stalePower.arm(highPower), "removing caps must retain stale telemetry checks");
 
   std::cout << "shdigi_core_tests: PASS\n";
   return EXIT_SUCCESS;

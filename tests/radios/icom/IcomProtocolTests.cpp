@@ -2,6 +2,7 @@
 #include "shdigi/radios/icom/IcomCivCodec.hpp"
 #include "shdigi/radios/icom/IcomNetworkPacketCodec.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -18,6 +19,54 @@ int main() {
   using shdigi::icom::Bytes;
   using shdigi::icom::CivCodec;
   using shdigi::icom::NetworkPacketCodec;
+  require(CivCodec::ic705Swr(48) == 1.5 && CivCodec::ic705Swr(80) == 2.0 &&
+              CivCodec::ic705Swr(100) == 2.5 && CivCodec::ic705Swr(255) == 6.0,
+          "SWR must interpolate IC-705 calibration points");
+  require(CivCodec::ic705AlcFraction(0) == 0 && CivCodec::ic705AlcFraction(120) == 1.0 &&
+              CivCodec::ic705ForwardPowerWatts(143) == 5.0 &&
+              CivCodec::ic705ForwardPowerWatts(213) == 10.0,
+          "ALC and forward power must use independent IC-705 meter scales");
+  require(!CivCodec::ic705Swr(-1) && !CivCodec::ic705AlcFraction(256) &&
+              !CivCodec::ic705ForwardPowerWatts(256), "invalid meter values must be rejected");
+  require(CivCodec::ic705ConfiguredPowerWatts(0) == 0.0 &&
+              CivCodec::ic705ConfiguredPowerWatts(127) == 5.0 &&
+              CivCodec::ic705ConfiguredPowerWatts(128) == 5.0 &&
+              CivCodec::ic705ConfiguredPowerWatts(129) == 5.1 &&
+              CivCodec::ic705ConfiguredPowerWatts(255) == 10.0,
+          "IC-705 power must use its fixed 10 W scale and displayed percent quantization");
+  require(!CivCodec::ic705ConfiguredPowerWatts(-1) &&
+              !CivCodec::ic705ConfiguredPowerWatts(256),
+          "invalid power levels must not produce watts");
+  require(CivCodec::configuredPowerQuery(0xa4) == Bytes{0xfe,0xfe,0xa4,0xe0,0x14,0x0a,0xfd},
+          "configured power query must contain no setter value");
+  require(CivCodec::dataInputQuery(0xa6) == Bytes{0xfe,0xfe,0xa6,0xe0,0x1a,0x05,0x01,0x19,0xfd},
+          "IC-705 DATA input query must use its model-specific menu address");
+
+  std::array<std::int16_t, NetworkPacketCodec::transmitSamplesPerPacket> pcm{};
+  pcm[0] = -32768; pcm[1] = -1; pcm[2] = 32767; pcm[3] = 0x1234;
+  const auto audio = NetworkPacketCodec::transmitAudioPacket(
+      pcm, 0xabcd, 0xffff, 0x12345678, 0x90abcdef);
+  const Bytes audioHeader{0xf8, 0x01, 0, 0, 0, 0, 0xcd, 0xab,
+      0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, 0x90,
+      0x80, 0, 0xff, 0xff, 0, 0, 0x01, 0xe0};
+  require(audio.size() == 504 &&
+              Bytes(audio.begin(), audio.begin() + 24) == audioHeader,
+          "TX audio header must preserve mixed endian sequences, IDs and length");
+  require(Bytes(audio.begin() + 24, audio.begin() + 32) ==
+              Bytes{0, 0x80, 0xff, 0xff, 0xff, 0x7f, 0x34, 0x12},
+          "TX LPCM must encode signed sample extremes in little endian order");
+  require(std::all_of(audio.begin() + 32, audio.end(), [](auto b) { return b == 0; }),
+          "TX silence must remain zero throughout the payload");
+  require(NetworkPacketCodec::transmitAudioPacket({}, 0, 0, 1, 2).empty() &&
+              NetworkPacketCodec::transmitAudioPacket(
+                  std::span(pcm).first(239), 0, 0, 1, 2).empty(),
+          "TX encoder must reject empty and incomplete audio frames");
+  const std::array<std::int16_t, 241> oversizedPcm{};
+  require(NetworkPacketCodec::transmitAudioPacket(oversizedPcm, 0, 0, 1, 2).empty(),
+          "TX encoder must reject oversized frames instead of truncating audio");
+  require(NetworkPacketCodec::bigEndian16(
+              NetworkPacketCodec::transmitAudioPacket(pcm, 0, 0, 1, 2), 18) == 0,
+          "TX audio sequence must support rollover to zero");
 
   const Bytes ft8Frequency{0x00, 0x40, 0x07, 0x14, 0x00};
   require(CivCodec::encodeFrequency(14'074'000) == ft8Frequency,
@@ -32,11 +81,34 @@ int main() {
               !CivCodec::decodeMeterValue(Bytes{0x0a, 0x00}),
           "out-of-range and non-decimal meter values must be rejected");
 
+  require(CivCodec::ic705SignalDbAboveS9(0) == -54.0 &&
+              CivCodec::ic705SignalDbAboveS9(10) == -48.0 &&
+              CivCodec::ic705SignalDbAboveS9(60) == -24.0 &&
+              CivCodec::ic705SignalDbAboveS9(90) == -12.0 &&
+              CivCodec::ic705SignalDbAboveS9(120) == 0.0 &&
+              CivCodec::ic705SignalDbAboveS9(241) == 64.0,
+          "IC-705 calibration must map raw 90 to S7 and raw 120 to S9");
+  require(CivCodec::ic705SignalDbAboveS9(75) == -18.0 &&
+              CivCodec::ic705SignalDbAboveS9(255) == 64.0 &&
+              !CivCodec::ic705SignalDbAboveS9(-1) &&
+              !CivCodec::ic705SignalDbAboveS9(256),
+          "IC-705 meter calibration must interpolate, saturate, and reject invalid input");
+  for (int raw = 1; raw <= 255; ++raw)
+    require(*CivCodec::ic705SignalDbAboveS9(raw) >= *CivCodec::ic705SignalDbAboveS9(raw - 1),
+            "IC-705 signal calibration must be monotonic");
+
   const auto frequencyQuery = CivCodec::frequencyQuery(
       shdigi::icom::ic705Address);
   require(frequencyQuery ==
               Bytes{0xfe, 0xfe, 0xa4, 0xe0, 0x03, 0xfd},
           "IC-705 frequency query must have the correct CI-V addresses");
+
+  require(CivCodec::transmitStateQuery(shdigi::icom::ic705Address) ==
+              Bytes{0xfe, 0xfe, 0xa4, 0xe0, 0x1c, 0x00, 0xfd},
+          "PTT polling must only query state, never set PTT");
+  require(CivCodec::splitQuery(shdigi::icom::ic705Address) ==
+              Bytes{0xfe, 0xfe, 0xa4, 0xe0, 0x0f, 0xfd},
+          "split polling must only query state");
 
   CivCodec fragmented;
   const Bytes noiseAndFragment{0x91, 0xfe, 0xfe, 0xe0};
@@ -103,6 +175,20 @@ int main() {
               "user", "IC-705", std::array<std::uint8_t, 15>{},
               0, 0, 0, 0, 50002, 50003, 0, 0).empty(),
           "stream request must reject a malformed radio identity");
+  auto expectedTxStream = stream;
+  expectedTxStream[113] = 1;
+  expectedTxStream[115] = NetworkPacketCodec::lpcm16Codec;
+  expectedTxStream[122] = 0x2e;
+  expectedTxStream[123] = 0xe0;
+  expectedTxStream[135] = 150;
+  require(NetworkPacketCodec::transmitStreamRequest(
+              "user", "IC-705", identity, 8, 0x2345, 0x6789, 0x10203040,
+              50002, 50003, 0x11223344, 0x55667788) == expectedTxStream,
+          "TX negotiation must request 12 kHz LPCM while preserving RX and authentication");
+  require(NetworkPacketCodec::transmitStreamRequest(
+              "user", "IC-705", std::array<std::uint8_t, 15>{},
+              0, 0, 0, 0, 50002, 50003, 0, 0).empty(),
+          "TX negotiation must reject malformed radio identity");
 
   std::cout << "shdigi_icom_protocol_tests: PASS\n";
   return EXIT_SUCCESS;

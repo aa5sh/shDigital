@@ -23,9 +23,6 @@ std::vector<TxGuardFailure> evaluateTxGuards(
       snapshot.route.audioFrequencyHz > 2'950)
     failures.push_back(TxGuardFailure::invalidAudioFrequency);
   if (!snapshot.powerFresh) failures.push_back(TxGuardFailure::stalePower);
-  if (snapshot.powerFresh &&
-      snapshot.powerWatts > snapshot.maximumPowerWatts)
-    failures.push_back(TxGuardFailure::excessivePower);
   return failures;
 }
 
@@ -40,7 +37,6 @@ std::string txGuardFailureText(const TxGuardFailure failure) {
     case TxGuardFailure::invalidDialFrequency: return "dial frequency invalid";
     case TxGuardFailure::invalidAudioFrequency: return "audio frequency outside passband";
     case TxGuardFailure::stalePower: return "power telemetry stale";
-    case TxGuardFailure::excessivePower: return "configured power exceeds limit";
   }
   return "unknown TX guard";
 }

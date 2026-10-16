@@ -13,6 +13,15 @@ target_link_libraries(shdigi_k4_protocol_tests PRIVATE shdigi_radio_k4)
 add_test(NAME shdigi_k4_protocol_tests COMMAND shdigi_k4_protocol_tests)
 
 if(TARGET shdigi_radio_icom)
+  add_executable(shdigi_icom_tx_readback_tests radios/icom/IcomTxReadbackTests.cpp)
+  target_link_libraries(shdigi_icom_tx_readback_tests PRIVATE shdigi_radio_icom)
+  add_test(NAME shdigi_icom_tx_readback_tests COMMAND shdigi_icom_tx_readback_tests)
+  add_executable(shdigi_icom_tx_session_tests radios/icom/IcomTxSessionGuardTests.cpp)
+  target_link_libraries(shdigi_icom_tx_session_tests PRIVATE shdigi_radio_icom)
+  add_test(NAME shdigi_icom_tx_session_tests COMMAND shdigi_icom_tx_session_tests)
+  add_executable(shdigi_icom_tx_audio_tests radios/icom/IcomTxAudioStreamTests.cpp)
+  target_link_libraries(shdigi_icom_tx_audio_tests PRIVATE shdigi_radio_icom shdigi_ftx)
+  add_test(NAME shdigi_icom_tx_audio_tests COMMAND shdigi_icom_tx_audio_tests)
   add_executable(shdigi_icom_protocol_tests
     radios/icom/IcomProtocolTests.cpp)
   target_link_libraries(shdigi_icom_protocol_tests PRIVATE shdigi_radio_icom)
@@ -32,6 +41,14 @@ if(TARGET shdigi_radio_k4_audio)
 endif()
 
 if(TARGET shdigi_radio_k4_qt)
+  add_executable(shdigi_ic705_transmit_tests radios/icom/IC705TransmitSessionTests.cpp)
+  target_link_libraries(shdigi_ic705_transmit_tests PRIVATE
+    shdigi_radio_k4_qt Qt6::Test Qt6::Network)
+  add_test(NAME shdigi_ic705_transmit_tests COMMAND shdigi_ic705_transmit_tests)
+  add_executable(shdigi_ic705_network_tests radios/icom/IC705NetworkSessionTests.cpp)
+  target_link_libraries(shdigi_ic705_network_tests PRIVATE
+    shdigi_radio_k4_qt Qt6::Test Qt6::Network)
+  add_test(NAME shdigi_ic705_network_tests COMMAND shdigi_ic705_network_tests)
   add_executable(shdigi_k4_network_tests radios/k4/K4NetworkSessionTests.cpp)
   target_link_libraries(shdigi_k4_network_tests PRIVATE
     shdigi_radio_k4_qt Qt6::Test Qt6::Network)

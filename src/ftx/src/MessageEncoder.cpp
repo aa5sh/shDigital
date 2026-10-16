@@ -303,8 +303,11 @@ EncodedMessage encodeMessage(const DigitalMode mode,
                         .tones = {},
                         .error = {}};
   std::vector<std::uint8_t> packed;
-  if (result.normalizedMessage.empty() ||
-      !packStandard77(result.normalizedMessage, packed, result.error)) return result;
+  if (result.normalizedMessage.empty()) {
+    result.error = "Select a nonempty transmit message.";
+    return result;
+  }
+  if (!packStandard77(result.normalizedMessage, packed, result.error)) return result;
   result.tones = makeTones(mode, codeword(std::move(packed),
                                           mode == DigitalMode::ft4));
   if (result.tones.size() != (mode == DigitalMode::ft4 ? 103U : 79U)) {

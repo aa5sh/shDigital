@@ -19,6 +19,7 @@
 #include <QStringList>
 #include <QVariantList>
 #include <QTimer>
+#include <QElapsedTimer>
 
 #include <future>
 #include <memory>
@@ -43,6 +44,7 @@ class AppController final : public QObject {
   Q_PROPERTY(bool connected READ connected NOTIFY connectionStateChanged)
   Q_PROPERTY(QString mainFrequency READ mainFrequency NOTIFY radioStateChanged)
   Q_PROPERTY(QString subFrequency READ subFrequency NOTIFY radioStateChanged)
+  Q_PROPERTY(QString radioOperationStatus READ radioOperationStatus NOTIFY radioStateChanged)
   Q_PROPERTY(QString mainRadioMode READ mainRadioMode NOTIFY radioStateChanged)
   Q_PROPERTY(QString subRadioMode READ subRadioMode NOTIFY radioStateChanged)
   Q_PROPERTY(int audioPackets READ audioPackets NOTIFY streamHealthChanged)
@@ -75,6 +77,9 @@ class AppController final : public QObject {
   Q_PROPERTY(bool benchConfirmed READ benchConfirmed NOTIFY benchSafetyChanged)
   Q_PROPERTY(bool benchTransmitRunning READ benchTransmitRunning NOTIFY txPreviewChanged)
   Q_PROPERTY(int txAudioLevel READ txAudioLevel NOTIFY txAudioLevelChanged)
+  Q_PROPERTY(int ic705AlcLimit READ ic705AlcLimit NOTIFY txAudioLevelChanged)
+  Q_PROPERTY(bool ic705ManualLevelTest READ ic705ManualLevelTest NOTIFY txPreviewChanged)
+  Q_PROPERTY(QString txFeedbackStatus READ txFeedbackStatus NOTIFY displayChanged)
   Q_PROPERTY(QString txAlcStatus READ txAlcStatus NOTIFY txAudioLevelChanged)
   Q_PROPERTY(QString onAirSafetyStatus READ onAirSafetyStatus NOTIFY onAirSafetyChanged)
   Q_PROPERTY(bool onAirCanConfirm READ onAirCanConfirm NOTIFY onAirSafetyChanged)
@@ -91,7 +96,8 @@ class AppController final : public QObject {
 
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
   Q_PROPERTY(bool supportsSubReceiver READ supportsSubReceiver CONSTANT)
-  Q_PROPERTY(bool transmitSupported READ transmitSupported CONSTANT)
+  Q_PROPERTY(bool ic705LevelTestAvailable READ ic705LevelTestAvailable CONSTANT)
+  Q_PROPERTY(bool transmitSupported READ transmitSupported NOTIFY connectionStateChanged)
   Q_PROPERTY(QVariantList mainMeterBars READ mainMeterBars NOTIFY displayChanged)
   Q_PROPERTY(QVariantList subMeterBars READ subMeterBars NOTIFY displayChanged)
   Q_PROPERTY(QString mainMeter READ mainMeter NOTIFY displayChanged)
@@ -120,13 +126,13 @@ class AppController final : public QObject {
   bool supportsSubReceiver() const {
     return radioAdapter_.capabilities().hasReceiver("sub");
   }
-  bool transmitSupported() const {
-    return radioAdapter_.capabilities().networkTxAudio;
-  }
+  bool ic705LevelTestAvailable() const { return radioAdapter_.id() == "icom.ic705"; }
+  bool transmitSupported() const;
   void setSubEnabled(bool enabled);
   QString mainMeter() const { return meterText(true); }
   QString subMeter() const { return meterText(false); }
-  explicit AppController(QObject* parent = nullptr, const QString& databasePath = {});
+  explicit AppController(QObject* parent = nullptr, const QString& databasePath = {},
+                         std::unique_ptr<shdigi::RadioEventSource> session = {});
   ~AppController() override;
 
   [[nodiscard]] QString savedHost() const;
@@ -136,6 +142,7 @@ class AppController final : public QObject {
   [[nodiscard]] bool connected() const;
   [[nodiscard]] QString mainFrequency() const { return mainFrequency_; }
   [[nodiscard]] QString subFrequency() const { return subFrequency_; }
+  [[nodiscard]] QString radioOperationStatus() const;
   [[nodiscard]] QString mainRadioMode() const { return mainRadioMode_; }
   [[nodiscard]] QString subRadioMode() const { return subRadioMode_; }
   [[nodiscard]] int audioPackets() const { return audioPackets_; }
@@ -165,6 +172,11 @@ class AppController final : public QObject {
   [[nodiscard]] bool benchConfirmed() const;
   [[nodiscard]] bool benchTransmitRunning() const { return txBenchPhysical_; }
   [[nodiscard]] int txAudioLevel() const { return txAudioLevelPercent_; }
+  [[nodiscard]] int ic705AlcLimit() const { return ic705AlcLimitPercent_; }
+  [[nodiscard]] bool ic705ManualLevelTest() const {
+    return ic705Transmission_ && ic705Transmission_->calibration && !ic705Transmission_->autoFind && !ic705Transmission_->cancelled;
+  }
+  [[nodiscard]] QString txFeedbackStatus() const;
   [[nodiscard]] QString txAlcStatus() const;
   [[nodiscard]] QString onAirSafetyStatus() const;
   [[nodiscard]] bool onAirCanConfirm() const;
@@ -208,6 +220,7 @@ class AppController final : public QObject {
   Q_INVOKABLE void prepareOnAir();
   Q_INVOKABLE void confirmOnAir();
   Q_INVOKABLE void startTxWorkflow();
+  Q_INVOKABLE void startIC705Calibration(int alcLimitPercent = 0, bool autoFind = true);
   Q_INVOKABLE void clearDecodes();
 
  signals:
@@ -235,7 +248,11 @@ class AppController final : public QObject {
   void operatingSettingsChanged();
 
  private:
+  static std::optional<quint64> defaultDialFrequency(
+      quint64 currentHz, shdigi::DigitalMode mode);
+  void retuneForDecodeMode(bool mainReceiver);
   QString meterText(bool mainReceiver) const;
+  QString lastRadioOperationStatus_;
   QVariantList meterBars(bool mainReceiver) const;
   void updateSpectrum(bool mainReceiver, const std::vector<float>& samples);
   QString mainDecodeTiming_{"M —"}, subDecodeTiming_{"S —"};
@@ -243,7 +260,10 @@ class AppController final : public QObject {
   QString subDecodeTimingDetail_{"Sub: no completed decode"};
   bool subEnabled_{true};
   int signalMain_{-1}, signalSub_{-1}, liveAlc_{-1};
+  std::optional<double> mainSignalDbAboveS9_, subSignalDbAboveS9_;
   double livePower_{-1}, liveSwr_{-1};
+  std::optional<double> ic705Alc_, ic705Swr_, ic705ForwardPower_;
+  qint64 ic705AlcAt_{}, ic705SwrAt_{}, ic705ForwardPowerAt_{};
   qint64 mainSpectrumAt_{}, subSpectrumAt_{}, mainMeterAt_{}, subMeterAt_{}, txMeterAt_{};
   std::vector<float> mainSpectrumSamples_, subSpectrumSamples_;
   struct PendingDecode {
@@ -258,6 +278,8 @@ class AppController final : public QObject {
   static QString formatFrequency(const QString& digits);
   void handleTelemetry(const shdigi::RadioTelemetryUpdate& update);
   void pollDecodes();
+  shdigi::ReceiverId decodeReceiverId(bool main) const;
+  void completeQsoTransmission(int messageIndex, qint64 slotStart);
   void processQsoReceiveBatch(const shdigi::DecodeBatch& batch);
   void resetSessionData();
   [[nodiscard]] QString targetCall(const shdigi::DecodedMessage& message) const;
@@ -279,10 +301,10 @@ class AppController final : public QObject {
   void captureQsoReply(const QString& message);
   void noteQsoTransmissionStarted(qint64 milliseconds);
   shdigi::AsyncDecoder decoder_{2, 6};
-  shdigi::K4DualDecodePipeline pipeline_{decoder_};
   shdigi::RadioAdapterRegistry radioRegistry_;
   std::string selectedAdapterId_;
   const shdigi::IRadioAdapterDescriptor& radioAdapter_;
+  shdigi::K4DualDecodePipeline pipeline_{decoder_, decodeReceiverId(true), decodeReceiverId(false)};
   std::unique_ptr<shdigi::RadioEventSource> radioSession_;
   shdigi::IRadioControl& radioControl_;
   shdigi::IRadioAudioSink& radioAudioSink_;
@@ -324,6 +346,30 @@ class AppController final : public QObject {
   QStringList qsoMessages_;
   int qsoMessageIndex_{-1};
   shdigi::QsoSequencer qsoSequencer_;
+  void startIC705Transmission(bool calibration = false, bool autoFind = true);
+  void updateIC705Transmission();
+  struct IC705Transmission {
+    shdigi::TxSequencePlan plan;
+    shdigi::TxSafetySnapshot safety;
+    std::vector<float> samples;
+    QElapsedTimer clock;
+    qint64 epochBaseline{};
+    bool started{}, cancelled{}, partialStart{}, loggedStart{};
+    int messageIndex{};
+    bool calibration{}, calibrationReached{}, autoFind{true}, plateauChecking{};
+    int calibrationLevel{5};
+    qint64 calibrationStepAt{}, calibrationFeedbackAt{};
+    std::vector<double> calibrationStepPower;
+    std::vector<std::pair<int, double>> calibrationMeasurements;
+    double plateauReferencePower{};
+    double calibrationTargetWatts{}, calibrationPowerWatts{}, calibrationPeakPowerWatts{}, calibrationPeakAlc{};
+    QString calibrationResult;
+  };
+  std::optional<IC705Transmission> ic705Transmission_;
+  QString ic705TxStatus_;
+  int ic705AlcLimitPercent_{10};
+  double ic705CalibratedTargetWatts_{};
+  double ic705CalibratedPowerWatts_{};
   shdigi::DryRunTxSequencer txPreview_;
   std::vector<float> txPreviewWaveform_;
   std::vector<shdigi::k4::TxAudioPacket> txPreviewPackets_;
@@ -344,6 +390,10 @@ class AppController final : public QObject {
   qint64 routeTelemetryMilliseconds_{};
   qint64 txTelemetryMilliseconds_{};
   qint64 powerTelemetryMilliseconds_{};
+  std::optional<int> configuredPowerLevel_;
+  std::optional<bool> dataModeNetworkInput_;
+  qint64 powerLevelAt_{}, dataInputAt_{};
+  QString lastTxWorkflowStatus_;
   bool radioTransmitting_{};
   std::uint32_t powerWatts_{};
   double exactPowerWatts_{};

@@ -1,46 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shdigi/radios/icom/IC705Adapter.hpp"
+#include "shdigi/radios/icom/IcomCivCodec.hpp"
+#include <array>
 
 namespace shdigi::icom {
-namespace {
-class ReceiveOnlySession final : public RadioEventSource,
-                                 public IRadioControl,
-                                 public IRadioAudioSink {
- public:
-  using RadioEventSource::RadioEventSource;
-  [[nodiscard]] RadioConnectionState connectionState() const noexcept override {
-    return state_;
-  }
-  void connectNetwork(std::string_view, std::uint16_t,
-                      std::string_view) override {
-    state_ = RadioConnectionState::error;
-    emit connectionStateChanged(state_);
-    emit failure(QStringLiteral(
-        "IC-705 network transport is receive-only scaffolding and is not connected yet."));
-  }
-  void disconnect() override {
-    state_ = RadioConnectionState::disconnected;
-    emit connectionStateChanged(state_);
-  }
-  [[nodiscard]] bool setSecondaryReceiverEnabled(bool) override { return false; }
-  [[nodiscard]] bool sendGuardedControl(std::string_view) override { return false; }
-  [[nodiscard]] bool prepareTransmitEnvironment(TransmitEnvironment) override {
-    return false;
-  }
-  [[nodiscard]] bool beginTransmitAudio(TransmitEnvironment, double) override {
-    return false;
-  }
-  [[nodiscard]] bool sendTransmitAudio(
-      TransmitEnvironment, std::span<const std::uint8_t>) override {
-    return false;
-  }
-  void endTransmitAudio() override {}
-
- private:
-  RadioConnectionState state_{RadioConnectionState::disconnected};
-};
-}  // namespace
-
 std::string_view IC705AdapterDescriptor::id() const noexcept {
   return "icom.ic705";
 }
@@ -53,10 +16,10 @@ const RadioCapabilities& IC705AdapterDescriptor::capabilities() const noexcept {
   static const RadioCapabilities value{
       .receivers = {{.id = "main", .label = "Main", .role = ReceiverRole::main}},
       .independentReceiverTuning = false,
-      .networkRxAudio = false,
-      .networkTxAudio = false,
+      .networkRxAudio = true,
+      .networkTxAudio = true,
       .serialCat = false,
-      .meters = false,
+      .meters = true,
       .split = false,
       .fullDuplex = false,
       .voxTx = false,
@@ -75,17 +38,30 @@ bool IC705AdapterDescriptor::routeMatches(
 }
 
 RadioControlPlan IC705AdapterDescriptor::tuneReceiver(
-    std::string_view, std::uint64_t) const {
-  return {.error = "IC-705 CI-V tuning is not enabled"};
+    const std::string_view receiverId, const std::uint64_t frequencyHz) const {
+  if (receiverId != "main" || frequencyHz < 100'000 || frequencyHz > 500'000'000)
+    return {.error = "Invalid IC-705 receiver or frequency"};
+  const auto frame = CivCodec::buildFrame(
+      ic705Address, 0x05, CivCodec::encodeFrequency(frequencyHz));
+  const std::array<std::uint8_t, 2> usbFilter{0x01, 0x01};
+  const std::array<std::uint8_t, 3> dataFilter{0x06, 0x01, 0x01};
+  const auto mode = CivCodec::buildFrame(ic705Address, 0x06, usbFilter);
+  const auto data = CivCodec::buildFrame(ic705Address, 0x1a, dataFilter);
+  const auto query = CivCodec::frequencyQuery(ic705Address);
+  const auto modeQuery = CivCodec::modeQuery(ic705Address);
+  const auto dataQuery = CivCodec::dataModeQuery(ic705Address);
+  // Control plans contain adapter-native bytes, including embedded NULs.
+  return {.commands = {std::string(frame.begin(), frame.end()),
+                        std::string(mode.begin(), mode.end()),
+                        std::string(data.begin(), data.end())},
+          .confirmationQueries = {std::string(query.begin(), query.end()),
+                                  std::string(modeQuery.begin(), modeQuery.end()),
+                                  std::string(dataQuery.begin(), dataQuery.end())}};
 }
 
 const IC705AdapterDescriptor& ic705AdapterDescriptor() {
   static const IC705AdapterDescriptor descriptor;
   return descriptor;
-}
-
-std::unique_ptr<RadioEventSource> createIC705NetworkSession() {
-  return std::make_unique<ReceiveOnlySession>();
 }
 
 }  // namespace shdigi::icom

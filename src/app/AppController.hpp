@@ -306,8 +306,11 @@ class AppController final : public QObject {
   void completeQsoTransmission(int messageIndex, qint64 slotStart);
   void processQsoReceiveBatch(const shdigi::DecodeBatch& batch);
   void processAutoReplyBatch(const shdigi::DecodeBatch& batch);
+  bool targetBusy(bool mainReceiver, const QString& target,
+                  const shdigi::DecodeBatch* batch = nullptr) const;
   void selectStation(bool mainReceiver, const DecodeListModel::Selection& selected);
   void startCqCycle();
+  bool ensureTargetAvailable();
   void requestSelectedTransmission();
   void updateRequestedTransmission();
   void stopAutomaticOperation();

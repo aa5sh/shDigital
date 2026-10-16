@@ -41,6 +41,21 @@ bool qsoClosingMessage(const std::string& value) {
 }
 }  // namespace
 
+std::optional<std::string> QsoSequencer::targetActivity(
+    const std::string& text, const std::string& myCall, const std::string& target) {
+  const auto words = fields(text);
+  const auto dx = normalized(target);
+  if (dx.empty() || words.size() < 3) return std::nullopt;
+  if (words[0] == "CQ") {
+    // Both CQ CALL GRID and qualified CQ DX/CQ POTA CALL GRID.
+    if (words[1] == dx || (words.size() >= 4 && words[2] == dx)) return std::string{};
+    return std::nullopt;
+  }
+  if (words[1] != dx) return std::nullopt;
+  if (words[0] == normalized(myCall) || qsoClosingMessage(words[2])) return std::string{};
+  return words[0];
+}
+
 bool QsoSequencer::start(std::string myCall, std::string dxCall,
                          const int messageIndex) {
   reset();
@@ -154,15 +169,11 @@ std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
   // Standard FTx directed messages are "destination sender payload".  If
   // our target answers somebody else while we are retrying, yield the
   // frequency until that exchange closes rather than calling over it.
-  if (words[1] == dxCall_ && words[0] != myCall_) {
-    if (words[0] == "CQ") {
-      busyCall_.clear();
-    } else if (qsoClosingMessage(words[2])) {
-      if (busyCall_.empty() || busyCall_ == words[0]) busyCall_.clear();
-    } else {
-      busyCall_ = words[0];
-    }
-    return std::nullopt;
+  if (const auto activity = targetActivity(text, myCall_, dxCall_)) {
+    if (activity->empty() && qsoClosingMessage(words[2]) && words[0] != myCall_ &&
+        !busyCall_.empty() && busyCall_ != words[0]) return std::nullopt;
+    busyCall_ = *activity;
+    if (!busyCall_.empty() || words[0] == "CQ") return std::nullopt;
   }
   if (!directedToUs(words[0], words[1])) return std::nullopt;
   busyCall_.clear();
@@ -172,7 +183,7 @@ std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
     next = 2;
   else if (state_ == QsoSequenceState::waitingForRReport) {
     if (acknowledgedReport(response)) next = 3;
-    else if (signalReport(response)) next = 1;
+    else if (signalReport(response)) next = 2;
   } else if (state_ == QsoSequenceState::waitingForRoger) {
     if (response == "RRR" || response == "RR73" || response == "73") next = 4;
     else if (signalReport(response)) next = 2;

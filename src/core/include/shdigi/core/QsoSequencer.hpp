@@ -19,6 +19,10 @@ class QsoSequencer {
                            int messageIndex);
   [[nodiscard]] bool startCq(std::string myCall);
   [[nodiscard]] const std::string& targetCall() const noexcept { return dxCall_; }
+  // No value: another sender/unrecognized text. Empty: target is available;
+  // otherwise: target is addressing the returned station.
+  [[nodiscard]] static std::optional<std::string> targetActivity(
+      const std::string& text, const std::string& myCall, const std::string& target);
   void selectMessage(int messageIndex);
   [[nodiscard]] bool noteTransmitCompleted(int messageIndex,
                                            std::int64_t slotStartNanoseconds = 0);

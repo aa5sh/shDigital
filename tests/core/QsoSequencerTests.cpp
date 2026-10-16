@@ -105,6 +105,22 @@ void verifyAutomatic(std::int64_t period) {
   qso.reset();
   require(!qso.automatic(), "reset must not carry transmit authorization to a new contact");
 
+  require(qso.start("AA5SH", "K1ABC", 1), "report-first start");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(1, firstTx) &&
+              qso.observeDecode("AA5SH K1ABC R-08") == 3 &&
+              qso.nextAutomaticMessage() == 3 &&
+              qso.noteTransmitCompleted(3, firstTx + 2 * period) &&
+              !qso.nextAutomaticMessage(), "report-first exchange ends with one RR73");
+  require(qso.start("AA5SH", "K1ABC", 1), "simultaneous reports start");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(1, firstTx) &&
+              qso.observeDecode("AA5SH K1ABC -08") == 2 &&
+              qso.nextAutomaticMessage() == 2 &&
+              qso.noteTransmitCompleted(2, firstTx + 2 * period) &&
+              qso.observeDecode("AA5SH K1ABC RR73") == 4,
+          "plain report after our report advances to acknowledged report");
+
   require(qso.start("AA5SH", "K1ABC", 0), "busy-target sequence starts");
   qso.enableAutomatic(3);
   require(qso.noteTransmitCompleted(0, firstTx), "initial call completed");
@@ -116,10 +132,16 @@ void verifyAutomatic(std::int64_t period) {
   require(!qso.observeDecode("N0CALL W9XYZ 73") &&
               qso.pausedForOtherQso(),
           "an unrelated QSO must not resume retries");
+  require(!qso.observeDecode("N0CALL K1ABC 73") && qso.pausedForOtherQso(),
+          "closing to a different call must not release the busy target");
   require(!qso.observeDecode("W1XYZ K1ABC RR73") &&
               !qso.pausedForOtherQso() && qso.nextAutomaticMessage() == 0,
           "target closing the competing QSO resumes the pending call");
 
+  require(shdigi::QsoSequencer::targetActivity("CQ DX K1ABC FN20", "AA5SH", "K1ABC") == std::string{},
+          "qualified CQ identifies the actual sender");
+  require(shdigi::QsoSequencer::targetActivity("<W1XYZ> <K1ABC> R-07", "AA5SH", "K1ABC") == "W1XYZ",
+          "bracketed directed reports identify a busy target");
   qso.reset();
   require(qso.start("AA5SH", "K1ABC", 0), "CQ-resume sequence starts");
   qso.enableAutomatic(3);

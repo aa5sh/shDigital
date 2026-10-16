@@ -554,6 +554,64 @@ class DisplayTests : public QObject {
     QCOMPARE(waterfall.binCount(), 0);
   }
 
+  void busyTargetProtection_data() { automaticQsoScheduling_data(); }
+  void busyTargetProtection() {
+    QFETCH(bool, icom);
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    if (icom) {
+      QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+          {"id", "705"}, {"radioType", "Icom IC-705"}}});
+      QSettings().setValue("radio/activeProfile", "705");
+    }
+    AppController controller(nullptr, settings.filePath("busy.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.mainFrequencyHz_ = 14'074'000;
+    shdigi::DecodeBatch cq;
+    cq.receiver = controller.decodeReceiverId(true);
+    cq.slotStartEpochNanoseconds = (QDateTime::currentMSecsSinceEpoch() / 15000 - 1) * 15'000'000'000LL;
+    cq.messages = {{.text = "CQ K1ABC FN20", .call2 = "K1ABC", .estimatedSnrDb = -12}};
+    controller.mainDecodes_.append(cq);
+    controller.selectDecode(true, 0);
+    QCOMPARE(controller.selectedQsoMessage(), QString("K1ABC AA5SH -12"));
+    QVERIFY(!controller.targetBusy(true, "K1ABC"));
+    auto busy = cq;
+    busy.slotStartEpochNanoseconds += 15'000'000'000LL;
+    busy.messages = {{.text = "W1XYZ K1ABC R-07", .call2 = "K1ABC"}};
+    controller.mainDecodes_.append(busy);
+    QVERIFY(controller.targetBusy(true, "K1ABC"));
+    QVERIFY(!controller.targetBusy(false, "K1ABC"));
+    controller.requestSelectedTransmission();
+    QVERIFY(controller.errorText().contains("working someone else"));
+    QVERIFY(!controller.transmitRequested());
+    controller.startOnAirTransmission();
+    QVERIFY(controller.errorText().contains("working someone else"));
+    QVERIFY(!controller.txPreviewRunning());
+    controller.selectDecode(true, 1); // Clicking the directed decode also yields.
+    controller.startOnAirTransmission();
+    QVERIFY(controller.errorText().contains("working someone else"));
+    QVERIFY(!controller.txPreviewRunning());
+
+    // Busy takes precedence over a reply regardless of order in one batch.
+    controller.mainDecodes_.clear();
+    controller.selectStation(true, {cq.slotStartEpochNanoseconds / 1'000'000LL, cq.messages.front()});
+    QVERIFY(controller.qsoSequencer_.start("AA5SH", "K1ABC", 1));
+    controller.qsoSequencer_.enableAutomatic(3);
+    QVERIFY(controller.qsoSequencer_.noteTransmitCompleted(1, 300'000'000'000LL));
+    busy.slotStartEpochNanoseconds = 315'000'000'000LL;
+    busy.messages.insert(busy.messages.begin(), {.text = "AA5SH K1ABC R-08"});
+    controller.processQsoReceiveBatch(busy);
+    QVERIFY(controller.qsoSequencer_.pausedForOtherQso());
+    QVERIFY(!controller.txPreviewRunning());
+    QVERIFY(!controller.qsoLogSaved_);
+    QCOMPARE(controller.qsoMessageIndex_, 1);
+    // Another receiver and a stale decode cannot block a current CQ.
+    busy.slotStartEpochNanoseconds = cq.slotStartEpochNanoseconds - 60'000'000'000LL;
+    controller.mainDecodes_.append(busy);
+    QVERIFY(!controller.targetBusy(true, "K1ABC"));
+    controller.mainDecodes_.clear();
+  }
   void earlyQsoLoggingAndPeriodCounts_data() {
     QTest::addColumn<bool>("receivedRoger");
     QTest::newRow("sent R-report") << false;
@@ -923,13 +981,16 @@ class DisplayTests : public QObject {
                       {.text = "CQ W1XYZ EM10", .call2 = "W1XYZ", .frequencyHz = 1700, .estimatedSnrDb = -4},
                       {.text = "CQ AA5SH EM13", .call2 = "AA5SH", .frequencyHz = 1500, .estimatedSnrDb = 10},
                       {.text = "CQ N1ABC FN20", .call2 = "N1ABC", .frequencyHz = 5000, .estimatedSnrDb = 8},
-                      {.text = "CQ N2ABC FN20", .call2 = "N2ABC", .frequencyHz = 1500, .estimatedSnrDb = 12}};
+                      {.text = "CQ N2ABC FN20", .call2 = "N2ABC", .frequencyHz = 1500, .estimatedSnrDb = 12},
+                      {.text = "CQ K3ABC FN20", .call2 = "K3ABC", .frequencyHz = 1400, .estimatedSnrDb = 15},
+                      {.text = "W9XYZ K3ABC -07", .call2 = "K3ABC", .frequencyHz = 1400, .estimatedSnrDb = 15}};
     auto wrongReceiver = batch;
     wrongReceiver.receiver = controller.decodeReceiverId(false);
     controller.processAutoReplyBatch(wrongReceiver);
     QVERIFY(!controller.ic705Transmission_);
     controller.processAutoReplyBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("W1XYZ"));
+    QCOMPARE(controller.selectedQsoMessage(), QString("W1XYZ AA5SH -04"));
     QCOMPARE(controller.selectedAudioFrequencyHz_, 1500U);
     QCOMPARE(controller.mainRxAudioFrequency(), 1700);
     QVERIFY(controller.autoReply());
@@ -983,6 +1044,14 @@ class DisplayTests : public QObject {
     controller.activateDecode(true, 4);
     QCOMPARE(controller.selectedTarget(), QString("N2ABC"));
     QVERIFY(controller.ic705Transmission_);
+    QVERIFY(!controller.ic705Transmission_->started);
+    // A late-arriving decode must cancel an already queued waveform.
+    auto competing = batch;
+    competing.messages = {{.text = "W9XYZ N2ABC R-07", .call2 = "N2ABC"}};
+    controller.processQsoReceiveBatch(competing);
+    QVERIFY(!controller.ic705Transmission_);
+    QVERIFY(!controller.automaticQso());
+    QVERIFY(controller.errorText().contains("working someone else"));
     controller.haltTx();
   }
 

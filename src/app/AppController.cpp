@@ -561,7 +561,17 @@ void AppController::activateDecode(bool mainReceiver, int row) {
   requestSelectedTransmission();
 }
 
+bool AppController::ensureTargetAvailable() {
+  if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex ||
+      (!qsoSequencer_.pausedForOtherQso() && !targetBusy(selectedMainReceiver_, selectedTarget_))) return true;
+  stopAutomaticOperation();
+  errorText_ = QStringLiteral("Not calling %1: station is working someone else.").arg(selectedTarget_);
+  emit errorTextChanged();
+  return false;
+}
+
 void AppController::requestSelectedTransmission() {
+  if (!ensureTargetAvailable()) return;
   if (!connected() || !transmitSupported() || selectedQsoMessage().isEmpty()) {
     errorText_ = QStringLiteral("Connect and set your callsign/grid before transmitting.");
     emit errorTextChanged();
@@ -807,6 +817,7 @@ void AppController::startBenchTransmission() {
 }
 
 void AppController::startOnAirTransmission() {
+  if (!ensureTargetAvailable()) return;
   if (radioAdapter_->id() == "icom.ic705") {
     if (txPreviewRunning()) return;
     startIC705Transmission();
@@ -1160,6 +1171,8 @@ void AppController::selectStation(bool mainReceiver, const DecodeListModel::Sele
   emit audioFrequencyChanged();
   decodeSelected_ = true;
   rebuildQsoMessagePlan();
+  // Seed busy-target protection even when an operator clicks a directed decode.
+  static_cast<void>(qsoSequencer_.observeDecode(selectedMessage_.toStdString()));
   qsoLogSaved_ = false;
   qsoLogDraft_ = {{"eventKey", QUuid::createUuid().toString(QUuid::WithoutBraces)},
       {"call", selectedTarget_}, {"grid", QString::fromStdString(selected->message.grid)},
@@ -1905,8 +1918,9 @@ QString AppController::targetCall(
   if (!call2.isEmpty()) return call2;
   const auto words = QString::fromStdString(message.text)
                          .trimmed().split(' ', Qt::SkipEmptyParts);
-  if (!words.isEmpty() && words.front() == QStringLiteral("CQ") &&
-      words.size() > 1) return words[1];
+  if (words.size() >= 3 && words.front() == QStringLiteral("CQ"))
+    return words.size() >= 4 ? words[2] : words[1];
+  if (words.size() >= 3) return words[1];
   return call1;
 }
 
@@ -1934,7 +1948,11 @@ void AppController::rebuildQsoMessagePlan() {
 int AppController::initialQsoMessageIndex() const {
   const auto words = selectedMessage_.trimmed().toUpper()
                          .split(' ', Qt::SkipEmptyParts);
-  if (words.isEmpty() || words.front() == QStringLiteral("CQ")) return 0;
+  if (words.isEmpty() || words.front() == QStringLiteral("CQ")) return 1;
+  auto destination = words.front();
+  destination.remove('<').remove('>');
+  // Only messages addressed to us may select an advanced exchange stage.
+  if (destination != stationCallsign_) return 1;
   const auto last = words.back();
   if (last == QStringLiteral("RRR") || last == QStringLiteral("RR73") ||
       last == QStringLiteral("73")) return 4;
@@ -2041,6 +2059,14 @@ void AppController::pollDecodes() {
 }
 
 void AppController::updateTxPreview() {
+  if (txPreviewRunning() && (txOnAirPhysical_ || (ic705Transmission_ && !ic705Transmission_->calibration)) &&
+      qsoMessageIndex_ != shdigi::QsoSequencer::cqMessageIndex &&
+      targetBusy(selectedMainReceiver_, selectedTarget_)) {
+    haltTx();
+    errorText_ = QStringLiteral("TX stopped: %1 is working someone else.").arg(selectedTarget_);
+    emit errorTextChanged();
+    return;
+  }
   if (ic705Transmission_) { updateIC705Transmission(); return; }
   if (!txPreviewRunning()) return;
   if (txBenchPhysical_ && !benchConfirmed()) {
@@ -2373,13 +2399,35 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
 }
 
 void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
-  if (!qsoSequencer_.listening() || !decodeSelected_ || txPreviewRunning() ||
-      !batch.succeeded() || batch.receiver != decodeReceiverId(selectedMainReceiver_) ||
+  if (!decodeSelected_ || !batch.succeeded() ||
+      batch.receiver != decodeReceiverId(selectedMainReceiver_) ||
       batch.mode != (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_)) return;
+  // An in-flight decode can arrive after the next waveform has been queued.
+  // Cancel that request if fresh activity shows the target working another call.
+  if ((txPreviewRunning() || requestedTxDeadline_) &&
+      batch.slotStartEpochNanoseconds > qsoSequencer_.lastTransmitSlot() &&
+      targetBusy(selectedMainReceiver_, selectedTarget_, &batch)) {
+    haltTx();
+    errorText_ = QStringLiteral("TX stopped: %1 is working someone else.").arg(selectedTarget_);
+    emit errorTextChanged();
+    return;
+  }
+  if (!qsoSequencer_.listening() || txPreviewRunning()) return;
   const auto slotDuration = batch.mode == shdigi::DigitalMode::ft4
       ? 7'500'000'000LL : 15'000'000'000LL;
   if (!qsoSequencer_.beginReceivePeriod(batch.slotStartEpochNanoseconds, slotDuration)) return;
+  // Evaluate competing activity before any reply, independent of decode order.
+  bool busyInBatch = false;
   for (const auto& message : batch.messages) {
+    const auto activity = shdigi::QsoSequencer::targetActivity(
+        message.text, stationCallsign_.toStdString(), selectedTarget_.toStdString());
+    if (activity && !activity->empty()) {
+      static_cast<void>(qsoSequencer_.observeDecode(message.text));
+      busyInBatch = true;
+    }
+  }
+  for (const auto& message : batch.messages) {
+    if (busyInBatch) break;
     captureQsoReply(QString::fromStdString(message.text));
     if (const auto response = qsoSequencer_.observeDecode(message.text)) {
       if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex) {
@@ -2424,6 +2472,31 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
   if (next) startOnAirTransmission();
 }
 
+bool AppController::targetBusy(bool mainReceiver, const QString& target,
+                               const shdigi::DecodeBatch* batch) const {
+  const auto& model = mainReceiver ? mainDecodes_ : subDecodes_;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const qint64 period = (mainReceiver ? mainDecodeMode_ : subDecodeMode_) == shdigi::DigitalMode::ft4 ? 7500 : 15000;
+  qint64 latest = -1;
+  bool busy = false;
+  const auto inspect = [&](qint64 slot, const shdigi::DecodedMessage& message) {
+    if (slot > now || now - slot > 2 * period || slot < latest) return;
+    const auto activity = shdigi::QsoSequencer::targetActivity(
+        message.text, stationCallsign_.toStdString(), target.toStdString());
+    if (!activity) return;
+    if (slot > latest) { latest = slot; busy = false; }
+    // Conflicting messages in one period: yield rather than call over a QSO.
+    busy = busy || !activity->empty();
+  };
+  for (int row = 0; row < model.rowCount(); ++row) {
+    const auto selection = model.selectionAt(row);
+    inspect(selection->slotMilliseconds, selection->message);
+  }
+  if (batch) for (const auto& message : batch->messages)
+    inspect(batch->slotStartEpochNanoseconds / 1'000'000LL, message);
+  return busy;
+}
+
 void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
   if (!autoReply() || automaticQso() || requestedTxDeadline_ || txPreviewRunning() ||
       !connected() || !batch.succeeded() || batch.receiver != decodeReceiverId(true) ||
@@ -2442,7 +2515,7 @@ void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
     if (!std::isfinite(message.frequencyHz) || message.frequencyHz < 200 || message.frequencyHz > 3000 ||
         !shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) continue;
     if (!text.startsWith("CQ ") || target == stationCallsign_ ||
-        autoReplyAttemptedCalls_.contains(target) ||
+        autoReplyAttemptedCalls_.contains(target) || targetBusy(true, target, &batch) ||
         stationStore_.workedOnUtcDate(target, band, mode, utcDate) ||
         !std::isfinite(message.estimatedSnrDb)) continue;
     const auto plan = shdigi::buildQsoMessagePlan(

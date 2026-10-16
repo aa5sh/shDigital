@@ -108,6 +108,19 @@ class StationServicesTests : public QObject {
     QCOMPARE(reopened.activeProfile().value("id").toString(), second);
     QCOMPARE(reopened.activeProfile().value("password").toString(), QString("saved-test-password"));
   }
+  void workedDxcc() {
+    StationStore store(nullptr, ":memory:");
+    QVariantMap entry{{"call", "K1ABC"}, {"mode", "FT8"}, {"dxcc", 291},
+                      {"frequencyHz", 14'074'000}, {"started", utc("2026-10-16T12:00:00Z")}};
+    QVERIFY(store.saveQso(entry));
+    QVERIFY(store.workedDxcc(291, "20m", "FT8"));
+    QVERIFY(!store.workedDxcc(291, "40m", "FT8"));
+    QVERIFY(!store.workedDxcc(291, "20m", "FT4"));
+    QVERIFY(!store.workedDxcc(339, "20m", "FT8"));
+    QVERIFY(!store.workedDxcc(0, "20m", "FT8"));
+    QVERIFY(store.deleteQso(store.logEntries().first().toMap().value("id").toLongLong()));
+    QVERIFY(!store.workedDxcc(291, "20m", "FT8"));
+  }
   void workedOnUtcDate() {
     QTemporaryDir dir;
     const auto path = dir.filePath("worked.sqlite");

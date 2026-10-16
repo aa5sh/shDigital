@@ -2,6 +2,8 @@
 #pragma once
 #include <QObject>
 #include <QDate>
+#include <QHash>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QVariantList>
 #include <QVariantMap>
@@ -30,6 +32,7 @@ class StationStore final : public QObject {
   Q_INVOKABLE bool deleteQso(qint64 id);
   Q_INVOKABLE bool exportAdif(const QUrl& file);
   Q_INVOKABLE bool worked(const QString& call, const QString& band, const QString& mode) const;
+  bool workedDxcc(int dxcc, const QString& band, const QString& mode) const;
   bool workedOnUtcDate(const QString& call, const QString& band, const QString& mode,
                        const QDate& date) const;
   static QString bandForFrequency(quint64 frequencyHz);
@@ -43,4 +46,5 @@ class StationStore final : public QObject {
   QSqlDatabase db_;
   QString connectionName_;
   QString status_;
+  mutable QHash<QString, QSet<int>> workedDxccCache_;
 };

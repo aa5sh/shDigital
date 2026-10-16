@@ -17,11 +17,76 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUuid>
 #include <qqml.h>
 
 class DisplayTests : public QObject {
   Q_OBJECT
  private slots:
+  void logbookRefreshesDecodeStatus() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller;
+    QVERIFY(controller.countries_.loadCsv("K,Test entity,99999,NA,5,8,0,0,0,K W;\n"));
+    const auto call = "K1" + QUuid::createUuid().toString(QUuid::Id128).toUpper();
+    shdigi::DecodeBatch batch;
+    batch.slotStartEpochNanoseconds = QDateTime::currentMSecsSinceEpoch() * 1'000'000;
+    batch.messages = {{.text = ("CQ " + call + " EM13").toStdString(), .call2 = call.toStdString()},
+                      {.text = "CQ W1AW FN31", .call2 = "W1AW"}};
+    auto* model = controller.mainDecodes();
+    model->append(batch, "20m");
+    const auto first = model->index(0);
+    QVERIFY(model->data(first, DecodeListModel::NewCallRole).toBool());
+    QVERIFY(model->data(first, DecodeListModel::NewDxccRole).toBool());
+    QVERIFY(controller.stationStore_.saveQso({{"call", call}, {"mode", "FT8"},
+        {"frequencyHz", 14'074'000}, {"started", QDateTime::currentMSecsSinceEpoch()}, {"dxcc", 99999}}));
+    QVERIFY(model->data(first, DecodeListModel::WorkedTodayRole).toBool());
+    QVERIFY(!model->data(first, DecodeListModel::NewCallRole).toBool());
+    QVERIFY(!model->data(first, DecodeListModel::NewDxccRole).toBool());
+    QVERIFY(model->data(model->index(1), DecodeListModel::NewCallRole).toBool());
+    QVERIFY(!model->data(model->index(1), DecodeListModel::NewDxccRole).toBool());
+    model->setUnworkedOnly(true);
+    QCOMPARE(model->viewModel()->rowCount(), 1);
+    for (const auto& entry : controller.stationStore_.logEntries()) {
+      const auto row = entry.toMap();
+      if (row.value("call").toString() == call)
+        QVERIFY(controller.stationStore_.deleteQso(row.value("id").toLongLong()));
+    }
+  }
+  void workedDecodeFilter() {
+    DecodeListModel model;
+    bool logged = false;
+    model.setWorkedLookup([&](const QString& call, const QString& band, shdigi::DigitalMode mode, qint64) {
+      const bool today = logged && call == "K1ABC" && band == "20m" && mode == shdigi::DigitalMode::ft8;
+      return DecodeListModel::WorkedStatus{today, !today, !today};
+    });
+    shdigi::DecodeBatch batch;
+    batch.messages = {{.text = "CQ K1ABC EM13", .call2 = "K1ABC"},
+                      {.text = "W1AW K2ABC RR73", .call2 = "K2ABC"},
+                      {.text = "W1AW K3ABC 73", .call2 = "K3ABC"},
+                      {.text = "W1AW K4ABC -10", .call2 = "K4ABC"}};
+    model.append(batch, "20m");
+    model.setUnworkedOnly(true);
+    QCOMPARE(model.viewModel()->rowCount(), 3);
+    logged = true;
+    model.refreshWorked();
+    QCOMPARE(model.viewModel()->rowCount(), 2);
+    QVERIFY(model.data(model.index(0), DecodeListModel::WorkedTodayRole).toBool());
+    QCOMPARE(model.viewModel()->data(model.viewModel()->index(0, 0), DecodeListModel::SourceRowRole).toInt(), 1);
+    batch.mode = shdigi::DigitalMode::ft4;
+    model.append(batch, "20m");
+    QCOMPARE(model.viewModel()->rowCount(), 5);
+    model.append(batch, "40m");
+    QCOMPARE(model.viewModel()->rowCount(), 8);
+    logged = false;
+    model.refreshWorked();
+    QCOMPARE(model.viewModel()->rowCount(), 9);
+    model.setUnworkedOnly(false);
+    QCOMPARE(model.viewModel()->rowCount(), 12);
+    model.clear();
+    QCOMPARE(model.viewModel()->rowCount(), 0);
+  }
   void ic705Calibration_data() {
     QTest::addColumn<int>("ending");
     QTest::newRow("plateau below target") << 0;
@@ -1207,6 +1272,9 @@ class DisplayTests : public QObject {
     engine.load(QUrl::fromLocalFile(QStringLiteral(SHDIGI_MAIN_QML)));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto* root = engine.rootObjects().front();
+    auto* workflowStatus = root->findChild<QObject*>("radioWorkflowStatus");
+    QVERIFY(workflowStatus);
+    QVERIFY(!workflowStatus->property("text").toString().contains("Dry run"));
     QVariant cursorFrequency;
     QVERIFY(QMetaObject::invokeMethod(root, "waterfallFrequency",
         Q_RETURN_ARG(QVariant, cursorFrequency), Q_ARG(QVariant, -10), Q_ARG(QVariant, 600)));

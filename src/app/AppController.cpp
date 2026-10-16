@@ -61,6 +61,31 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   connect(&countries_, &CountryDatabase::changed, this, [this] {
     mainDecodes_.refreshCountries(); subDecodes_.refreshCountries(); emit selectionChanged();
   });
+  auto workedLookup = [this](QString call, const QString& band, shdigi::DigitalMode mode, qint64 utc) {
+    DecodeListModel::WorkedStatus status;
+    call.remove('<'); call.remove('>');
+    if (call.isEmpty() || call == "..." || band.isEmpty()) return status;
+    const auto modeName = mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8");
+    const auto dxcc = countries_.lookup(call, utc).value("dxcc").toInt();
+    status.today = stationStore_.workedOnUtcDate(call, band, modeName, QDateTime::currentDateTimeUtc().date());
+    status.newCall = !stationStore_.worked(call, band, modeName);
+    status.newDxcc = dxcc > 0 && !stationStore_.workedDxcc(dxcc, band, modeName);
+    return status;
+  };
+  mainDecodes_.setWorkedLookup(workedLookup);
+  subDecodes_.setWorkedLookup(workedLookup);
+  auto refreshWorked = [this] { mainDecodes_.refreshWorked(); subDecodes_.refreshWorked(); };
+  connect(&stationStore_, &StationStore::logChanged, this, refreshWorked);
+  connect(&countries_, &CountryDatabase::changed, this, refreshWorked);
+  // Refresh daily status across UTC midnight even when no new decodes arrive.
+  auto* workedTimer = new QTimer(this);
+  workedTimer->setInterval(1000);
+  connect(workedTimer, &QTimer::timeout, this,
+          [refreshWorked, date = QDateTime::currentDateTimeUtc().date()]() mutable {
+    const auto today = QDateTime::currentDateTimeUtc().date();
+    if (date != today) { date = today; refreshWorked(); }
+  });
+  workedTimer->start();
   stationCallsign_ = QSettings().value(QStringLiteral("station/callsign"))
                          .toString().trimmed().toUpper();
   stationGrid_ = QSettings().value(QStringLiteral("station/grid"))
@@ -2000,8 +2025,8 @@ void AppController::pollDecodes() {
             .arg(mainReceiver ? "Main" : "Sub", batch.mode == shdigi::DigitalMode::ft4 ? "FT4" : "FT8")
             .arg(batch.queuedMilliseconds, 0, 'f', 0).arg(batch.decodeMilliseconds, 0, 'f', 0)
             .arg(batch.candidatesExamined).arg(batch.messages.size());
-    if (batch.receiver == decodeReceiverId(true)) mainDecodes_.append(batch);
-    else if (batch.receiver == decodeReceiverId(false)) subDecodes_.append(batch);
+    if (batch.receiver == decodeReceiverId(true)) mainDecodes_.append(batch, StationStore::bandForFrequency(mainFrequencyHz_));
+    else if (batch.receiver == decodeReceiverId(false)) subDecodes_.append(batch, StationStore::bandForFrequency(subFrequencyHz_));
     const auto decodeTime = QDateTime::fromMSecsSinceEpoch(
         batch.slotStartEpochNanoseconds / 1'000'000LL, QTimeZone::UTC).time();
     const auto mode = batch.mode == shdigi::DigitalMode::ft4

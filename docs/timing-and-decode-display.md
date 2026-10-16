@@ -54,3 +54,11 @@ Station Settings → TX attempts per message limits total completed transmission
 HALT TX remains available during receive periods. It revokes automatic operation immediately, including when the packet transmitter is already disarmed. Late, duplicate, same-parity, other-receiver, and other-mode decode batches cannot schedule transmissions. Disconnects, transmit faults, changing the selected station/message/mode, and clearing selection also stop automation. Every automatic transmission passes the same current telemetry, route, power, and calibration checks as a manual transmission. An automatic attempt that fails readiness stops instead of silently retrying later.
 
 Receive periods are processed when their decode batch completes, including silent batches. Audio/decoder loss does not create an artificial reply period or authorize a transmission without an accepted receive batch.
+
+## Logbook cues and decode filtering
+
+Decode message text is struck through when the transmitting callsign has a logged QSO today (UTC) on the same band and FT8/FT4 mode. Gold rows indicate a new DXCC entity on that band/mode; green rows indicate a new callsign on that band/mode. New DXCC takes priority over new callsign, and custom decode highlights take priority over both. Unknown DXCC entities receive no DXCC color. These cues use the local logbook and refresh after saving, editing, or deleting a QSO and at UTC midnight.
+
+Station → Unworked today: CQ / RR73 / 73 filters both panes to CQ calls and messages ending in RR73 or 73 from stations not logged today on that decode's band/mode. Filtering preserves the underlying decode history and selection mapping. Turn it off to see the full history again.
+
+The status bar displays dry-run progress during an active preview, then returns to the current transmit workflow status when the preview finishes or is cancelled.

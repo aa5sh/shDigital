@@ -137,17 +137,39 @@ bool StationStore::saveQso(QVariantMap entry) {
   query.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(entry)).toJson(QJsonDocument::Compact)));
   query.addBindValue(id > 0 ? QVariant(id) : QVariant(key));
   if (!query.exec() || (id > 0 && query.numRowsAffected() == 0)) return fail("QSO save failed: " + query.lastError().text());
+  workedDxccCache_.clear();
   status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged(); return true;
 }
 bool StationStore::deleteQso(qint64 id) {
   QSqlQuery query(db_); query.prepare("DELETE FROM qsos WHERE id=?"); query.addBindValue(id);
   if (!query.exec()) return fail("Cannot delete QSO: " + query.lastError().text());
+  workedDxccCache_.clear();
   emit logChanged(); return true;
 }
 bool StationStore::worked(const QString& call, const QString& band, const QString& mode) const {
   QSqlQuery query(db_); query.prepare("SELECT 1 FROM qsos WHERE call=? AND band=? AND mode=? LIMIT 1");
   query.addBindValue(call.trimmed().toUpper()); query.addBindValue(band); query.addBindValue(mode.toUpper());
   return query.exec() && query.next();
+}
+bool StationStore::workedDxcc(int dxcc, const QString& band, const QString& mode) const {
+  if (dxcc <= 0 || band.isEmpty()) return false;
+  const auto normalizedMode = mode.trimmed().toUpper();
+  const auto key = band + '/' + normalizedMode;
+  if (!workedDxccCache_.contains(key)) {
+    QSqlQuery query(db_);
+    query.prepare("SELECT data FROM qsos WHERE band=? AND mode=?");
+    query.addBindValue(band);
+    query.addBindValue(normalizedMode);
+    if (!query.exec()) return false;
+    QSet<int> entities;
+    while (query.next()) {
+      const auto entry = QJsonDocument::fromJson(query.value(0).toByteArray()).object();
+      const auto entity = entry.value("dxcc").toInt();
+      if (entity > 0) entities.insert(entity);
+    }
+    workedDxccCache_.insert(key, entities);
+  }
+  return workedDxccCache_.value(key).contains(dxcc);
 }
 bool StationStore::workedOnUtcDate(const QString& call, const QString& band,
                                    const QString& mode, const QDate& date) const {

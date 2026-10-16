@@ -3,10 +3,14 @@
 
 #include <QDateTime>
 #include <QTimeZone>
+#include <QRegularExpression>
 
 #include <algorithm>
 
-DecodeListModel::DecodeListModel(QObject* parent) : QAbstractListModel(parent) {}
+DecodeListModel::DecodeListModel(QObject* parent) : QAbstractListModel(parent) {
+  viewModel_.setSourceModel(this);
+  viewModel_.setFilterRole(AvailableRole);
+}
 
 int DecodeListModel::rowCount(const QModelIndex& parent) const {
   return parent.isValid() ? 0 : static_cast<int>(rows_.size());
@@ -31,6 +35,16 @@ QVariant DecodeListModel::data(const QModelIndex& index, const int role) const {
     case Call1Role: return QString::fromStdString(message.call1);
     case Call2Role: return QString::fromStdString(message.call2);
     case GridRole: return QString::fromStdString(message.grid);
+    case WorkedTodayRole: return row.worked.today;
+    case NewCallRole: return row.worked.newCall;
+    case NewDxccRole: return row.worked.newDxcc;
+    case SourceRowRole: return index.row();
+    case AvailableRole: {
+      static const QRegularExpression endings(QStringLiteral("(?:^|\\s)(?:RR73|73)$"));
+      const auto text = QString::fromStdString(message.text).trimmed();
+      return !message.call2.empty() && message.call2.find("...") == std::string::npos && !row.band.isEmpty() && !row.worked.today &&
+          (text.startsWith(QStringLiteral("CQ ")) || endings.match(text).hasMatch());
+    }
     case CountryRole:
       return countryLookup_ ? countryLookup_(QString::fromStdString(message.call2), row.slotMilliseconds) : QString{};
     case SelectedRole: return index.row() == selectedRow_;
@@ -53,10 +67,15 @@ QHash<int, QByteArray> DecodeListModel::roleNames() const {
           {GridRole, "grid"},
           {SelectedRole, "isSelected"},
           {PeriodStartRole, "periodStart"},
+          {WorkedTodayRole, "workedToday"},
+          {NewCallRole, "newCall"},
+          {NewDxccRole, "newDxcc"},
+          {AvailableRole, "available"},
+          {SourceRowRole, "sourceRow"},
           {CountryRole, "countryName"}};
 }
 
-void DecodeListModel::append(const shdigi::DecodeBatch& batch) {
+void DecodeListModel::append(const shdigi::DecodeBatch& batch, const QString& band) {
   periodCount_ = static_cast<int>(batch.messages.size());
   emit countChanged();
   if (batch.messages.empty()) return;
@@ -74,9 +93,12 @@ void DecodeListModel::append(const shdigi::DecodeBatch& batch) {
   const auto last = first + static_cast<int>(batch.messages.size()) - 1;
   beginInsertRows({}, first, last);
   const qint64 slotMilliseconds = batch.slotStartEpochNanoseconds / 1'000'000;
-  for (const auto& message : batch.messages)
-    rows_.push_back({slotMilliseconds, message});
+  for (const auto& message : batch.messages) {
+    const auto worked = workedLookup_ ? workedLookup_(QString::fromStdString(message.call2), band, batch.mode, slotMilliseconds) : WorkedStatus{};
+    rows_.push_back({slotMilliseconds, message, band, batch.mode, worked});
+  }
   endInsertRows();
+  if (first > 0) emit dataChanged(index(0), index(first - 1), {SourceRowRole});
   emit countChanged();
 }
 
@@ -115,4 +137,22 @@ void DecodeListModel::setCountryLookup(std::function<QString(const QString&, qin
 }
 void DecodeListModel::refreshCountries() {
   if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {CountryRole});
+}
+
+void DecodeListModel::setWorkedLookup(std::function<WorkedStatus(const QString&, const QString&, shdigi::DigitalMode, qint64)> lookup) {
+  workedLookup_ = std::move(lookup);
+  refreshWorked();
+}
+
+void DecodeListModel::refreshWorked() {
+  for (auto& row : rows_)
+    row.worked = workedLookup_ ? workedLookup_(QString::fromStdString(row.message.call2), row.band, row.mode, row.slotMilliseconds) : WorkedStatus{};
+  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {WorkedTodayRole, NewCallRole, NewDxccRole, AvailableRole, SourceRowRole});
+}
+
+void DecodeListModel::setUnworkedOnly(bool enabled) {
+  if (unworkedOnly_ == enabled) return;
+  unworkedOnly_ = enabled;
+  viewModel_.setFilterFixedString(enabled ? QStringLiteral("true") : QString{});
+  emit filterChanged();
 }

@@ -216,7 +216,7 @@ ApplicationWindow {
             TextField { id: neededEntries; Layout.fillWidth: true; placeholderText: "9J2FI, EM13" }
             Label { text: "Activity phrases, separated by commas" }
             TextField { id: activityEntries; Layout.fillWidth: true; placeholderText: "CQ POTA, CQ SOTA, CQ FD" }
-            Label { text: "Matches complete words/phrases. Rules apply to existing and new decodes. Needed entries are manual until logbook tracking is available."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Label { text: "Matches complete words/phrases. Rules apply to existing and new decodes. Gold rows: new DXCC on band/mode. Green rows: new callsign on band/mode. Strikethrough: worked today (UTC). Custom highlights take priority."; wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
     }
 
@@ -541,7 +541,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                model: decodeModel
+                model: decodeModel.viewModel
                 boundsBehavior: Flickable.StopAtBounds
                 onCountChanged: Qt.callLater(function() { positionViewAtEnd() })
                 delegate: Rectangle {
@@ -553,11 +553,15 @@ ApplicationWindow {
                     required property string messageText
                     required property bool isSelected
                     required property bool periodStart
+                    required property bool workedToday
+                    required property bool newCall
+                    required property bool newDxcc
+                    required property int sourceRow
                     required property string countryName
                     width: decodeList.width
                     height: 23
                     property string ruleColor: window.highlightColor(messageText)
-                    color: ruleColor.length ? ruleColor : (index % 2 ? "#171e27" : "#1a222c")
+                    color: ruleColor.length ? ruleColor : newDxcc ? "#594420" : newCall ? "#234638" : (index % 2 ? "#171e27" : "#1a222c")
                     border.width: isSelected ? 2 : 0
                     border.color: "#65c7e8"
                     Rectangle {
@@ -584,6 +588,7 @@ ApplicationWindow {
                             font.family: fixedFontFamily
                             font.pixelSize: 12
                             font.bold: true
+                            font.strikeout: workedToday
                             color: "#f1f5f9"
                         }
                         Label {
@@ -595,18 +600,20 @@ ApplicationWindow {
                         }
                     }
                     ToolTip.visible: decodeHover.hovered && countryName.length > 0
-                    ToolTip.text: countryName
+                    ToolTip.text: countryName + (workedToday ? " · Worked today (UTC), same band/mode" : "")
+                                  + (newDxcc ? " · New DXCC on band/mode" : newCall ? " · New callsign on band/mode" : "")
                     HoverHandler { id: decodeHover }
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: appController.activateDecode(mainReceiver, index)
+                        onClicked: appController.activateDecode(mainReceiver, sourceRow)
                     }
                 }
                 Label {
                     anchors.centerIn: parent
                     visible: decodeList.count === 0
-                    text: appController.connected ? "Listening for " + receiverName + "…" : "Connect to begin"
+                    text: decodeModel.unworkedOnly ? "No unworked CQ / RR73 / 73 decodes"
+                          : appController.connected ? "Listening for " + receiverName + "…" : "Connect to begin"
                     color: "#657384"
                 }
             }
@@ -1070,6 +1077,15 @@ ApplicationWindow {
                         MenuItem { text: "Logbook…"; onTriggered: logbookDialog.open() }
                         MenuItem { text: "Radio profiles…"; onTriggered: { window.saveCurrentLayout(); profileDialog.open() } }
                         MenuItem { text: "Countries / Club Log…"; onTriggered: countryDialog.open() }
+                        MenuItem {
+                            text: "Unworked today: CQ / RR73 / 73"
+                            checkable: true
+                            checked: appController.mainDecodes.unworkedOnly
+                            onTriggered: {
+                                appController.mainDecodes.unworkedOnly = checked
+                                appController.subDecodes.unworkedOnly = checked
+                            }
+                        }
                         MenuItem { text: "Decode highlights…"; onTriggered: highlightDialog.open() }
                         MenuItem { text: "Station settings…"; onTriggered: settingsDialog.open() }
                         MenuSeparator {}
@@ -1262,7 +1278,8 @@ ApplicationWindow {
                 objectName: "radioWorkflowStatus"
                 text: appController.ic705LevelTestAvailable || !appController.transmitSupported
                       ? appController.txWorkflowStatus
-                      : appController.routeTestRunning ? appController.routeTestStatus : appController.txPreviewStatus
+                      : appController.routeTestRunning ? appController.routeTestStatus
+                      : appController.txPreviewRunning ? appController.txPreviewStatus : appController.txWorkflowStatus
                 color: appController.txPreviewRunning || appController.routeTestRunning ? "#d6a84b" : "#65c7e8"
                 font.pixelSize: 11
                 Layout.preferredWidth: Math.min(260, window.width * 0.22)

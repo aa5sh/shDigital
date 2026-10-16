@@ -8,20 +8,25 @@
 namespace shdigi {
 
 enum class QsoSequenceState {
-  idle, awaitingTransmit, waitingForReport, waitingForRReport,
+  idle, callingCq, awaitingTransmit, waitingForReport, waitingForRReport,
   waitingForRoger, waitingFor73, complete
 };
 
 class QsoSequencer {
  public:
+  static constexpr int cqMessageIndex = 5;
   [[nodiscard]] bool start(std::string myCall, std::string dxCall,
                            int messageIndex);
+  [[nodiscard]] bool startCq(std::string myCall);
+  [[nodiscard]] const std::string& targetCall() const noexcept { return dxCall_; }
   void selectMessage(int messageIndex);
   [[nodiscard]] bool noteTransmitCompleted(int messageIndex,
                                            std::int64_t slotStartNanoseconds = 0);
   void enableAutomatic(int maximumAttempts);
   void stopAutomatic();
   [[nodiscard]] bool automatic() const noexcept { return automatic_; }
+  [[nodiscard]] bool listening() const noexcept { return listening_; }
+  [[nodiscard]] std::int64_t lastTransmitSlot() const noexcept { return lastTransmitSlot_; }
   [[nodiscard]] bool pausedForOtherQso() const noexcept {
     return !busyCall_.empty();
   }
@@ -39,6 +44,7 @@ class QsoSequencer {
                                   const std::string& second) const;
 
   bool automatic_{};
+  bool listening_{};
   bool attemptsExhausted_{};
   int maximumAttempts_{3};
   int completedAttempts_{};

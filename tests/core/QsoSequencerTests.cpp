@@ -11,6 +11,42 @@ void require(bool condition, const char* message) {
 }
 void verifyAutomatic(std::int64_t period) {
   shdigi::QsoSequencer qso;
+  require(qso.startCq("AA5SH"), "prepare CQ");
+  require(!qso.automatic(), "preparation must not authorize TX");
+  qso.enableAutomatic(2);
+  require(qso.noteTransmitCompleted(5, period * 40), "CQ completed");
+  require(qso.beginReceivePeriod(period * 41, period), "CQ receive period");
+  require(!qso.observeDecode("W1XYZ K1ABC FN20") &&
+              !qso.observeDecode("AA5SH K1ABC RR73"), "ignore unrelated or closing callers");
+  require(qso.observeDecode("AA5SH K1ABC FN20") == 1 &&
+              qso.targetCall() == "K1ABC" && qso.nextAutomaticMessage() == 1,
+          "CQ caller grid enters report exchange");
+  require(qso.noteTransmitCompleted(1, period * 42) &&
+              qso.observeDecode("AA5SH K1ABC R-08") == 3,
+          "CQ exchange progresses");
+  require(qso.noteTransmitCompleted(3, period * 44) &&
+              qso.state() == shdigi::QsoSequenceState::complete &&
+              !qso.observeDecode("AA5SH K1ABC 73") && !qso.automatic(),
+          "CQ exchange completes");
+  require(qso.startCq("AA5SH"), "restart CQ");
+  qso.enableAutomatic(1);
+  require(qso.noteTransmitCompleted(5, period * 40) && !qso.nextAutomaticMessage() &&
+              !qso.automatic(), "CQ repetition is bounded");
+  require(qso.listening() && qso.beginReceivePeriod(period * 43, period),
+          "retry exhaustion keeps receive authorization");
+  require(qso.observeDecode("AA5SH K1ABC FN20") == 1 && qso.automatic() &&
+              qso.nextAutomaticMessage() == 1, "late CQ caller starts a fresh exchange");
+  require(qso.start("AA5SH", "K1ABC", 0), "late directed reply setup");
+  qso.enableAutomatic(1);
+  require(qso.noteTransmitCompleted(0, period * 40) && !qso.nextAutomaticMessage() &&
+              qso.observeDecode("AA5SH K1ABC -10") == 2 && qso.nextAutomaticMessage() == 2,
+          "directed replies also resume after retry exhaustion");
+  require(qso.startCq("AA5SH"), "CQ halt setup");
+  qso.enableAutomatic(2);
+  qso.stopAutomatic();
+  require(!qso.nextAutomaticMessage() && !qso.listening() &&
+              !qso.beginReceivePeriod(period * 43, period), "HALT revokes reply authorization");
+
   const auto firstTx = period * 40;
   require(qso.start("AA5SH", "K1ABC", 0), "start call");
   qso.enableAutomatic(3);
@@ -36,7 +72,7 @@ void verifyAutomatic(std::int64_t period) {
               qso.state() == shdigi::QsoSequenceState::complete && !qso.automatic() &&
               !qso.nextAutomaticMessage(), "final 73 stops automation");
 
-  for (int step = 0; step < 4; ++step) {
+  for (int step = 0; step < 3; ++step) {
     require(qso.start("AA5SH", "K1ABC", step), "start each retry stage");
     qso.enableAutomatic(3);
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -47,7 +83,7 @@ void verifyAutomatic(std::int64_t period) {
       require(attempt < 2 ? retry == step : !retry,
               "every stage must retry exactly up to the configured transmission count");
     }
-    require(!qso.automatic() && qso.status() == "TX attempts exhausted",
+    require(!qso.automatic() && qso.status().find("TX attempts exhausted") == 0,
             "retry exhaustion disables automatic transmit");
   }
 
@@ -59,10 +95,9 @@ void verifyAutomatic(std::int64_t period) {
               qso.nextAutomaticMessage() == 3,
           "progress on the last allowed attempt must reset the budget for the next message");
   require(qso.noteTransmitCompleted(3, firstTx + 2 * period) &&
-              qso.beginReceivePeriod(firstTx + 3 * period, period) &&
-              qso.observeDecode("AA5SH K1ABC 73") == 4 &&
-              qso.nextAutomaticMessage() == 4,
-          "report/R-report/RR73/73 exchange must advance automatically");
+              qso.state() == shdigi::QsoSequenceState::complete &&
+              !qso.nextAutomaticMessage() && !qso.listening(),
+          "RR73 completes once without waiting for a returning 73");
   qso.stopAutomatic();
   require(!qso.nextAutomaticMessage() &&
               !qso.beginReceivePeriod(firstTx + 5 * period, period),
@@ -89,9 +124,9 @@ void verifyAutomatic(std::int64_t period) {
   require(qso.start("AA5SH", "K1ABC", 0), "CQ-resume sequence starts");
   qso.enableAutomatic(3);
   require(qso.noteTransmitCompleted(0, firstTx), "CQ-resume call completed");
-  qso.observeDecode("W1XYZ K1ABC R-07");
+  static_cast<void>(qso.observeDecode("W1XYZ K1ABC R-07"));
   require(qso.pausedForOtherQso(), "active competing exchange pauses retries");
-  qso.observeDecode("CQ K1ABC FN20");
+  static_cast<void>(qso.observeDecode("CQ K1ABC FN20"));
   require(!qso.pausedForOtherQso() && qso.nextAutomaticMessage() == 0,
           "a new CQ from the target also resumes retries");
 }

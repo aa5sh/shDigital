@@ -108,6 +108,41 @@ class StationServicesTests : public QObject {
     QCOMPARE(reopened.activeProfile().value("id").toString(), second);
     QCOMPARE(reopened.activeProfile().value("password").toString(), QString("saved-test-password"));
   }
+  void workedOnUtcDate() {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("worked.sqlite");
+    const QDate date(2026, 10, 16);
+    {
+      StationStore store(nullptr, path);
+      auto save = [&](const QString& call, const QString& time) {
+        return store.saveQso({{"call", call}, {"mode", "FT8"},
+            {"frequencyHz", 14'075'500}, {"started", utc(time)}});
+      };
+      QVERIFY(save("K1ABC", "2026-10-16T00:00:00Z"));
+      QVERIFY(save("W1XYZ", "2026-10-16T23:59:59.999Z"));
+      QVERIFY(save("N1ABC", "2026-10-15T23:59:59.999Z"));
+      QVERIFY(save("N2ABC", "2026-10-17T00:00:00Z"));
+      QVERIFY(store.workedOnUtcDate(" k1abc ", "20m", " ft8 ", date));
+      QVERIFY(store.workedOnUtcDate("W1XYZ", "20m", "FT8", date));
+      QVERIFY(!store.workedOnUtcDate("N1ABC", "20m", "FT8", date));
+      QVERIFY(!store.workedOnUtcDate("N2ABC", "20m", "FT8", date));
+      QVERIFY(!store.workedOnUtcDate("K1ABC", "40m", "FT8", date));
+      QVERIFY(!store.workedOnUtcDate("K1ABC", "20m", "FT4", date));
+      QVERIFY(!store.workedOnUtcDate("K1ABC", "20m", "FT8", date.addDays(1)));
+      // The worked check must not depend on the capped UI history.
+      for (int i = 0; i < 1001; ++i)
+        QVERIFY(save(QString("K%1XYZ").arg(i), "2026-10-16T12:00:00Z"));
+      QCOMPARE(store.logEntries().size(), 1000);
+      QVERIFY(store.workedOnUtcDate("K1ABC", "20m", "FT8", date));
+    }
+    StationStore reopened(nullptr, path);
+    QVERIFY(reopened.workedOnUtcDate("K1ABC", "20m", "FT8", date));
+    auto entries = reopened.logEntries();
+    const auto entry = entries.first().toMap();
+    const auto call = entry.value("call").toString();
+    QVERIFY(reopened.deleteQso(entry.value("id").toLongLong()));
+    QVERIFY(!reopened.workedOnUtcDate(call, "20m", "FT8", date));
+  }
   void logbookAndAdif() {
     QTemporaryDir dir;
     const auto db = dir.filePath("log.sqlite");

@@ -2,13 +2,68 @@
 
 ## Resume here
 
-The operator completed a successful on-air IC-705 QSO after the shared automatic
-QSO integration. Next planned work, in order: **calling CQ**, **Hold TX**, then
-**setting TX audio frequency on the waterfall**. These are shared application
-features for K4, IC-705, and future radios. They are not implemented by this note.
+The shared CQ/Auto Reply workflow, held TX audio selection, compact toolbar, and
+live radio profile switching are implemented. Next: hardware-check these flows.
 
-Suggested resume prompt: “Read docs/NEXT_STEPS.md and implement the shared CQ
-workflow as the next step.”
+Use the top **Call CQ** button to start in one click. It uses the configured
+callsign and four-character grid, Main/VFO A, the held TX audio offset, and even periods. It
+answers the first valid directed grid/report reply and returns to CQ after a
+completed QSO, after the final transmission's period has ended. CQ itself is not
+logged. The attempt limit stops unanswered repetitions but keeps listening for
+late directed replies, which immediately resume the shared slot-scheduled QSO.
+This late-reply behavior also applies when answering a selected station.
+
+The top **Auto Reply** button enables a separate, mutually exclusive mode: when
+idle, answer the strongest eligible CQ in each fresh Main decode batch. Skip our
+own call, invalid/out-of-range decodes, calls already attempted during this
+enabled session, and stations logged on the same band/mode with a UTC start date
+of today. The worked check queries the full persistent logbook and updates
+immediately after saves/edits/deletes; manual station clicks bypass this filter. An active QSO is never replaced by a stronger CQ. After a QSO
+completes or exhausts retries, another eligible caller can be selected.
+
+Clicking a decoded station now selects it and requests transmission; this is an
+explicit operator TX action. The separate Transmit button remains for manual
+message choices. K4 route preparation runs automatically before starting when
+calibration is current; initial calibration retains its existing interlocks.
+Requests wait for cancelled TX to restore RX, with a bounded readiness timeout.
+**HALT TX** or toggling an enabled mode off cancels automatic operation, late
+reply listening, queued starts, and pending CQ restarts. Guard faults and
+disconnect also disable these modes. Connecting alone never starts transmission.
+
+The toolbar now shows the radio profile selector and Connect/Disconnect beside
+Call CQ, Auto Reply, and HALT. IP/port/password remain in Radio profiles. Changing
+the selector stops TX, disconnects the old radio, replaces its session and decode
+pipeline, restores the new profile's settings, and connects automatically. No
+restart is needed for K4 ↔ IC-705. Unsupported adapter choices report an error.
+QSO progress lives in the bottom status bar, alongside M/S decode counts/timing.
+RX packet/drop/batch diagnostics remain available in the decode-count tooltip.
+
+**Waterfall:** left-click sets the green RX cursor; right-click sets the red TX
+offset. TX is always held in normal FT8/FT4, including station clicks, automatic
+replies, and CQ restart. Main/Sub offsets are independent and saved per radio
+profile (default 1500 Hz). The selector accepts 200–2900 Hz and checks the full
+mode-dependent emission against band limits. Moving TX cancels queued/active TX
+and automatic operation; it never retunes the RX dial or starts TX. Press Call CQ
+or click a station to resume at the new offset. Moving RX changes only its cursor.
+Fox/Hound is not currently implemented; no protocol-driven TX hopping is enabled.
+
+The macOS no-output calibration test now exercises the terminal no-output step
+without waiting through a 12-second UDP stream; failure output includes the actual
+workflow status. Production packet deadlines and telemetry guards are unchanged.
+The original Mac failure did not include its status, so its exact guard cause is
+unconfirmed; rerun on macOS to verify.
+
+CQ verification: Linux build and all 22 CTest targets passed; focused FT8/FT4
+CQ waveform, active HALT, preparation/reply capture for both adapters, no-output
+calibration, and QML checks passed. FT8/FT4 mode tests also cover late replies,
+return to CQ, strongest-CQ selection, one-click replies, switching callers during
+active TX, and cancelling queued restarts. No physical RF was generated. This Linux
+GCC 15 build needed the local configure flag
+`-DCMAKE_CXX_FLAGS=-Wno-error=missing-field-initializers` for existing K4 adapter
+aggregate warnings; the Mac cache was untouched. Added coverage includes runtime
+profile/session replacement, receiver identity after switching, held offsets for
+both adapters, actual left/right mouse gestures, profile persistence, band/passband
+rejection, cancellation during active TX, and layouts at 680/1180 px.
 
 ## Confirmed working
 
@@ -31,29 +86,34 @@ workflow as the next step.”
 - Reuse one QSO sequencer across radios; adapters handle transport and radio details.
 - Keep partial-slot TX: start the remaining waveform in the current eligible slot,
   otherwise wait for the next matching slot. Do not restart a full waveform late.
-- Connecting or selecting a station alone must not start TX.
+- Connecting alone must not start TX. The operator explicitly requested
+  one-click TX when clicking a decoded station; that click now authorizes TX.
 - An intermittent initial UDP send / receive-audio timeout was seen earlier.
   Operator chose to defer it unless it recurs; subsequent connection worked.
 
+## Latest operator validation and completion changes
+
+Operator confirmed CQ cycling, strongest-CQ Auto Reply, held waterfall TX offset,
+live radio switching, and logging on hardware. RR73 is now sent once and completes
+without waiting for a returning 73. With auto logging enabled, the contact is saved
+after transmitting an R-report or receiving a directed R-report; final signoff is
+not required and does not create a second log entry. The footer M/S counts now
+show the latest decode batch instead of retained history (which caps at 250).
+Auto Reply now excludes both session attempts and logbook contacts on the same
+UTC start date/band/mode. UTC day boundaries are inclusive at midnight and
+exclusive at the following midnight; contacts on other days/bands/modes remain
+eligible. This filter survives application/session restarts. Tests cover UTC
+boundaries, persistent entries beyond the 1,000-row UI limit, deletion, strongest
+eligible CQ selection for FT8/FT4, and explicit manual override.
+
 ## Next implementation plan
 
-1. **Calling CQ:** allow preparing a standard CQ from configured callsign/grid
-   without selecting a decoded station. Use shared waveform/slot scheduling and
-   adapter TX paths. Define explicit start/stop behavior and bounded repetition;
-   accept a directed reply into the existing QSO sequence. Test CQ preparation,
-   reply capture, retries, completion, and HALT for both radio workflows.
-2. **Hold TX checkbox:** first confirm its precise interaction with selecting a
-   station and moving TX audio frequency. The expected concept is retaining the
-   operator's chosen TX audio offset when answering stations; confirm before
-   implementation. Do not confuse this with holding PTT or continuous TX.
-3. **Waterfall TX audio selection:** provide an explicit gesture/marker to set the
-   TX audio offset, shared across radios. Preserve RX dial frequency, respect Hold
-   TX, validate the full emission, and handle changes during queued/active TX.
-   Choose the gesture and cancellation behavior consistently with existing UI.
-
-CQ repetition policy, reply selection when multiple callers answer, Hold TX
-semantics/default, and the waterfall gesture remain design decisions. Inspect
-existing code and tests before choosing defaults or requesting clarification.
+- Hardware-check switching K4 ↔ IC-705 from the selector while connected, saved
+  credentials/modes/calibration, and stopping TX during a switch.
+- Hardware-check right-click TX audio changes, independent green RX/red TX
+  markers, held offset across replies/CQ restarts, and cancellation during TX.
+- Fox/Hound would require a separate shared protocol workflow before adding its
+  exception to the normal held TX behavior.
 
 ## Code map
 

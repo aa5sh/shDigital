@@ -13,6 +13,8 @@
 #include <QQuickWindow>
 #include <QQuickItem>
 #include <QSettings>
+#include <QPointer>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <qqml.h>
@@ -57,6 +59,9 @@ class DisplayTests : public QObject {
     auto* tx = dynamic_cast<shdigi::icom::IC705WaveformTransport*>(controller.radioSession_.get());
     QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
     QTRY_VERIFY(!radio.transmitAudio.empty());
+    // Exercise the no-output terminal decision without a 12-second UDP run:
+    // real packet deadlines remain covered by the waveform/transport tests.
+    if (ending == 1) controller.ic705Transmission_->calibrationLevel = 100;
     if (ending == 3) radio.ignoreForwardPowerQueries = true;
     if (ending == 5) radio.powerBcd = QByteArray::fromHex("0064");
     if (ending == 6) radio.swrBcd = QByteArray::fromHex("0120");
@@ -113,7 +118,7 @@ class DisplayTests : public QObject {
     } else {
       QVERIFY(!controller.txCalibrationCurrent());
       QCOMPARE(controller.txAudioLevel(), ending == 4 ? 28 : before);
-      if (ending == 1) QVERIFY(controller.txWorkflowStatus().contains("No power plateau"));
+      if (ending == 1) QVERIFY2(controller.txWorkflowStatus().contains("No power plateau"), qPrintable(controller.txWorkflowStatus()));
       if (ending == 2) QVERIFY(controller.txWorkflowStatus().contains("ALC"));
     }
   }
@@ -239,6 +244,9 @@ class DisplayTests : public QObject {
     QTest::newRow("missing callsign") << false << 9 << 20;
     QTest::newRow("missing grid") << false << 10 << 20;
     QTest::newRow("FT8 complete at 5%") << false << 0 << 5;
+    QTest::newRow("CQ FT8 complete") << false << 11 << 20;
+    QTest::newRow("CQ FT4 complete") << true << 11 << 20;
+    QTest::newRow("CQ HALT active") << true << 12 << 20;
   }
   void ic705WaveformWorkflow() {
     QFETCH(bool, ft4); QFETCH(int, ending); QFETCH(int, audioLevel);
@@ -277,6 +285,12 @@ class DisplayTests : public QObject {
     controller.selectDecode(true, 0);
     QVERIFY(controller.errorText_.isEmpty());
     controller.setQsoMessageIndex(0);
+    if (ending == 11 || ending == 12) {
+      controller.prepareCq();
+      QVERIFY(!controller.automaticQso());
+      QCOMPARE(controller.selectedQsoMessage(), QString("CQ AA5SH EM13"));
+      controller.selectedRxSlotEpochNanoseconds_ = batch.slotStartEpochNanoseconds;
+    }
     if (ending == 9 || ending == 10) {
       QCOMPARE(controller.txWorkflowAction(), QString("Set callsign/grid"));
       QVERIFY(controller.selectedQsoMessage().isEmpty());
@@ -333,7 +347,7 @@ class DisplayTests : public QObject {
     QTRY_VERIFY(!radio.transmitAudio.empty());
     QVERIFY(controller.txPreviewRunning());
     QVERIFY(controller.automaticQso());
-    if (ending == 2) { controller.haltTx(); QVERIFY(controller.txPreviewRunning()); }
+    if (ending == 2 || ending == 12) { controller.haltTx(); QVERIFY(controller.txPreviewRunning()); }
     if (ending == 3) radio.swrBcd = QByteArray::fromHex("0120");
     if (ending == 4) controller.ic705Transmission_->epochBaseline -= 1'000'000'000;
     if (ending == 5) controller.disconnectK4();
@@ -343,7 +357,7 @@ class DisplayTests : public QObject {
     }
     QTRY_VERIFY_WITH_TIMEOUT(!controller.txPreviewRunning(), 16000);
     QTRY_VERIFY(!radio.transmitting);
-    if (ending == 0 || ending == 6) {
+    if (ending == 0 || ending == 6 || ending == 11) {
       QVERIFY(controller.txPreviewStatus().contains("complete"));
       QVERIFY(tx->receiveRestored());
       QCOMPARE(radio.transmitAudio.size(), (count + 239) / 240);
@@ -356,10 +370,13 @@ class DisplayTests : public QObject {
       QVERIFY(tx->receiveRestored());
       QVERIFY(!controller.txPreviewStatus().contains("complete"));
     }
-    QCOMPARE(controller.automaticQso(), ending == 0 || ending == 6);
-    if (ending == 0 || ending == 6) {
-      QVERIFY(controller.qsoLogDraft_.value("started").toLongLong() > 0);
-      QVERIFY(controller.qsoLogDraft_.value("ended").toLongLong() > 0);
+    QCOMPARE(controller.automaticQso(), ending == 0 || ending == 6 || ending == 11);
+    if (ending == 0 || ending == 6 || ending == 11) {
+      if (ending == 11) QVERIFY(controller.qsoLogDraft_.isEmpty());
+      else {
+        QVERIFY(controller.qsoLogDraft_.value("started").toLongLong() > 0);
+        QVERIFY(controller.qsoLogDraft_.value("ended").toLongLong() > 0);
+      }
       // A real adapter transmission completes into the shared RX/reply loop.
       batch.slotStartEpochNanoseconds = (actualTxSlot / duration + 1) * duration;
       batch.messages.clear();
@@ -537,6 +554,52 @@ class DisplayTests : public QObject {
     QCOMPARE(waterfall.binCount(), 0);
   }
 
+  void earlyQsoLoggingAndPeriodCounts_data() {
+    QTest::addColumn<bool>("receivedRoger");
+    QTest::newRow("sent R-report") << false;
+    QTest::newRow("received R-report") << true;
+  }
+  void earlyQsoLoggingAndPeriodCounts() {
+    QFETCH(bool, receivedRoger);
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("log.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.mainFrequencyHz_ = 14'074'000;
+    shdigi::DecodeBatch batch;
+    batch.receiver = controller.decodeReceiverId(true);
+    batch.slotStartEpochNanoseconds = 285'000'000'000LL;
+    batch.messages = {{.text = "AA5SH K1ABC -08", .call1 = "AA5SH", .call2 = "K1ABC",
+                       .frequencyHz = 1500, .estimatedSnrDb = -10}};
+    controller.mainDecodes()->append(batch);
+    controller.mainDecodes()->append(batch);
+    QCOMPARE(controller.mainDecodes()->rowCount(), 2);
+    QCOMPARE(controller.mainDecodes()->periodCount(), 1);
+    controller.selectDecode(true, 0);
+    const int step = receivedRoger ? 1 : 2;
+    QVERIFY(controller.qsoSequencer_.start("AA5SH", "K1ABC", step));
+    controller.qsoSequencer_.enableAutomatic(3);
+    controller.qsoMessageIndex_ = step;
+    controller.noteQsoTransmissionStarted(300'000);
+    controller.completeQsoTransmission(step, 300'000'000'000LL);
+    if (receivedRoger) {
+      QVERIFY(!controller.qsoLogSaved_);
+      batch.slotStartEpochNanoseconds = 315'000'000'000LL;
+      batch.messages.front().text = "AA5SH K1ABC R-08";
+      controller.processQsoReceiveBatch(batch);
+    }
+    QVERIFY(controller.qsoLogSaved_);
+    QCOMPARE(controller.stationStore()->logEntries().size(), 1);
+    QVERIFY(controller.qsoSequencer_.start("AA5SH", "K1ABC", 3));
+    controller.completeQsoTransmission(3, 330'000'000'000LL);
+    QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::complete);
+    QCOMPARE(controller.stationStore()->logEntries().size(), 1);
+    batch.messages.clear();
+    controller.mainDecodes()->append(batch);
+    QCOMPARE(controller.mainDecodes()->periodCount(), 0);
+    QCOMPARE(controller.mainDecodes()->rowCount(), 2);
+  }
   void qsoLoggingAndProfileLayout() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -582,6 +645,388 @@ class DisplayTests : public QObject {
     QCOMPARE(controller.subEnabled(), true);
     QCOMPARE(controller.savedPassword(), QString("test-profile-password"));
   }
+  void waterfallGesturesAndCompactLayout() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("gestures.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.mainFrequencyHz_ = 14'074'000;
+    controller.setWaterfallFrequency(true, 1800, true);
+    shdigi::DecodeBatch batch;
+    batch.receiver = controller.decodeReceiverId(true);
+    batch.slotStartEpochNanoseconds = 315'000'000'000LL;
+    batch.messages = {{.text = "CQ K1ABC FN20", .call2 = "K1ABC", .frequencyHz = 1100}};
+    controller.mainDecodes_.append(batch);
+    controller.selectDecode(true, 0);
+    controller.errorText_.clear();
+    controller.qsoSequencer_.enableAutomatic(3);
+    controller.setOperatingMode(AppController::OperatingMode::callingCq);
+    QQmlApplicationEngine engine;
+    QSignalSpy qmlWarnings(&engine, &QQmlEngine::warnings);
+    engine.rootContext()->setContextProperty("appController", &controller);
+    engine.rootContext()->setContextProperty("fixedFontFamily", "monospace");
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SHDIGI_MAIN_QML)));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto* root = engine.rootObjects().front();
+    auto* window = qobject_cast<QQuickWindow*>(root);
+    QVERIFY(window);
+    QTest::qWait(100);
+    auto* area = root->findChild<QQuickItem*>("mainWaterfallMouse");
+    auto* red = root->findChild<QQuickItem*>("mainTxMarker");
+    auto* green = root->findChild<QQuickItem*>("mainRxMarker");
+    auto* combo = root->findChild<QQuickItem*>("radioProfileCombo");
+    auto* cq = root->findChild<QQuickItem*>("callCqButton");
+    auto* qso = root->findChild<QQuickItem*>("automaticQsoStatus");
+    QVERIFY(area && red && green && combo && cq && qso);
+    QCOMPARE(red->property("txHz").toInt(), 1800);
+    QCOMPARE(green->property("cursorHz").toInt(), 1100);
+    QVERIFY(qAbs(cq->mapToScene({0, 0}).y() - combo->mapToScene({0, 0}).y()) < 10);
+    QVERIFY(qso->mapToScene({0, 0}).y() > window->height() - 80);
+    const auto rightClick = area->mapToScene({area->width() * 0.7, area->height() / 2}).toPoint();
+    QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, rightClick);
+    QVERIFY(qAbs(controller.mainTxAudioFrequency() - 2100) <= 5);
+    QVERIFY(!controller.replyListening());
+    QVERIFY(!controller.callingCq());
+    QCOMPARE(controller.mainRxAudioFrequency(), 1100);
+    const auto leftClick = area->mapToScene({area->width() * 0.4, area->height() / 2}).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, leftClick);
+    QVERIFY(qAbs(controller.mainRxAudioFrequency() - 1200) <= 5);
+    QVERIFY(qAbs(controller.mainTxAudioFrequency() - 2100) <= 5);
+    QCOMPARE(controller.mainFrequencyHz_, 14'074'000ULL);
+    for (int width : {1180, 680}) {
+      window->setWidth(width);
+      QTest::mouseMove(window, {0, 0});
+      QTest::qWait(50);
+      auto* menu = root->findChild<QQuickItem*>("stationMenuButton");
+      QVERIFY(menu);
+      QVERIFY(menu->mapToScene({menu->width(), 0}).x() <= window->width());
+      const auto right = cq->mapToScene({cq->width(), 0}).x();
+      QVERIFY(right <= window->width());
+      QVERIFY(qso->mapToScene({qso->width(), 0}).x() <= window->width());
+      QVERIFY(qso->width() > 30);
+      if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT"))
+        window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + QString::number(width) + ".png");
+    }
+    const auto originalId = controller.stationStore_.activeProfile().value("id").toString();
+    const auto portableId = controller.stationStore_.saveProfile({{"name", "Portable"},
+        {"radioType", "Icom IC-705"}, {"mainMode", "FT4"}});
+    QVERIFY(controller.activateRadioProfile(portableId));
+    QCoreApplication::processEvents();
+    QVERIFY(!controller.supportsSubReceiver());
+    auto* mode = root->findChild<QObject*>("mainDecodeMode");
+    QVERIFY(mode);
+    QCOMPARE(mode->property("currentIndex").toInt(), 1);
+    QCOMPARE(combo->property("currentIndex").toInt(), 1);
+    QVERIFY(controller.activateRadioProfile(originalId));
+    QCoreApplication::processEvents();
+    QVERIFY(controller.supportsSubReceiver());
+    QCOMPARE(mode->property("currentIndex").toInt(), 0);
+    QVERIFY(qAbs(controller.mainTxAudioFrequency() - 2100) <= 5);
+    emit controller.passwordConsumed(); // No toolbar credential fields remain.
+    QCOMPARE(qmlWarnings.count(), 0);
+  }
+
+  void heldWaterfallFrequency_data() {
+    QTest::addColumn<bool>("icom");
+    QTest::newRow("K4") << false;
+    QTest::newRow("IC705") << true;
+  }
+  void heldWaterfallFrequency() {
+    QFETCH(bool, icom);
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    if (icom) {
+      QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+          {"id", "705"}, {"name", "705"}, {"radioType", "Icom IC-705"}}});
+      QSettings().setValue("radio/activeProfile", "705");
+    }
+    AppController controller(nullptr, settings.filePath("hold.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.mainFrequencyHz_ = 14'074'000;
+    controller.setWaterfallFrequency(true, 1800, true);
+    QCOMPARE(controller.mainTxAudioFrequency(), 1800);
+    QVERIFY(!controller.txPreviewRunning());
+    controller.setWaterfallFrequency(true, 900, false);
+    QCOMPARE(controller.mainRxAudioFrequency(), 900);
+    QCOMPARE(controller.mainTxAudioFrequency(), 1800);
+    shdigi::DecodeBatch batch;
+    batch.receiver = controller.decodeReceiverId(true);
+    batch.slotStartEpochNanoseconds = 315'000'000'000LL;
+    batch.messages = {{.text = "CQ K1ABC FN20", .call2 = "K1ABC", .frequencyHz = 1100}};
+    controller.mainDecodes_.append(batch);
+    controller.selectDecode(true, 0);
+    QCOMPARE(controller.selectedAudioFrequencyHz_, 1800U);
+    QCOMPARE(controller.mainRxAudioFrequency(), 1100);
+    QCOMPARE(controller.mainFrequencyHz_, 14'074'000ULL);
+    controller.prepareCq();
+    QCOMPARE(controller.selectedAudioFrequencyHz_, 1800U);
+    controller.qsoSequencer_.enableAutomatic(3);
+    shdigi::TxRouteIntent route{.radio = std::string(controller.radioAdapter_->id()), .receiver = "main",
+        .vfoOrSlice = "A", .dialFrequencyHz = 14'074'000, .audioFrequencyHz = 1800};
+    QVERIFY(controller.txPreview_.arm(300'000'000'000LL, route, "CQ AA5SH EM13"));
+    controller.setWaterfallFrequency(true, 2100, true);
+    QVERIFY(!controller.txPreviewRunning());
+    QVERIFY(!controller.replyListening());
+    QCOMPARE(controller.selectedAudioFrequencyHz_, 2100U);
+    controller.setWaterfallFrequency(true, 2990, true);
+    QCOMPARE(controller.mainTxAudioFrequency(), 2100);
+    controller.mainFrequencyHz_ = 14'349'500;
+    controller.setWaterfallFrequency(true, 2200, true);
+    QCOMPARE(controller.mainTxAudioFrequency(), 2100); // Full emission would cross the band edge.
+    controller.mainFrequencyHz_ = 14'074'000;
+    controller.saveLayout({{"width", 1100}});
+    AppController restored(nullptr, settings.filePath("restore.sqlite"));
+    QCOMPARE(restored.mainTxAudioFrequency(), 2100);
+    if (!icom) {
+      controller.subFrequencyHz_ = 7'074'000;
+      controller.setWaterfallFrequency(false, 2300, true);
+      QCOMPARE(controller.subTxAudioFrequency(), 2300);
+      QCOMPARE(controller.mainTxAudioFrequency(), 2100);
+    }
+    QVERIFY(shdigi::amateurEmissionAllowed(14'348'215, 1700, shdigi::DigitalMode::ft8));
+    QVERIFY(!shdigi::amateurEmissionAllowed(14'348'215, 1700, shdigi::DigitalMode::ft4));
+  }
+
+  void switchRadioWithoutRestart() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    FakeRadio radio;
+    radio.radioMode = QByteArray::fromHex("0101");
+    radio.radioData = QByteArray::fromHex("060101");
+    radio.frequencyBcd = QByteArray::fromHex("0075040700");
+    AppController controller(nullptr, settings.filePath("switch.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    const auto k4Id = controller.stationStore_.activeProfile().value("id").toString();
+    controller.setWaterfallFrequency(true, 1900, true);
+    const auto icomId = controller.stationStore_.saveProfile({{"name", "Portable"},
+        {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+        {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"},
+        {"mainMode", "FT4"}, {"layout", QVariantMap{{"mainTxAudioHz", 2200}, {"subEnabled", true}}}});
+    QVERIFY(!icomId.isEmpty());
+    QPointer<shdigi::RadioEventSource> old = controller.radioSession_.get();
+    QVERIFY(controller.selectRadioProfile(icomId));
+    QVERIFY(old.isNull());
+    QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    QTRY_VERIFY(controller.connected());
+    QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+    QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+    QCOMPARE(controller.radioAdapter_->id(), std::string_view("icom.ic705"));
+    QCOMPARE(controller.decodeReceiverId(true), std::string("ic705.main"));
+    QVERIFY(!controller.supportsSubReceiver());
+    QVERIFY(!controller.subEnabled());
+    QVERIFY(controller.ic705LevelTestAvailable());
+    QCOMPARE(controller.mainTxAudioFrequency(), 2200);
+    shdigi::RadioPcmFrame frame{.main = std::vector<float>(90'000),
+        .firstSampleEpochNanoseconds = 300'000'000'000LL, .sampleRate = 12000};
+    auto decoded = controller.pipeline_->ingest(frame);
+    QVERIFY(decoded.main.decode.has_value());
+    const auto batch = decoded.main.decode->get();
+    QCOMPARE(batch.receiver, std::string("ic705.main"));
+    QCOMPARE(batch.mode, shdigi::DigitalMode::ft4);
+    controller.callCq();
+    QVERIFY(controller.callingCq());
+    QVERIFY(controller.ic705Transmission_);
+    old = controller.radioSession_.get();
+    QVERIFY(controller.activateRadioProfile(k4Id)); // A connected radio can be replaced in place.
+    QVERIFY(old.isNull());
+    QCOMPARE(controller.radioAdapter_->id(), std::string_view("elecraft.k4"));
+    QVERIFY(!controller.connected());
+    QVERIFY(controller.supportsSubReceiver());
+    QVERIFY(!controller.ic705LevelTestAvailable());
+    QVERIFY(!controller.callingCq());
+    QVERIFY(!controller.replyListening());
+    QVERIFY(!controller.txPreviewRunning());
+    QCOMPARE(controller.mainTxAudioFrequency(), 1900);
+    QCOMPARE(controller.mainFrequencyHz_, 0ULL);
+    QCOMPARE(controller.mainDecodes_.rowCount(), 0);
+    controller.disconnectK4();
+    QVERIFY(controller.errorText().isEmpty());
+    QVERIFY(!controller.activateRadioProfile("missing"));
+    QCOMPARE(controller.radioAdapter_->id(), std::string_view("elecraft.k4"));
+  }
+
+  void automaticOperatingModes_data() {
+    QTest::addColumn<bool>("ft4");
+    QTest::newRow("FT8") << false;
+    QTest::newRow("FT4") << true;
+  }
+  void automaticOperatingModes() {
+    QFETCH(bool, ft4);
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    FakeRadio radio;
+    radio.radioMode = QByteArray::fromHex("0101");
+    radio.radioData = QByteArray::fromHex("060101");
+    radio.frequencyBcd = QByteArray::fromHex(ft4 ? "0075040700" : "0040070700");
+    const auto mode = ft4 ? "FT4" : "FT8";
+    QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+        {"id", "705"}, {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+        {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"}, {"mainMode", mode}}});
+    QSettings().setValue("radio/activeProfile", "705");
+    AppController controller(nullptr, settings.filePath("modes.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.setCallAttempts(1);
+    controller.connectK4("127.0.0.1", radio.control.localPort(), "password", mode, "FT8");
+    QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    QTRY_VERIFY(controller.connected());
+    QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+    QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+    const qint64 period = ft4 ? 7'500'000'000LL : 15'000'000'000LL;
+    controller.callCq();
+    QVERIFY(controller.callingCq());
+    QVERIFY(controller.automaticQso());
+    QVERIFY(controller.ic705Transmission_);
+    QVERIFY(!controller.ic705Transmission_->started);
+    QCOMPARE(controller.selectedQsoMessage(), QString("CQ AA5SH EM13"));
+    controller.ic705Transmission_.reset(); // Simulate completion before any PTT request.
+    controller.completeQsoTransmission(5, period * 40);
+    shdigi::DecodeBatch batch;
+    batch.mode = ft4 ? shdigi::DigitalMode::ft4 : shdigi::DigitalMode::ft8;
+    batch.receiver = controller.decodeReceiverId(true);
+    batch.slotStartEpochNanoseconds = period * 41;
+    controller.processQsoReceiveBatch(batch);
+    QVERIFY(!controller.automaticQso());
+    QVERIFY(controller.replyListening());
+    QVERIFY(controller.callingCq());
+    batch.slotStartEpochNanoseconds = period * 43;
+    batch.messages = {{.text = "AA5SH K1ABC FN20", .frequencyHz = 1500, .estimatedSnrDb = -12}};
+    controller.processQsoReceiveBatch(batch);
+    QCOMPARE(controller.selectedTarget(), QString("K1ABC"));
+    QVERIFY(controller.automaticQso());
+    QVERIFY(controller.ic705Transmission_);
+    controller.ic705Transmission_.reset();
+    controller.qsoMessageIndex_ = 4;
+    controller.qsoSequencer_.selectMessage(4);
+    controller.completeQsoTransmission(4, period * 44);
+    controller.updateRequestedTransmission();
+    QVERIFY(controller.callingCq());
+    QCOMPARE(controller.selectedTarget(), QString("CQ"));
+    QVERIFY(controller.ic705Transmission_);
+    controller.haltTx();
+    QVERIFY(!controller.callingCq());
+    QVERIFY(!controller.replyListening());
+
+    // A stronger CQ already logged today must not beat an unworked caller.
+    QVERIFY(controller.stationStore()->saveQso({{"call", "N2ABC"}, {"mode", mode},
+        {"frequencyHz", static_cast<qulonglong>(controller.mainFrequencyHz_)},
+        {"started", QDateTime::currentMSecsSinceEpoch()}}));
+    controller.toggleAutoReply();
+    QVERIFY(controller.autoReply());
+    QVERIFY(!controller.callingCq());
+    const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+    batch.slotStartEpochNanoseconds = (now / period - 1) * period;
+    batch.messages = {{.text = "CQ K1ABC FN20", .call2 = "K1ABC", .frequencyHz = 1500, .estimatedSnrDb = -15},
+                      {.text = "CQ W1XYZ EM10", .call2 = "W1XYZ", .frequencyHz = 1700, .estimatedSnrDb = -4},
+                      {.text = "CQ AA5SH EM13", .call2 = "AA5SH", .frequencyHz = 1500, .estimatedSnrDb = 10},
+                      {.text = "CQ N1ABC FN20", .call2 = "N1ABC", .frequencyHz = 5000, .estimatedSnrDb = 8},
+                      {.text = "CQ N2ABC FN20", .call2 = "N2ABC", .frequencyHz = 1500, .estimatedSnrDb = 12}};
+    auto wrongReceiver = batch;
+    wrongReceiver.receiver = controller.decodeReceiverId(false);
+    controller.processAutoReplyBatch(wrongReceiver);
+    QVERIFY(!controller.ic705Transmission_);
+    controller.processAutoReplyBatch(batch);
+    QCOMPARE(controller.selectedTarget(), QString("W1XYZ"));
+    QCOMPARE(controller.selectedAudioFrequencyHz_, 1500U);
+    QCOMPARE(controller.mainRxAudioFrequency(), 1700);
+    QVERIFY(controller.autoReply());
+    QVERIFY(controller.ic705Transmission_);
+    controller.processAutoReplyBatch(batch);
+    QCOMPARE(controller.selectedTarget(), QString("W1XYZ")); // Busy QSO cannot be replaced.
+    controller.ic705Transmission_.reset();
+    controller.qsoMessageIndex_ = 4;
+    controller.qsoSequencer_.selectMessage(4);
+    controller.completeQsoTransmission(4, period * 44);
+    controller.processAutoReplyBatch(batch);
+    QCOMPARE(controller.selectedTarget(), QString("K1ABC")); // Already attempted W1XYZ is skipped.
+    QVERIFY(controller.ic705Transmission_);
+    controller.haltTx();
+    controller.processAutoReplyBatch(batch);
+    QVERIFY(!controller.autoReply());
+    QVERIFY(!controller.ic705Transmission_);
+
+    controller.mainDecodes_.append(batch);
+    controller.activateDecode(true, 0);
+    QVERIFY2(controller.ic705Transmission_.has_value(), qPrintable(controller.errorText()));
+    QVERIFY(controller.automaticQso());
+    QCOMPARE(radio.keyRequests, 0);
+    controller.ic705Transmission_->plan.slotStartEpochNanoseconds =
+        QDateTime::currentMSecsSinceEpoch() * 1'000'000LL + 500'000'000;
+    auto* tx = dynamic_cast<shdigi::icom::IC705WaveformTransport*>(controller.radioSession_.get());
+    QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
+    controller.activateDecode(true, 1); // Switch callers while TX is active.
+    QVERIFY(controller.transmitRequested());
+    QVERIFY(controller.ic705Transmission_->cancelled);
+    QTRY_VERIFY(controller.ic705Transmission_ && !controller.ic705Transmission_->cancelled);
+    QVERIFY(!controller.transmitRequested());
+    QVERIFY(controller.automaticQso());
+    controller.ic705Transmission_->plan.slotStartEpochNanoseconds =
+        QDateTime::currentMSecsSinceEpoch() * 1'000'000LL + 500'000'000;
+    QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
+    controller.setWaterfallFrequency(true, 2050, true);
+    QCOMPARE(controller.mainTxAudioFrequency(), 2050);
+    QVERIFY(!controller.automaticQso());
+    QTRY_VERIFY(!controller.txPreviewRunning());
+    controller.setOperatingMode(AppController::OperatingMode::callingCq);
+    QVERIFY(controller.qsoSequencer_.start("AA5SH", "K1ABC", 4));
+    controller.qsoSequencer_.enableAutomatic(1);
+    controller.completeQsoTransmission(4, period * 46);
+    controller.haltTx(); // Must cancel the queued return to CQ.
+    QCoreApplication::processEvents();
+    QVERIFY(!controller.callingCq());
+    QVERIFY(!controller.ic705Transmission_);
+    QVERIFY(radio.keyRequests >= 1);
+    // Manual selection still authorizes working a station logged today.
+    controller.activateDecode(true, 4);
+    QCOMPARE(controller.selectedTarget(), QString("N2ABC"));
+    QVERIFY(controller.ic705Transmission_);
+    controller.haltTx();
+  }
+
+  void callingCq_data() { automaticQsoScheduling_data(); }
+  void callingCq() {
+    QFETCH(bool, icom);
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    if (icom) {
+      QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+          {"id", "705"}, {"radioType", "Icom IC-705"}}});
+      QSettings().setValue("radio/activeProfile", "705");
+    }
+    AppController controller(nullptr, settings.filePath("cq.sqlite"));
+    controller.prepareCq();
+    QVERIFY(!controller.decodeSelected());
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.mainFrequencyHz_ = 14'074'000;
+    controller.prepareCq();
+    QCOMPARE(controller.selectedQsoMessage(), QString("CQ AA5SH EM13"));
+    QVERIFY(!controller.automaticQso());
+    QVERIFY(!controller.txPreviewRunning());
+    controller.qsoSequencer_.enableAutomatic(2);
+    controller.completeQsoTransmission(5, 300'000'000'000LL);
+    QVERIFY(controller.qsoLogDraft_.isEmpty());
+    shdigi::DecodeBatch batch;
+    batch.receiver = controller.decodeReceiverId(true);
+    batch.slotStartEpochNanoseconds = 315'000'000'000LL;
+    batch.messages = {{.text = "AA5SH K1ABC FN20", .estimatedSnrDb = -12},
+                      {.text = "AA5SH W1XYZ EM10", .estimatedSnrDb = -5}};
+    controller.processQsoReceiveBatch(batch);
+    QCOMPARE(controller.selectedTarget(), QString("K1ABC"));
+    QCOMPARE(controller.selectedQsoMessage(), QString("K1ABC AA5SH -12"));
+    QCOMPARE(controller.qsoLogDraft_.value("grid").toString(), QString("FN20"));
+    QCOMPARE(controller.selectedAudioFrequencyHz_, 1500U);
+    controller.prepareCq();
+    controller.qsoSequencer_.enableAutomatic(2);
+    controller.haltTx();
+    controller.processQsoReceiveBatch(batch);
+    QCOMPARE(controller.selectedTarget(), QString("CQ"));
+    QVERIFY(!controller.automaticQso());
+  }
+
   void automaticQsoScheduling_data() {
     QTest::addColumn<bool>("icom");
     QTest::newRow("K4") << false;

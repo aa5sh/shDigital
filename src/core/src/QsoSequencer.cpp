@@ -56,8 +56,17 @@ bool QsoSequencer::start(std::string myCall, std::string dxCall,
   return true;
 }
 
+bool QsoSequencer::startCq(std::string myCall) {
+  reset();
+  myCall_ = normalized(std::move(myCall));
+  if (myCall_.empty()) return false;
+  selectedMessage_ = cqMessageIndex;
+  state_ = QsoSequenceState::awaitingTransmit;
+  return true;
+}
+
 void QsoSequencer::selectMessage(const int messageIndex) {
-  if (state_ == QsoSequenceState::idle || messageIndex < 0 || messageIndex > 4)
+  if (state_ == QsoSequenceState::idle || messageIndex < 0 || messageIndex > cqMessageIndex)
     return;
   selectedMessage_ = messageIndex;
   state_ = QsoSequenceState::awaitingTransmit;
@@ -69,13 +78,14 @@ void QsoSequencer::enableAutomatic(const int maximumAttempts) {
   completedAttempts_ = 0;
   attemptsExhausted_ = false;
   automatic_ = true;
+  listening_ = true;
 }
 
-void QsoSequencer::stopAutomatic() { automatic_ = false; }
+void QsoSequencer::stopAutomatic() { automatic_ = false; listening_ = false; }
 
 bool QsoSequencer::beginReceivePeriod(const std::int64_t slotStart,
                                       const std::int64_t slotDuration) {
-  if (!automatic_ || slotDuration <= 0 || slotStart <= lastTransmitSlot_ ||
+  if (!listening_ || slotDuration <= 0 || slotStart <= lastTransmitSlot_ ||
       slotStart <= lastReceiveSlot_ ||
       state_ == QsoSequenceState::awaitingTransmit ||
       state_ == QsoSequenceState::complete || state_ == QsoSequenceState::idle ||
@@ -105,11 +115,12 @@ bool QsoSequencer::noteTransmitCompleted(const int messageIndex,
   lastTransmitSlot_ = slotStart;
   ++completedAttempts_;
   switch (messageIndex) {
+    case cqMessageIndex: state_ = QsoSequenceState::callingCq; break;
     case 0: state_ = QsoSequenceState::waitingForReport; break;
     case 1: state_ = QsoSequenceState::waitingForRReport; break;
     case 2: state_ = QsoSequenceState::waitingForRoger; break;
-    case 3: state_ = QsoSequenceState::waitingFor73; break;
-    case 4: state_ = QsoSequenceState::complete; automatic_ = false; break;
+    case 3: // RR73 is sent once; no returning 73 is required.
+    case 4: state_ = QsoSequenceState::complete; automatic_ = false; listening_ = false; break;
     default: return false;
   }
   return true;
@@ -118,6 +129,27 @@ bool QsoSequencer::noteTransmitCompleted(const int messageIndex,
 std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
   const auto words = fields(text);
   if (words.size() < 3) return std::nullopt;
+
+  if (state_ == QsoSequenceState::callingCq && listening_ &&
+      words.size() == 3 && words[0] == myCall_ && words[1] != myCall_ &&
+      words[1].size() >= 3 && words[1].size() <= 11 &&
+      words[1].find_first_of("0123456789") != std::string::npos &&
+      std::ranges::any_of(words[1], [](unsigned char c) { return std::isalpha(c); }) &&
+      std::ranges::all_of(words[1], [](unsigned char c) { return std::isalnum(c); })) {
+    const auto& payload = words[2];
+    const bool grid = payload.size() == 4 && payload[0] >= 'A' && payload[0] <= 'R' &&
+        payload[1] >= 'A' && payload[1] <= 'R' &&
+        std::isdigit(static_cast<unsigned char>(payload[2])) &&
+        std::isdigit(static_cast<unsigned char>(payload[3]));
+    if (qsoClosingMessage(payload) || (!grid && !signalReport(payload))) return std::nullopt;
+    dxCall_ = words[1];
+    selectedMessage_ = signalReport(payload) ? 2 : 1;
+    completedAttempts_ = 0;
+    attemptsExhausted_ = false;
+    automatic_ = true;
+    state_ = QsoSequenceState::awaitingTransmit;
+    return selectedMessage_;
+  }
 
   // Standard FTx directed messages are "destination sender payload".  If
   // our target answers somebody else while we are retrying, yield the
@@ -149,7 +181,8 @@ std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
     else if (acknowledgedReport(response)) next = 3;
   }
   if (next) {
-    if (*next != selectedMessage_) completedAttempts_ = 0;
+    if (*next != selectedMessage_ || attemptsExhausted_) completedAttempts_ = 0;
+    if (listening_) { automatic_ = true; attemptsExhausted_ = false; }
     selectedMessage_ = *next;
     state_ = QsoSequenceState::awaitingTransmit;
   }
@@ -158,6 +191,7 @@ std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
 
 void QsoSequencer::reset() {
   automatic_ = false;
+  listening_ = false;
   attemptsExhausted_ = false;
   completedAttempts_ = 0;
   lastTransmitSlot_ = 0;
@@ -170,16 +204,17 @@ void QsoSequencer::reset() {
 }
 
 std::string QsoSequencer::status() const {
-  if (attemptsExhausted_) return "TX attempts exhausted";
+  if (attemptsExhausted_) return listening_ ? "TX attempts exhausted · listening for replies" : "TX attempts exhausted";
   if (automatic_) {
     if (!busyCall_.empty())
       return "Auto QSO paused · " + dxCall_ + " working " + busyCall_;
     const char* phase = state_ == QsoSequenceState::awaitingTransmit ? "message ready" : "waiting for reply";
-    return "Auto QSO · " + std::string(phase) + " · attempt " +
+    return (dxCall_.empty() ? "Auto CQ · " : "Auto QSO · ") + std::string(phase) + " · attempt " +
         std::to_string(std::min(completedAttempts_ + (state_ == QsoSequenceState::awaitingTransmit ? 1 : 0), maximumAttempts_)) +
         "/" + std::to_string(maximumAttempts_);
   }
   switch (state_) {
+    case QsoSequenceState::callingCq: return "CQ stopped";
     case QsoSequenceState::idle: return "QSO idle";
     case QsoSequenceState::awaitingTransmit: return "Message ready";
     case QsoSequenceState::waitingForReport: return "Waiting for report";

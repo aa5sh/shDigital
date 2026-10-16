@@ -57,6 +57,8 @@ QHash<int, QByteArray> DecodeListModel::roleNames() const {
 }
 
 void DecodeListModel::append(const shdigi::DecodeBatch& batch) {
+  periodCount_ = static_cast<int>(batch.messages.size());
+  emit countChanged();
   if (batch.messages.empty()) return;
   const auto overflow = static_cast<int>(rows_.size() + batch.messages.size()) -
                         maximumRows;
@@ -97,6 +99,8 @@ void DecodeListModel::setSelectedRow(const int row) {
 }
 
 void DecodeListModel::clear() {
+  periodCount_ = 0;
+  emit countChanged();
   if (rows_.empty()) return;
   beginResetModel();
   rows_.clear();

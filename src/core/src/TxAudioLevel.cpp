@@ -23,9 +23,9 @@ int nextK4TxAudioLevel(const int currentPercent, const int peakAlc) {
 }
 
 bool amateurEmissionAllowed(const std::uint64_t dialHz,
-                            const std::uint32_t audioHz) {
+                            const std::uint32_t audioHz, const DigitalMode mode) {
   const auto low = static_cast<double>(dialHz) + audioHz - 25.0;
-  const auto high = static_cast<double>(dialHz) + audioHz + 75.0;
+  const auto high = static_cast<double>(dialHz) + audioHz + (mode == DigitalMode::ft4 ? 100.0 : 75.0);
   constexpr std::pair<double, double> bands[] = {
       {1'800'000, 2'000'000}, {3'500'000, 4'000'000},
       {5'000'000, 5'500'000}, {7'000'000, 7'300'000},

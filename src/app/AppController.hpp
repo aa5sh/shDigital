@@ -57,6 +57,10 @@ class AppController final : public QObject {
   Q_PROPERTY(bool decodeSelected READ decodeSelected NOTIFY selectionChanged)
   Q_PROPERTY(QString selectedReceiver READ selectedReceiver NOTIFY selectionChanged)
   Q_PROPERTY(QString selectedTarget READ selectedTarget NOTIFY selectionChanged)
+  Q_PROPERTY(int mainTxAudioFrequency READ mainTxAudioFrequency NOTIFY audioFrequencyChanged)
+  Q_PROPERTY(int subTxAudioFrequency READ subTxAudioFrequency NOTIFY audioFrequencyChanged)
+  Q_PROPERTY(int mainRxAudioFrequency READ mainRxAudioFrequency NOTIFY audioFrequencyChanged)
+  Q_PROPERTY(int subRxAudioFrequency READ subRxAudioFrequency NOTIFY audioFrequencyChanged)
   Q_PROPERTY(QString selectedMessage READ selectedMessage NOTIFY selectionChanged)
   Q_PROPERTY(QString selectedDialFrequency READ selectedDialFrequency NOTIFY selectionChanged)
   Q_PROPERTY(QString selectedAudioFrequency READ selectedAudioFrequency NOTIFY selectionChanged)
@@ -65,6 +69,10 @@ class AppController final : public QObject {
   Q_PROPERTY(int qsoMessageIndex READ qsoMessageIndex NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(QString selectedQsoMessage READ selectedQsoMessage NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(bool automaticQso READ automaticQso NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(bool callingCq READ callingCq NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(bool autoReply READ autoReply NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(bool transmitRequested READ transmitRequested NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(bool replyListening READ replyListening NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(QString qsoSequenceStatus READ qsoSequenceStatus NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(bool txPreviewRunning READ txPreviewRunning NOTIFY txPreviewChanged)
   Q_PROPERTY(QString txPreviewStatus READ txPreviewStatus NOTIFY txPreviewChanged)
@@ -95,8 +103,8 @@ class AppController final : public QObject {
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
 
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
-  Q_PROPERTY(bool supportsSubReceiver READ supportsSubReceiver CONSTANT)
-  Q_PROPERTY(bool ic705LevelTestAvailable READ ic705LevelTestAvailable CONSTANT)
+  Q_PROPERTY(bool supportsSubReceiver READ supportsSubReceiver NOTIFY profileChanged)
+  Q_PROPERTY(bool ic705LevelTestAvailable READ ic705LevelTestAvailable NOTIFY profileChanged)
   Q_PROPERTY(bool transmitSupported READ transmitSupported NOTIFY connectionStateChanged)
   Q_PROPERTY(QVariantList mainMeterBars READ mainMeterBars NOTIFY displayChanged)
   Q_PROPERTY(QVariantList subMeterBars READ subMeterBars NOTIFY displayChanged)
@@ -112,11 +120,22 @@ class AppController final : public QObject {
   QString savedSubMode() const;
   QVariantMap qsoLogDraft() const { return qsoLogDraft_; }
   QVariantMap profileLayout() const { return stationStore_.activeProfile().value("layout").toMap(); }
+  int mainTxAudioFrequency() const { return mainTxAudioHz_; }
+  int subTxAudioFrequency() const { return subTxAudioHz_; }
+  int mainRxAudioFrequency() const { return mainRxAudioHz_; }
+  int subRxAudioFrequency() const { return subRxAudioHz_; }
+  Q_INVOKABLE void setWaterfallFrequency(bool mainReceiver, int hz, bool transmit);
+  Q_INVOKABLE void connectRadio();
+  Q_INVOKABLE bool selectRadioProfile(const QString& id);
   Q_INVOKABLE bool activateRadioProfile(const QString& id);
   Q_INVOKABLE QString saveRadioProfile(QVariantMap profile);
   Q_INVOKABLE bool deleteRadioProfile(const QString& id);
   Q_INVOKABLE void saveLayout(const QVariantMap& layout);
   Q_INVOKABLE bool saveQsoLog(QVariantMap entry);
+  bool transmitRequested() const { return requestedTxDeadline_ != 0; }
+  bool callingCq() const { return operatingMode_ == OperatingMode::callingCq; }
+  bool autoReply() const { return operatingMode_ == OperatingMode::autoReply; }
+  bool replyListening() const { return qsoSequencer_.listening(); }
   bool automaticQso() const { return qsoSequencer_.automatic(); }
   QString decodeTiming() const { return mainDecodeTiming_ + (subEnabled_ ? " / " + subDecodeTiming_ : QString{}); }
   QString decodeTimingDetail() const { return mainDecodeTimingDetail_ + "\n" + subDecodeTimingDetail_; }
@@ -124,9 +143,9 @@ class AppController final : public QObject {
   QVariantList subMeterBars() const { return meterBars(false); }
   bool subEnabled() const { return subEnabled_; }
   bool supportsSubReceiver() const {
-    return radioAdapter_.capabilities().hasReceiver("sub");
+    return radioAdapter_->capabilities().hasReceiver("sub");
   }
-  bool ic705LevelTestAvailable() const { return radioAdapter_.id() == "icom.ic705"; }
+  bool ic705LevelTestAvailable() const { return radioAdapter_->id() == "icom.ic705"; }
   bool transmitSupported() const;
   void setSubEnabled(bool enabled);
   QString mainMeter() const { return meterText(true); }
@@ -219,11 +238,16 @@ class AppController final : public QObject {
   Q_INVOKABLE void setTxAudioLevel(int percent);
   Q_INVOKABLE void prepareOnAir();
   Q_INVOKABLE void confirmOnAir();
+  Q_INVOKABLE void callCq();
+  Q_INVOKABLE void toggleAutoReply();
+  Q_INVOKABLE void activateDecode(bool mainReceiver, int row);
+  Q_INVOKABLE void prepareCq();
   Q_INVOKABLE void startTxWorkflow();
   Q_INVOKABLE void startIC705Calibration(int alcLimitPercent = 0, bool autoFind = true);
   Q_INVOKABLE void clearDecodes();
 
  signals:
+  void audioFrequencyChanged();
   void profileChanged();
   void logDraftChanged();
   void displayChanged();
@@ -281,7 +305,26 @@ class AppController final : public QObject {
   shdigi::ReceiverId decodeReceiverId(bool main) const;
   void completeQsoTransmission(int messageIndex, qint64 slotStart);
   void processQsoReceiveBatch(const shdigi::DecodeBatch& batch);
+  void processAutoReplyBatch(const shdigi::DecodeBatch& batch);
+  void selectStation(bool mainReceiver, const DecodeListModel::Selection& selected);
+  void startCqCycle();
+  void requestSelectedTransmission();
+  void updateRequestedTransmission();
+  void stopAutomaticOperation();
+  enum class OperatingMode { off, callingCq, autoReply };
+  void setOperatingMode(OperatingMode mode);
+  OperatingMode operatingMode_{OperatingMode::off};
+  qint64 requestedTxDeadline_{};
+  qint64 cqResumeAtMilliseconds_{};
+  bool requestedRoutePrepared_{};
+  QStringList autoReplyAttemptedCalls_;
   void resetSessionData();
+  void bindRadioSession();
+  void loadAudioFrequencies();
+  int mainTxAudioHz_{1500};
+  int subTxAudioHz_{1500};
+  int mainRxAudioHz_{1500};
+  int subRxAudioHz_{1500};
   [[nodiscard]] QString targetCall(const shdigi::DecodedMessage& message) const;
   void rebuildQsoMessagePlan();
   [[nodiscard]] int initialQsoMessageIndex() const;
@@ -303,12 +346,11 @@ class AppController final : public QObject {
   shdigi::AsyncDecoder decoder_{2, 6};
   shdigi::RadioAdapterRegistry radioRegistry_;
   std::string selectedAdapterId_;
-  const shdigi::IRadioAdapterDescriptor& radioAdapter_;
-  shdigi::K4DualDecodePipeline pipeline_{decoder_, decodeReceiverId(true), decodeReceiverId(false)};
+  const shdigi::IRadioAdapterDescriptor* radioAdapter_;
+  std::unique_ptr<shdigi::K4DualDecodePipeline> pipeline_;
   std::unique_ptr<shdigi::RadioEventSource> radioSession_;
-  shdigi::IRadioControl& radioControl_;
-  shdigi::IRadioAudioSink& radioAudioSink_;
-  shdigi::RadioEventSource& radioEvents_;
+  shdigi::IRadioControl* radioControl_;
+  shdigi::IRadioAudioSink* radioAudioSink_;
   shdigi::wsjt::UdpReporter wsjtUdp_;
   DecodeListModel mainDecodes_;
   DecodeListModel subDecodes_;

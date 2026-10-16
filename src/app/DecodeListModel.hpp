@@ -12,6 +12,7 @@
 class DecodeListModel final : public QAbstractListModel {
   Q_OBJECT
   Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+  Q_PROPERTY(int periodCount READ periodCount NOTIFY countChanged)
 
  public:
   enum Role {
@@ -39,6 +40,7 @@ class DecodeListModel final : public QAbstractListModel {
                               int role) const override;
   [[nodiscard]] QHash<int, QByteArray> roleNames() const override;
 
+  int periodCount() const { return periodCount_; }
   void setCountryLookup(std::function<QString(const QString&, qint64)> lookup);
   void refreshCountries();
   void append(const shdigi::DecodeBatch& batch);
@@ -57,5 +59,6 @@ class DecodeListModel final : public QAbstractListModel {
   static constexpr int maximumRows{250};
   std::vector<Row> rows_;
   int selectedRow_{-1};
+  int periodCount_{0};
   std::function<QString(const QString&, qint64)> countryLookup_;
 };

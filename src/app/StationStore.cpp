@@ -149,6 +149,21 @@ bool StationStore::worked(const QString& call, const QString& band, const QStrin
   query.addBindValue(call.trimmed().toUpper()); query.addBindValue(band); query.addBindValue(mode.toUpper());
   return query.exec() && query.next();
 }
+bool StationStore::workedOnUtcDate(const QString& call, const QString& band,
+                                   const QString& mode, const QDate& date) const {
+  if (!date.isValid() || band.isEmpty()) return false;
+  const auto start = date.startOfDay(QTimeZone::UTC).toMSecsSinceEpoch();
+  const auto end = date.addDays(1).startOfDay(QTimeZone::UTC).toMSecsSinceEpoch();
+  // Query the entire logbook, including entries outside the displayed 1,000.
+  QSqlQuery query(db_);
+  query.prepare("SELECT 1 FROM qsos WHERE call=? AND band=? AND mode=? AND started>=? AND started<? LIMIT 1");
+  query.addBindValue(call.trimmed().toUpper());
+  query.addBindValue(band);
+  query.addBindValue(mode.trimmed().toUpper());
+  query.addBindValue(start);
+  query.addBindValue(end);
+  return query.exec() && query.next();
+}
 bool StationStore::exportAdif(const QUrl& url) {
   QByteArray output("<ADIF_VER:5>3.1.4 <PROGRAMID:9>shDigital <EOH>\n");
   auto field = [](const char* name, const QString& value) -> QByteArray {

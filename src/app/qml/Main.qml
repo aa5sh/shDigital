@@ -13,7 +13,7 @@ ApplicationWindow {
     minimumWidth: 680
     minimumHeight: 520
     visible: true
-    title: "shDigital — K4 Dual Receive"
+    title: "shDigital — " + (appController.stationStore.activeProfile.name || "Radio")
     color: "#11161d"
 
     palette.window: "#11161d"
@@ -43,8 +43,6 @@ ApplicationWindow {
         property real subGain: 0.0
         property real mainContrast: 1.0
         property real subContrast: 1.0
-        property int mainCursorHz: 1500
-        property int subCursorHz: 1500
     }
     property real receiverFraction: 0.5
     function saveCurrentLayout() {
@@ -286,7 +284,7 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         spacing: 0
-                        Label { text: receiverName; font.bold: true; font.pixelSize: 16 }
+                        Label { text: receiverPane.width < 450 ? (mainReceiver ? "MAIN" : "SUB") : receiverName; font.bold: true; font.pixelSize: 16 }
                         ToolButton {
                             objectName: mainReceiver ? "mainFrequencyButton" : "subFrequencyButton"
                             text: dialFrequency
@@ -344,7 +342,7 @@ ApplicationWindow {
                         }
                         displayText: currentIndex < 0 ? "Dial…" : currentText
                         enabled: appController.connected
-                        visible: receiverPane.width >= 520
+                        visible: receiverPane.width >= 600
                         onActivated: function(index) {
                             appController.tuneReceiver(mainReceiver, model[index].mhz)
                         }
@@ -353,15 +351,16 @@ ApplicationWindow {
                     }
                     Label {
                         objectName: mainReceiver ? "mainRadioOperationStatus" : "subRadioOperationStatus"
+                        visible: receiverPane.width >= 500
                         text: appController.radioOperationStatus
                         color: text === "TX" ? "#ef6b73" : "#aeb9c6"
                         font.pixelSize: 11
                     }
-                    Label { text: "MD " + radioMode; color: "#8f9cac"; font.pixelSize: 11 }
+                    Label { visible: receiverPane.width >= 700; text: "MD " + radioMode; color: "#8f9cac"; font.pixelSize: 11 }
                     ComboBox {
                         id: receiverMode
                         objectName: mainReceiver ? "mainDecodeMode" : "subDecodeMode"
-                        Layout.preferredWidth: 82
+                        Layout.preferredWidth: receiverPane.width < 450 ? 68 : 82
                         model: ["FT8", "FT4"]
                         enabled: !appController.connected ||
                                  (appController.radioOperationStatus.indexOf("RX") === 0 &&
@@ -400,18 +399,38 @@ ApplicationWindow {
                 Label { text: "1500 Hz"; anchors.horizontalCenter: parent.horizontalCenter; y: 0; color: "#aeb9c6"; font.pixelSize: 10 }
                 Label { text: "3000"; anchors.right: parent.right; anchors.rightMargin: 3; y: 0; color: "#aeb9c6"; font.pixelSize: 10 }
                 Rectangle {
-                    property int cursorHz: mainReceiver ? waterfallSettings.mainCursorHz : waterfallSettings.subCursorHz
+                    property int cursorHz: mainReceiver ? appController.mainRxAudioFrequency : appController.subRxAudioFrequency
+                    objectName: mainReceiver ? "mainRxMarker" : "subRxMarker"
                     x: Math.max(0, Math.min(parent.width - width, cursorHz * parent.width / 3000 - width / 2))
                     y: 12
-                    width: 2
+                    width: 4
                     height: parent.height - 12
-                    color: accentColor
+                    color: "#42df85"
                     opacity: 0.9
                     Label {
                         anchors.bottom: parent.bottom
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: parent.cursorHz + " Hz"
-                        color: "white"
+                        x: Math.max(-parent.x, Math.min(parent.parent.width - parent.x - width, (parent.width - width) / 2))
+                        text: "RX " + parent.cursorHz + " Hz"
+                        color: "#42df85"
+                        font.pixelSize: 9
+                        style: Text.Outline
+                        styleColor: "#07101c"
+                    }
+                }
+                Rectangle {
+                    objectName: mainReceiver ? "mainTxMarker" : "subTxMarker"
+                    property int txHz: mainReceiver ? appController.mainTxAudioFrequency : appController.subTxAudioFrequency
+                    x: Math.max(0, Math.min(parent.width - width, txHz * parent.width / 3000 - width / 2))
+                    y: 12
+                    width: 2
+                    height: parent.height - 12
+                    color: "#ff565f"
+                    visible: appController.transmitSupported
+                    Label {
+                        anchors.top: parent.top
+                        x: Math.max(-parent.x, Math.min(parent.parent.width - parent.x - width, (parent.width - width) / 2))
+                        text: "TX " + parent.txHz + " Hz"
+                        color: "#ff777e"
                         font.pixelSize: 9
                         style: Text.Outline
                         styleColor: "#07101c"
@@ -423,14 +442,15 @@ ApplicationWindow {
                     anchors.top: parent.top
                     anchors.topMargin: 12
                     anchors.bottom: parent.bottom
+                    objectName: mainReceiver ? "mainWaterfallMouse" : "subWaterfallMouse"
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.CrossCursor
                     onClicked: function(mouse) {
                         const hz = window.waterfallFrequency(mouse.x, width)
-                        if (mainReceiver) waterfallSettings.mainCursorHz = hz
-                        else waterfallSettings.subCursorHz = hz
+                        appController.setWaterfallFrequency(mainReceiver, hz, mouse.button === Qt.RightButton)
                     }
                     ToolTip.visible: containsMouse
-                    ToolTip.text: "Click to set RX audio cursor"
+                    ToolTip.text: "Left-click: RX (green). Right-click: held TX (red); changing TX stops transmission."
                     hoverEnabled: true
                 }
                 ToolButton {
@@ -580,7 +600,7 @@ ApplicationWindow {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: appController.selectDecode(mainReceiver, index)
+                        onClicked: appController.activateDecode(mainReceiver, index)
                     }
                 }
                 Label {
@@ -597,13 +617,7 @@ ApplicationWindow {
     QtObject { id: subModeHolder; property var control: null }
     Connections {
         target: appController
-        function onPasswordConsumed() { passwordField.text = appController.savedPassword }
-        function onProfileChanged() {
-            hostField.text = appController.savedHost
-            portField.value = appController.savedPort
-            passwordField.text = appController.savedPassword
-            window.restoreProfile()
-        }
+        function onProfileChanged() { window.restoreProfile() }
     }
 
     Dialog {
@@ -959,12 +973,12 @@ ApplicationWindow {
             RowLayout {
                 anchors.fill: parent
                 spacing: 8
-                Label { text: "shDigital"; font.bold: true; font.pixelSize: 20; color: "#65c7e8" }
+                Label { visible: window.width >= 900; text: "shDigital"; font.bold: true; font.pixelSize: 20; color: "#65c7e8" }
                 ComboBox {
-                    Layout.preferredWidth: 110
+                    Layout.preferredWidth: window.width < 800 ? 95 : 130
                     model: appController.stationStore.profiles
                     textRole: "name"
-                    enabled: appController.profileEditable
+                    objectName: "radioProfileCombo"
                     currentIndex: {
                         const profiles = appController.stationStore.profiles
                         const id = appController.stationStore.activeProfile.id
@@ -973,49 +987,59 @@ ApplicationWindow {
                     onActivated: function(index) {
                         const id = appController.stationStore.profiles[index].id
                         window.saveCurrentLayout()
-                        appController.activateRadioProfile(id)
+                        appController.selectRadioProfile(id)
                     }
-                }
-                TextField {
-                    id: hostField
-                    Layout.preferredWidth: 120
-                    placeholderText: "K4 IP address"
-                    text: appController.savedHost
-                    readOnly: appController.connected
-                    color: "#eef4fa"
-                    placeholderTextColor: "#8492a2"
-                    background: Rectangle { color: "#202a36"; border.color: hostField.activeFocus ? "#65c7e8" : "#405063"; radius: 4 }
-                }
-                SpinBox {
-                    id: portField
-                    from: 1
-                    to: 65535
-                    value: appController.savedPort
-                    editable: true
-                    enabled: !appController.connected
-                    Layout.preferredWidth: 82
-                }
-                TextField {
-                    id: passwordField
-                    Layout.preferredWidth: 120
-                    text: appController.savedPassword
-                    placeholderText: "Saved network password"
-                    echoMode: TextInput.Password
-                    readOnly: appController.connected
-                    color: "#eef4fa"
-                    placeholderTextColor: "#8492a2"
-                    background: Rectangle { color: "#202a36"; border.color: passwordField.activeFocus ? "#65c7e8" : "#405063"; radius: 4 }
-                    onAccepted: connectButton.clicked()
                 }
                 Button {
                     id: connectButton
+                    Layout.preferredWidth: window.width < 800 ? 90 : implicitWidth
+                    Layout.minimumWidth: 0
+                    font.pixelSize: window.width < 800 ? 11 : 13
                     text: appController.connected ? "Disconnect" : "Connect RX"
                     onClicked: {
                         if (appController.connected) appController.disconnectK4()
-                        else appController.connectK4(hostField.text, portField.value,
-                            passwordField.text, mainModeHolder.control.currentText,
-                            subModeHolder.control.currentText)
+                        else appController.connectRadio()
                     }
+                }
+                Button {
+                    visible: appController.transmitSupported
+                    objectName: "callCqButton"
+                    Layout.preferredWidth: window.width < 800 ? 72 : implicitWidth
+                    Layout.minimumWidth: 0
+                    font.pixelSize: window.width < 800 ? 11 : 13
+                    text: "Call CQ"
+                    checkable: true
+                    checked: appController.callingCq
+                    enabled: appController.connected && !appController.routeTestRunning
+                             && (!appController.txPreviewRunning || appController.callingCq)
+                    onClicked: appController.callCq()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Call CQ on Main; answer callers and resume CQ after each completed QSO"
+                }
+                Button {
+                    visible: appController.transmitSupported
+                    objectName: "autoReplyButton"
+                    Layout.preferredWidth: window.width < 800 ? 85 : implicitWidth
+                    Layout.minimumWidth: 0
+                    font.pixelSize: window.width < 800 ? 11 : 13
+                    text: "Auto Reply"
+                    checkable: true
+                    checked: appController.autoReply
+                    enabled: appController.connected && !appController.routeTestRunning
+                    onClicked: appController.toggleAutoReply()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Answer the strongest eligible CQ on Main when idle; skip stations logged today (UTC) on this band/mode and try each station once per session"
+                }
+                Button {
+                    visible: appController.transmitSupported
+                    text: "HALT TX"
+                    Layout.preferredWidth: window.width < 800 ? 80 : implicitWidth
+                    Layout.minimumWidth: 0
+                    font.pixelSize: window.width < 800 ? 11 : 13
+                    enabled: appController.callingCq || appController.autoReply || appController.replyListening
+                             || appController.transmitRequested || appController.txPreviewRunning || appController.txSafetyArmed
+                    palette.button: "#7a252b"
+                    onClicked: appController.haltTx()
                 }
                 Item { Layout.fillWidth: true }
                 Rectangle {
@@ -1025,7 +1049,7 @@ ApplicationWindow {
                     color: appController.connected ? "#4bd38a" :
                            appController.connectionState === "Error" ? "#ef6b73" : "#d6a84b"
                 }
-                Label { text: appController.connectionState; font.bold: true }
+                Label { visible: window.width >= 1000; text: appController.connectionState; font.bold: true }
                 CheckBox {
                     visible: appController.supportsSubReceiver
                     text: "Sub RX"
@@ -1033,7 +1057,12 @@ ApplicationWindow {
                     onToggled: appController.subEnabled = checked
                 }
                 ToolButton {
-                    text: "Station ▾"
+                    objectName: "stationMenuButton"
+                    text: window.width < 800 ? "☰" : "Station ▾"
+                    Layout.preferredWidth: window.width < 800 ? 32 : implicitWidth
+                    Layout.minimumWidth: 0
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Station menu"
                     onClicked: stationMenu.open()
                     Menu {
                         id: stationMenu
@@ -1106,77 +1135,61 @@ ApplicationWindow {
             background: Rectangle { color: "#171e27"; border.color: "#344150"; radius: 7 }
             RowLayout {
                 anchors.fill: parent
-                spacing: 10
+                spacing: 8
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     spacing: 1
                     Label {
                         objectName: "ic705TxFeedback"
                         text: appController.txFeedbackStatus
                         visible: text.length > 0
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                         color: "#aeb9c6"
-                        font.family: fixedFontFamily
+                        font.pixelSize: 11
                     }
                     Label {
                         text: appController.decodeSelected
-                              ? appController.selectedReceiver + "  •  " + appController.selectedTarget
-                                + (appController.selectedCountry.length ? "  ·  " + appController.selectedCountry : "")
-                              : "Select a decoded message"
+                              ? appController.selectedReceiver + " · " + appController.selectedTarget
+                                + (appController.selectedCountry.length ? " · " + appController.selectedCountry : "")
+                              : "Click a station to reply"
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                         color: appController.decodeSelected ? "#65c7e8" : "#8f9cac"
-                        font.bold: appController.decodeSelected
+                        font.bold: true
                     }
                     Label {
                         text: appController.decodeSelected
-                              ? appController.selectedMessage + "   |   " + appController.selectedDialFrequency
-                                + " + " + appController.selectedAudioFrequency
-                              : "Selection establishes receiver identity and a guarded TX route intent."
+                              ? appController.selectedMessage + " | TX " + appController.selectedAudioFrequency
+                              : "Right-click the waterfall to set held TX audio"
                         color: "#aeb9c6"
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                         font.family: fixedFontFamily
+                        font.pixelSize: 11
                     }
-                }
-                Label {
-                    visible: appController.decodeSelected
-                             && appController.transmitSupported
-                    text: "TX ROUTE " + appController.selectedTxRoute
-                    color: "#66d19e"
-                    font.bold: true
-                }
-                Label {
-                    visible: appController.decodeSelected
-                             && appController.transmitSupported
-                    text: appController.qsoSequenceStatus
-                    color: "#d6a84b"
-                    font.pixelSize: 11
                 }
                 ComboBox {
                     id: qsoMessageCombo
-                    visible: appController.decodeSelected
-                             && appController.transmitSupported
-                    enabled: appController.qsoMessages.length > 0
+                    visible: appController.decodeSelected && appController.transmitSupported
+                    enabled: appController.qsoMessageIndex !== 5 && appController.qsoMessages.length > 0
                              && !appController.txPreviewRunning
-                    Layout.preferredWidth: 210
+                    Layout.preferredWidth: Math.min(210, window.width * 0.28)
+                    Layout.minimumWidth: 100
                     model: appController.qsoMessages
-                    currentIndex: appController.qsoMessageIndex
+                    currentIndex: appController.qsoMessageIndex === 5 ? 0 : appController.qsoMessageIndex
                     font.family: fixedFontFamily
-                    onActivated: function(index) {
-                        appController.setQsoMessageIndex(index)
-                    }
+                    onActivated: function(index) { appController.setQsoMessageIndex(index) }
                     ToolTip.visible: hovered
-                    ToolTip.text: enabled
-                                  ? "TX message; selecting a message stops auto QSO until Transmit is pressed"
-                                  : "Set your callsign and grid in Settings"
+                    ToolTip.text: appController.qsoMessageIndex === 5 ? "CQ at the red TX marker; even slots"
+                                  : "Selecting a message stops auto QSO until Transmit is pressed"
                 }
                 Button {
-                    visible: (appController.decodeSelected || appController.ic705LevelTestAvailable)
-                             && appController.transmitSupported
-                    Layout.preferredWidth: 150
-                    highlighted: appController.txCalibrationCurrent
-                                 && appController.onAirConfirmed
+                    visible: appController.decodeSelected && !appController.automaticQso
+                             && !appController.callingCq && !appController.autoReply && appController.transmitSupported
                     text: appController.txWorkflowAction
-                    enabled: appController.transmitSupported
-                             && !appController.routeTestRunning
+                    enabled: !appController.routeTestRunning
                     onClicked: appController.startTxWorkflow()
                     ToolTip.visible: hovered
                     ToolTip.text: appController.txWorkflowStatus
@@ -1188,17 +1201,6 @@ ApplicationWindow {
                     onClicked: ic705CalibrationDialog.open()
                 }
                 Button {
-                    text: "HALT TX"
-                    enabled: appController.automaticQso
-                             || appController.txSafetyArmed
-                             || appController.txPreviewRunning
-                             || appController.txWorkflowAction === "Cancel calibration"
-                    palette.button: "#7a252b"
-                    onClicked: appController.haltTx()
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Immediately revokes transmit authorization"
-                }
-                Button {
                     visible: appController.decodeSelected
                     text: "Clear"
                     onClicked: appController.clearSelection()
@@ -1208,25 +1210,41 @@ ApplicationWindow {
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 10
-            Label { text: "RX packets " + appController.audioPackets; color: "#8f9cac"; font.pixelSize: 11 }
-            Label { text: "Dropped " + appController.droppedPackets; color: appController.droppedPackets ? "#ff858c" : "#8f9cac"; font.pixelSize: 11 }
+            spacing: 8
             Label {
-                text: "Decode " + appController.decodeBatches + " · " + appController.decodeTiming
+                text: "M " + appController.mainDecodes.periodCount
+                      + (appController.subEnabled ? " / S " + appController.subDecodes.periodCount : "")
+                      + (window.width >= 900 ? " · " + appController.decodeTiming : "")
                 color: "#8f9cac"
                 font.pixelSize: 11
                 ToolTip.visible: decodeTimingHover.hovered
-                ToolTip.text: appController.decodeTimingDetail
+                ToolTip.text: appController.decodeTimingDetail + "\nCounts: latest decoded period\nRX packets " + appController.audioPackets
+                              + " · Dropped " + appController.droppedPackets + " · Batches " + appController.decodeBatches
                 HoverHandler { id: decodeTimingHover }
+            }
+            Label {
+                objectName: "automaticQsoStatus"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: appController.autoReply && !appController.automaticQso && !appController.transmitRequested
+                      ? "Auto Reply · listening for CQ" : appController.qsoSequenceStatus
+                color: "#d6a84b"
+                font.pixelSize: 11
+                elide: Text.ElideRight
+                ToolTip.visible: qsoStatusHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: qsoStatusHover }
             }
             Label {
                 visible: appController.transmitSupported
                 text: appController.txAlcStatus
                 color: "#d6a84b"
                 font.pixelSize: 11
-                font.bold: true
-                Layout.maximumWidth: 190
+                Layout.preferredWidth: window.width >= 900 ? 150 : 85
                 elide: Text.ElideRight
+                ToolTip.visible: audioStatusHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: audioStatusHover }
             }
             SpinBox {
                 visible: appController.transmitSupported
@@ -1238,43 +1256,17 @@ ApplicationWindow {
                 Layout.preferredWidth: 72
                 onValueModified: appController.setTxAudioLevel(value)
                 ToolTip.visible: hovered
-                ToolTip.text: "Saved TX audio level percent; monitor the selected radio’s ALC and SWR"
+                ToolTip.text: "Saved TX audio level percent; monitor ALC and SWR"
             }
-            Label {
-                visible: appController.transmitSupported
-                text: appController.txSafetyStatus
-                color: "#66d19e"
-                font.pixelSize: 11
-                font.bold: true
-                Layout.maximumWidth: 180
-                elide: Text.ElideRight
-                ToolTip.visible: safetyHover.hovered
-                ToolTip.text: text
-                HoverHandler { id: safetyHover }
-            }
-            Label {
-                visible: appController.transmitSupported
-                         && appController.decodeSelected
-                         && !appController.txPreviewRunning
-                text: appController.txWorkflowStatus
-                color: appController.onAirConfirmed ? "#66d19e" : "#d6a84b"
-                font.pixelSize: 11
-                font.bold: true
-                Layout.maximumWidth: 230
-                elide: Text.ElideRight
-            }
-            Item { Layout.fillWidth: true }
             Label {
                 objectName: "radioWorkflowStatus"
                 text: appController.ic705LevelTestAvailable || !appController.transmitSupported
                       ? appController.txWorkflowStatus
-                      : appController.routeTestRunning
-                        ? appController.routeTestStatus : appController.txPreviewStatus
-                color: appController.txPreviewRunning || appController.routeTestRunning
-                       ? "#d6a84b" : "#65c7e8"
-                font.bold: true
+                      : appController.routeTestRunning ? appController.routeTestStatus : appController.txPreviewStatus
+                color: appController.txPreviewRunning || appController.routeTestRunning ? "#d6a84b" : "#65c7e8"
                 font.pixelSize: 11
-                Layout.maximumWidth: appController.ic705LevelTestAvailable || !appController.transmitSupported ? 560 : 280
+                Layout.preferredWidth: Math.min(260, window.width * 0.22)
+                Layout.minimumWidth: 0
                 elide: Text.ElideRight
                 ToolTip.visible: previewHover.hovered
                 ToolTip.text: text

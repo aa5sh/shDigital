@@ -106,6 +106,9 @@ AppController::AppController(QObject* parent, const QString& databasePath,
     wsjtUdp_.sendLoggedQso(qso);
   });
   connect(&countries_, &CountryDatabase::changed, this, refreshWorked);
+  connect(this, &AppController::txPreviewChanged, this, [this] {
+    if (manualTxSettingsPending_ && !txPreviewRunning()) persistManualTxSettings();
+  });
   // Refresh daily status across UTC midnight even when no new decodes arrive.
   auto* workedTimer = new QTimer(this);
   workedTimer->setInterval(1000);
@@ -368,13 +371,20 @@ void AppController::setTxAudioLevel(const int percent) {
   calibratedAtMilliseconds_ = 0;
   calibratedHost_.clear();
   txLevelResult_ = QStringLiteral("manual");
-  QSettings().setValue(QStringLiteral("tx/audioLevelPercent"), level);
+  // Profile writes can block longer than an audio packet deadline.
+  manualTxSettingsPending_ = true;
+  if (!ic705ManualLevelTest()) persistManualTxSettings();
+  emit txAudioLevelChanged();
+  emit onAirSafetyChanged();
+}
+
+void AppController::persistManualTxSettings() {
+  manualTxSettingsPending_ = false;
+  QSettings().setValue(QStringLiteral("tx/audioLevelPercent"), txAudioLevelPercent_);
   QSettings().remove(QStringLiteral("tx/calibratedPeakAlc"));
   QSettings().remove(QStringLiteral("tx/calibratedAtMilliseconds"));
   QSettings().remove(QStringLiteral("tx/calibratedHost"));
   saveRadioCalibration();
-  emit txAudioLevelChanged();
-  emit onAirSafetyChanged();
 }
 
 bool AppController::benchCanConfirm() const {

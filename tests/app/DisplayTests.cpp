@@ -612,14 +612,16 @@ class DisplayTests : public QObject {
       QTRY_VERIFY2(packetPeak() > oldPeak,
                    qPrintable(controller.txWorkflowStatus() + " / " + controller.errorText_));
       QCOMPARE(controller.waveformTransmission_->calibrationLevel, 28);
-      AppController restored(nullptr, settings.filePath("manual-reload.sqlite"));
-      QCOMPARE(restored.txAudioLevel(), 28);
       controller.haltTx();
     }
     QTRY_VERIFY_WITH_TIMEOUT(!controller.txPreviewRunning(), 16000);
     QTRY_VERIFY(!radio.transmitting);
     QVERIFY(tx->receiveRestored());
     QCOMPARE(radio.keyRequests, 1);
+    if (ending == 4) {
+      AppController restored(nullptr, settings.filePath("manual-reload.sqlite"));
+      QCOMPARE(restored.txAudioLevel(), 28);
+    }
     if (ending == 0) {
       QVERIFY2(controller.txCalibrationCurrent(), qPrintable(controller.txWorkflowStatus()));
       QCOMPARE(controller.txAudioLevel(), 23);

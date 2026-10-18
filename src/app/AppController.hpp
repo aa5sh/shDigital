@@ -351,6 +351,8 @@ class AppController final : public QObject {
   bool qsoLogSaved_{};
   void loadRadioCalibration();
   void saveRadioCalibration();
+  void persistManualTxSettings();
+  bool manualTxSettingsPending_{false};
   void captureQsoReply(const QString& message);
   void noteQsoTransmissionStarted(qint64 milliseconds);
   shdigi::AsyncDecoder decoder_{2, 6};

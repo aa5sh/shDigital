@@ -1042,8 +1042,8 @@ ApplicationWindow {
             background: Rectangle { color: "#171e27"; border.color: "#344150"; radius: 7 }
             RowLayout {
                 anchors.fill: parent
-                spacing: window.width < 800 ? 4 : 8
-                Label { visible: window.width >= 900; text: "shDigital"; font.bold: true; font.pixelSize: 20; color: "#65c7e8" }
+                spacing: window.width < 1300 ? 4 : 8
+                Label { Layout.preferredWidth: 100; Layout.minimumWidth: 0; visible: window.width >= 900; text: "shDigital"; font.bold: true; font.pixelSize: 20; color: "#65c7e8" }
                 ComboBox {
                     Layout.preferredWidth: window.width < 800 ? 80 : 130
                     Layout.minimumWidth: 0
@@ -1063,7 +1063,7 @@ ApplicationWindow {
                 }
                 Button {
                     id: connectButton
-                    Layout.preferredWidth: window.width < 800 ? 80 : implicitWidth
+                    Layout.preferredWidth: window.width < 800 ? 80 : 100
                     Layout.minimumWidth: 0
                     font.pixelSize: window.width < 800 ? 11 : 13
                     text: appController.connected ? "Disconnect" : "Connect RX"
@@ -1075,6 +1075,7 @@ ApplicationWindow {
                 ComboBox {
                     objectName: "operatingStyleCombo"
                     visible: window.width >= 900
+                    Layout.minimumWidth: 0
                     Layout.preferredWidth: window.width < 800 ? 88 : 104
                     model: ["Normal", "Hound"]
                     currentIndex: appController.houndMode ? 1 : 0
@@ -1085,7 +1086,7 @@ ApplicationWindow {
                 Button {
                     visible: appController.transmitSupported && !appController.houndMode
                     objectName: "callCqButton"
-                    Layout.preferredWidth: window.width < 800 ? 72 : implicitWidth
+                    Layout.preferredWidth: window.width < 800 ? 72 : 90
                     Layout.minimumWidth: 0
                     font.pixelSize: window.width < 800 ? 11 : 13
                     text: "Call CQ"
@@ -1100,7 +1101,7 @@ ApplicationWindow {
                 Button {
                     visible: appController.transmitSupported && !appController.houndMode
                     objectName: "autoReplyButton"
-                    Layout.preferredWidth: window.width < 800 ? 75 : implicitWidth
+                    Layout.preferredWidth: window.width < 800 ? 75 : 100
                     Layout.minimumWidth: 0
                     font.pixelSize: window.width < 800 ? 11 : 13
                     text: "Auto Reply"
@@ -1114,7 +1115,7 @@ ApplicationWindow {
                 Button {
                     visible: appController.transmitSupported
                     text: "HALT TX"
-                    Layout.preferredWidth: window.width < 800 ? 70 : implicitWidth
+                    Layout.preferredWidth: window.width < 800 ? 70 : 90
                     Layout.minimumWidth: 0
                     font.pixelSize: window.width < 800 ? 11 : 13
                     enabled: appController.callingCq || appController.autoReply || appController.replyListening
@@ -1130,9 +1131,11 @@ ApplicationWindow {
                     color: appController.connected ? "#4bd38a" :
                            appController.connectionState === "Error" ? "#ef6b73" : "#d6a84b"
                 }
-                Label { visible: window.width >= 1000; text: appController.connectionState; font.bold: true }
+                Label { Layout.preferredWidth: 80; Layout.minimumWidth: 0; elide: Text.ElideRight; visible: window.width >= 1000; text: appController.connectionState; font.bold: true }
                 CheckBox {
                     visible: appController.supportsSubReceiver
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: window.width < 800 ? 55 : 90
                     text: window.width < 800 ? "Sub" : "Sub RX"
                     font.pixelSize: window.width < 800 ? 11 : 13
                     checked: appController.subEnabled
@@ -1141,7 +1144,7 @@ ApplicationWindow {
                 ToolButton {
                     objectName: "stationMenuButton"
                     text: window.width < 800 ? "☰" : "Station ▾"
-                    Layout.preferredWidth: window.width < 800 ? 32 : implicitWidth
+                    Layout.preferredWidth: window.width < 800 ? 32 : 90
                     Layout.minimumWidth: 0
                     ToolTip.visible: hovered
                     ToolTip.text: "Station menu"

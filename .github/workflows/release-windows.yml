@@ -1,0 +1,55 @@
+name: Build Windows release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          modules: qtserialport qtmultimedia qtshadertools
+          cache: true
+      - name: Check out pinned vcpkg
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: ef7dbf94b9198bc58f45951adcf1f041fcbc5ea0 # 2025.06.13
+          path: build-deps/vcpkg
+      - name: Bootstrap vcpkg
+        shell: pwsh
+        run: |
+          & ./build-deps/vcpkg/bootstrap-vcpkg.bat -disableMetrics
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
+      - name: Build, test and package
+        shell: pwsh
+        run: |
+          ./scripts/release-windows.ps1 -VcpkgRoot "$pwd/build-deps/vcpkg"
+      - name: Upload installers and portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: shDigital-windows-x64
+          path: |
+            dist/*-setup.exe
+            dist/*-portable.zip
+            dist/*.sha256
+          if-no-files-found: error
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build-diagnostics
+          path: |
+            dist/*-deploy.log
+            build/windows-release/Testing/Temporary/*.log
+            build/windows-release/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore

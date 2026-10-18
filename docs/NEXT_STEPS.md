@@ -272,3 +272,18 @@ to change them. Do not include them in a source commit automatically.
   Start with K4/Icom network paths. Desktop USB serial availability does not imply
   iOS serial support; DriverKit/VOX remains a separate feasibility decision.
 - Hound on-air interoperability remains pending an available conventional Fox.
+
+## Release packaging update
+
+The operator reports the local signed/notarized macOS DMG script finally worked.
+The script stages outside the Documents checkout, normalizes Homebrew Qt install
+names for QML deployment, and uses explicit no-sign deployment before cleaning
+and signing. All 26 tests passed on the operator's Mac before packaging.
+Clean-machine installation and radio validation of the packaged app remain
+separate from script completion.
+
+Added [Windows release tooling](WINDOWS_RELEASE.md) and manual-only
+[GitHub Actions artifact builds](GITHUB_RELEASES.md) for Windows and macOS.
+Windows produces an unsigned installer and portable ZIP by default, with optional
+local SignTool support. Native Windows and first hosted workflow runs are pending.
+No commit, push, workflow dispatch or public release publication was performed.

@@ -51,5 +51,6 @@ jobs:
           path: |
             dist/*-deploy.log
             build/windows-release/Testing/Temporary/*.log
+            build/windows-release/tests/shdigi_display_tests.txt
             build/windows-release/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore

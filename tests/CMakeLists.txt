@@ -114,7 +114,9 @@ if(TARGET shdigi_app)
     Qt6::Quick Qt6::QuickControls2 Qt6::Test Qt6::Sql ZLIB::ZLIB)
   qt_add_resources(shdigi_display_tests country_data_test PREFIX "/countries"
     BASE ../src/app/data FILES ../src/app/data/cty.csv)
-  add_test(NAME shdigi_display_tests COMMAND shdigi_display_tests)
+  # Keep a report even when the Windows runner does not capture QtTest stdout.
+  add_test(NAME shdigi_display_tests COMMAND shdigi_display_tests
+    -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/shdigi_display_tests.txt,txt")
   set_tests_properties(shdigi_display_tests PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 endif()

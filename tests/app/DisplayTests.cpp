@@ -550,6 +550,15 @@ class DisplayTests : public QObject {
     QTRY_VERIFY(controller.ic705AlcAt_ > 0);
     QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
     const int before = controller.txAudioLevel();
+    // Model a slow synchronous settings/signal handler during calibration
+    // setup. This delay must not be mistaken for a system-clock jump.
+    bool delayCalibrationSetup = ending == 1;
+    connect(&controller, &AppController::txWorkflowChanged, &controller, [&] {
+      if (delayCalibrationSetup) {
+        delayCalibrationSetup = false;
+        QTest::qSleep(150);
+      }
+    });
     controller.startIC705Calibration(10, ending != 4);
     QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText_));
     auto* tx = dynamic_cast<shdigi::icom::IC705WaveformTransport*>(controller.radioSession_.get());
@@ -600,7 +609,8 @@ class DisplayTests : public QObject {
       const int oldPeak = packetPeak();
       controller.setTxAudioLevel(28);
       QCOMPARE(controller.waveformTransmission_->calibrationLevel, 28);
-      QTRY_VERIFY(packetPeak() > oldPeak);
+      QTRY_VERIFY2(packetPeak() > oldPeak,
+                   qPrintable(controller.txWorkflowStatus() + " / " + controller.errorText_));
       QCOMPARE(controller.waveformTransmission_->calibrationLevel, 28);
       AppController restored(nullptr, settings.filePath("manual-reload.sqlite"));
       QCOMPARE(restored.txAudioLevel(), 28);
@@ -861,7 +871,8 @@ class DisplayTests : public QObject {
     QTRY_VERIFY_WITH_TIMEOUT(!controller.txPreviewRunning(), 16000);
     QTRY_VERIFY(!radio.transmitting);
     if (ending == 0 || ending == 6 || ending == 11) {
-      QVERIFY(controller.txPreviewStatus().contains("complete"));
+      QVERIFY2(controller.txPreviewStatus().contains("complete"),
+               qPrintable(controller.txPreviewStatus() + " / " + controller.errorText_));
       QVERIFY(tx->receiveRestored());
       QCOMPARE(radio.transmitAudio.size(), (count + 239) / 240);
       for (std::size_t i = 0; i < count; ++i) {
@@ -1298,7 +1309,9 @@ class DisplayTests : public QObject {
       QTest::qWait(50);
       auto* menu = root->findChild<QQuickItem*>("stationMenuButton");
       QVERIFY(menu);
-      QVERIFY(menu->mapToScene({menu->width(), 0}).x() <= window->width());
+      QTRY_VERIFY2(menu->mapToScene({menu->width(), 0}).x() <= window->width(),
+          qPrintable(QString("Window width %1; station menu right edge %2")
+              .arg(window->width()).arg(menu->mapToScene({menu->width(), 0}).x())));
       const auto right = cq->mapToScene({cq->width(), 0}).x();
       QVERIFY(right <= window->width());
       QVERIFY(qso->mapToScene({qso->width(), 0}).x() <= window->width());

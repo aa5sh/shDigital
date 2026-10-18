@@ -1037,6 +1037,7 @@ ApplicationWindow {
 
         Frame {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             padding: 10
             background: Rectangle { color: "#171e27"; border.color: "#344150"; radius: 7 }
             RowLayout {

@@ -1446,8 +1446,10 @@ void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
     saveRadioCalibration();
     emit txWorkflowChanged();
   }
-  transmission.epochBaseline = now;
   transmission.messageIndex = qsoMessageIndex_;
+  // Sample both clocks together after settings writes and signal handlers;
+  // their execution time must not look like a system-clock adjustment.
+  transmission.epochBaseline = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
   transmission.clock.start();
   waveformTransmission_ = std::move(transmission);
   errorText_.clear(); emit errorTextChanged();

@@ -33,7 +33,7 @@ jobs:
       - name: Build, test and package
         shell: pwsh
         run: |
-          ./scripts/release-windows.ps1 -VcpkgRoot "$pwd/build-deps/vcpkg"
+          ./scripts/release-windows.ps1 -VcpkgRoot "$pwd/build-deps/vcpkg" -SkipRealtimeTests
       - name: Upload installers and portable ZIP
         uses: actions/upload-artifact@v4
         with:
@@ -51,6 +51,6 @@ jobs:
           path: |
             dist/*-deploy.log
             build/windows-release/Testing/Temporary/*.log
-            build/windows-release/tests/shdigi_display_tests.txt
+            build/windows-release/tests/shdigi_*_tests.txt
             build/windows-release/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore

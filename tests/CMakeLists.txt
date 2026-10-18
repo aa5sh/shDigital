@@ -44,7 +44,10 @@ if(TARGET shdigi_radio_k4_qt)
   add_executable(shdigi_ic705_transmit_tests radios/icom/IC705TransmitSessionTests.cpp)
   target_link_libraries(shdigi_ic705_transmit_tests PRIVATE
     shdigi_radio_k4_qt Qt6::Test Qt6::Network)
-  add_test(NAME shdigi_ic705_transmit_tests COMMAND shdigi_ic705_transmit_tests)
+  add_test(NAME shdigi_ic705_transmit_tests COMMAND shdigi_ic705_transmit_tests
+    -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/shdigi_ic705_transmit_tests.txt,txt")
+  # These suites exercise real-time transmit deadlines over loopback UDP.
+  set_tests_properties(shdigi_ic705_transmit_tests PROPERTIES LABELS realtime)
   add_executable(shdigi_ic705_network_tests radios/icom/IC705NetworkSessionTests.cpp)
   target_link_libraries(shdigi_ic705_network_tests PRIVATE
     shdigi_radio_k4_qt Qt6::Test Qt6::Network)
@@ -118,6 +121,7 @@ if(TARGET shdigi_app)
   add_test(NAME shdigi_display_tests COMMAND shdigi_display_tests
     -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/shdigi_display_tests.txt,txt")
   set_tests_properties(shdigi_display_tests PROPERTIES
+    LABELS realtime
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 endif()
 

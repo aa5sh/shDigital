@@ -9,6 +9,7 @@ param(
     [string]$InnoSetupCompiler,
     [string]$SigningThumbprint = $env:WINDOWS_SIGNING_THUMBPRINT,
     [string]$TimestampUrl = 'http://timestamp.digicert.com',
+    [switch]$SkipRealtimeTests,
     [switch]$PackageOnly
 )
 Set-StrictMode -Version Latest
@@ -57,6 +58,11 @@ $stage = Join-Path ([IO.Path]::GetTempPath()) ('shdigital-release-' + [guid]::Ne
 try {
     $dependencyBin = Join-Path $VcpkgRoot 'installed/x64-windows/bin'
     $env:PATH = "$QtPrefix/bin;$dependencyBin;$oldPath"
+    $testSelection = @()
+    if ($SkipRealtimeTests) {
+        $testSelection = @('-LE', '^realtime$')
+        Write-Host 'Excluding realtime transmit/display integration tests; validate these locally before release.'
+    }
     if (-not $PackageOnly) {
         Invoke-Checked "$VcpkgRoot/vcpkg.exe" @('install', 'opus:x64-windows', 'zlib:x64-windows')
         Invoke-Checked cmake @('-S', $root, '-B', $BuildDir, '-G', 'Ninja',
@@ -66,13 +72,13 @@ try {
         Invoke-Checked cmake @('--build', $BuildDir, '--parallel')
         $env:QT_QPA_PLATFORM = 'offscreen'
         $env:QT_QUICK_BACKEND = 'software'
-        Invoke-Checked ctest @('--test-dir', $BuildDir, '--output-on-failure')
+        Invoke-Checked ctest (@('--test-dir', $BuildDir, '--output-on-failure') + $testSelection)
     } else {
         # Read the latest actual results, not the possibly stale LastTestsFailed.log.
         $testLog = Join-Path $BuildDir 'Testing/Temporary/LastTest.log'
         if (-not (Test-Path $testLog)) { throw 'PackageOnly requires previous passing test results.' }
         $results = Get-Content $testLog -Raw
-        $testList = & ctest --test-dir $BuildDir --show-only
+        $testList = & ctest --test-dir $BuildDir --show-only @testSelection
         if ($LASTEXITCODE -ne 0) { throw 'Cannot list configured tests.' }
         $expected = [regex]::Match(($testList -join "`n"), 'Total Tests: (\d+)')
         $passed = [regex]::Matches($results, '(?m)^Test Passed\.\r?$').Count

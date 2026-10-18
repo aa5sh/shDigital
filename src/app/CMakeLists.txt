@@ -19,14 +19,17 @@ qt_add_qml_module(shdigi_app
   VERSION 1.0
   QML_FILES qml/Main.qml)
 target_link_libraries(shdigi_app PRIVATE
-  shdigi_core shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_radio_yaesu shdigi_wsjt_udp
+  shdigi_core shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp
   Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2 Qt6::Sql ZLIB::ZLIB)
+if(TARGET shdigi_radio_yaesu)
+  target_link_libraries(shdigi_app PRIVATE shdigi_radio_yaesu)
+endif()
 qt_add_resources(shdigi_app country_data PREFIX "/countries" BASE data
   FILES data/cty.csv data/country-files-copyright.txt)
 qt_add_resources(shdigi_app app_icons PREFIX "/icons" BASE resources/icons
   FILES resources/icons/shDigital-256.png)
 
-if(APPLE)
+if(APPLE AND NOT IOS)
   set_source_files_properties(resources/icons/shDigital.icns PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources")
   target_sources(shdigi_app PRIVATE resources/icons/shDigital.icns)
@@ -44,3 +47,10 @@ set_target_properties(shdigi_app PROPERTIES
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
   WIN32_EXECUTABLE TRUE)
+
+if(IOS)
+  set_target_properties(shdigi_app PROPERTIES
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info-ios.plist.in"
+    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2"
+    XCODE_ATTRIBUTE_SUPPORTED_PLATFORMS "iphoneos iphonesimulator")
+endif()

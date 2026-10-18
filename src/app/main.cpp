@@ -17,6 +17,15 @@ int main(int argc, char* argv[]) {
 
   QQmlApplicationEngine engine;
   AppController controller;
+#ifdef Q_OS_IOS
+  QObject::connect(&app, &QGuiApplication::applicationStateChanged, &controller,
+      [&controller](Qt::ApplicationState state) {
+        if (state != Qt::ApplicationActive) {
+          controller.haltTx();
+          controller.disconnectK4();
+        }
+      });
+#endif
   engine.rootContext()->setContextProperty(QStringLiteral("appController"),
                                            &controller);
   engine.rootContext()->setContextProperty(

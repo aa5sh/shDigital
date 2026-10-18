@@ -18,7 +18,7 @@ else()
 endif()
 
 find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND)
+if(PkgConfig_FOUND AND NOT CMAKE_CROSSCOMPILING)
   pkg_check_modules(OPUS QUIET IMPORTED_TARGET opus)
 endif()
 if(TARGET PkgConfig::OPUS)
@@ -66,11 +66,13 @@ if(TARGET Qt6::Network AND TARGET shdigi_radio_k4_audio)
   target_link_libraries(shdigi_radio_k4_qt PUBLIC
     shdigi_radio_common shdigi_radio_k4 shdigi_radio_k4_audio shdigi_radio_icom Qt6::Core Qt6::Network)
 
-  add_executable(shdigi_k4_probe tools/K4Probe.cpp)
-  target_link_libraries(shdigi_k4_probe PRIVATE
-    shdigi_radio_k4_qt Qt6::Core Qt6::Network)
-  if(TARGET shdigi_radio_k4_audio)
-    target_link_libraries(shdigi_k4_probe PRIVATE shdigi_radio_k4_audio)
-    target_compile_definitions(shdigi_k4_probe PRIVATE SHDIGI_HAS_K4_AUDIO=1)
+  if(NOT IOS)
+    add_executable(shdigi_k4_probe tools/K4Probe.cpp)
+    target_link_libraries(shdigi_k4_probe PRIVATE
+      shdigi_radio_k4_qt Qt6::Core Qt6::Network)
+    if(TARGET shdigi_radio_k4_audio)
+      target_link_libraries(shdigi_k4_probe PRIVATE shdigi_radio_k4_audio)
+      target_compile_definitions(shdigi_k4_probe PRIVATE SHDIGI_HAS_K4_AUDIO=1)
+    endif()
   endif()
 endif()

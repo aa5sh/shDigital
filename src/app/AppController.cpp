@@ -8,10 +8,12 @@
 #include "shdigi/ftx/MessageEncoder.hpp"
 #include "shdigi/ftx/WaveformGenerator.hpp"
 
+#ifndef Q_OS_IOS
 #include "shdigi/radios/yaesu/FTX1Session.hpp"
+#include <QSerialPortInfo>
+#endif
 #include <QMediaDevices>
 #include <QAudioDevice>
-#include <QSerialPortInfo>
 #include <QDateTime>
 #ifdef Q_OS_MACOS
 #include <QCoreApplication>
@@ -40,9 +42,11 @@ shdigi::RadioAdapterRegistry builtInRadioRegistry() {
   registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
     return shdigi::icom::createIC705NetworkSession();
   });
+#ifndef Q_OS_IOS
   registry.registerAdapter(shdigi::yaesu::ftx1Descriptor(), [] {
     return std::make_unique<shdigi::yaesu::FTX1Session>();
   }, "usb-audio-cat");
+#endif
   return registry;
 }
 }  // namespace
@@ -2720,8 +2724,10 @@ QVariantList AppController::usbAudioOutputs() const {
 }
 QVariantList AppController::catPorts() const {
   QVariantList result;
+#ifndef Q_OS_IOS
   for (const auto& port : QSerialPortInfo::availablePorts())
     result.append(QVariantMap{{"id", port.systemLocation()}, {"name", port.portName() + " · " + port.description()}});
+#endif
   return result;
 }
 void AppController::connectRadio() {

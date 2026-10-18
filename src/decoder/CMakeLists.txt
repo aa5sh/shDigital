@@ -16,7 +16,7 @@ else()
     HEADER_FILE_ONLY TRUE)
 endif()
 
-if(TARGET shdigi_radio_k4_qt AND TARGET shdigi_radio_k4_audio)
+if(TARGET shdigi_radio_k4_qt AND TARGET shdigi_radio_k4_audio AND NOT IOS)
   add_executable(shdigi_k4_decode_probe tools/K4DecodeProbe.cpp)
   target_link_libraries(shdigi_k4_decode_probe PRIVATE
     shdigi_decoder shdigi_radio_k4_qt Qt6::Core Qt6::Network)

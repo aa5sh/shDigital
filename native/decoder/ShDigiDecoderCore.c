@@ -5505,8 +5505,7 @@ int32_t shdigi_decoder_decode_window_f32(
       }
       *candidates_examined = candidate_count;
       candidate_end = candidate_count;
-    }
-    if (!wsjt_residual_pass && !sync8_pass) {
+    } else {
       candidate_begin = 0u;
       candidate_end = pass == 0u
           ? search_candidate_count
@@ -5535,17 +5534,17 @@ int32_t shdigi_decoder_decode_window_f32(
          candidate_index < candidate_end &&
              *results_written < result_capacity;
          ++candidate_index) {
-    ShDigiLDPCResult ldpc;
-    ShDigiDecodedMessage message;
+    ShDigiLDPCResult ldpc = {0};
+    ShDigiDecodedMessage message = {0};
     ShDigiWindowDecodeResult decoded;
     uint32_t selected_start = candidates[candidate_index].frame_start_sample;
     float selected_base = candidates[candidate_index].base_frequency_hz;
     float selected_drift = candidates[candidate_index].drift_hz_per_second;
     uint32_t selected_hypothesis = 0u;
-    uint8_t selected_codeword[174];
-    ShDigiLDPCResult provisional_ldpc;
-    ShDigiDecodedMessage provisional_message;
-    uint8_t provisional_codeword[174];
+    uint8_t selected_codeword[174] = {0};
+    ShDigiLDPCResult provisional_ldpc = {0};
+    ShDigiDecodedMessage provisional_message = {0};
+    uint8_t provisional_codeword[174] = {0};
     uint32_t provisional_start = selected_start;
     float provisional_base = selected_base;
     float provisional_drift = selected_drift;

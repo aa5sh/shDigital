@@ -553,7 +553,14 @@ class DisplayTests : public QObject {
     controller.startIC705Calibration(10, ending != 4);
     QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText_));
     auto* tx = dynamic_cast<shdigi::icom::IC705WaveformTransport*>(controller.radioSession_.get());
-    QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
+    // Stop waiting if the controller terminates the attempt, and retain its
+    // reason. A state-only comparison hides preflight/timing failures on CI.
+    QVERIFY(QTest::qWaitFor([&] {
+      return tx->transmitState() == shdigi::icom::TxSessionState::streaming ||
+             !controller.waveformTransmission_;
+    }, 5000));
+    QVERIFY2(tx->transmitState() == shdigi::icom::TxSessionState::streaming,
+             qPrintable(controller.txWorkflowStatus() + " / " + controller.errorText_));
     QTRY_VERIFY(!radio.transmitAudio.empty());
     // Exercise the no-output terminal decision without a 12-second UDP run:
     // real packet deadlines remain covered by the waveform/transport tests.

@@ -1041,10 +1041,11 @@ ApplicationWindow {
             background: Rectangle { color: "#171e27"; border.color: "#344150"; radius: 7 }
             RowLayout {
                 anchors.fill: parent
-                spacing: 8
+                spacing: window.width < 800 ? 4 : 8
                 Label { visible: window.width >= 900; text: "shDigital"; font.bold: true; font.pixelSize: 20; color: "#65c7e8" }
                 ComboBox {
-                    Layout.preferredWidth: window.width < 800 ? 95 : 130
+                    Layout.preferredWidth: window.width < 800 ? 80 : 130
+                    Layout.minimumWidth: 0
                     model: appController.stationStore.profiles
                     textRole: "name"
                     objectName: "radioProfileCombo"
@@ -1061,7 +1062,7 @@ ApplicationWindow {
                 }
                 Button {
                     id: connectButton
-                    Layout.preferredWidth: window.width < 800 ? 90 : implicitWidth
+                    Layout.preferredWidth: window.width < 800 ? 80 : implicitWidth
                     Layout.minimumWidth: 0
                     font.pixelSize: window.width < 800 ? 11 : 13
                     text: appController.connected ? "Disconnect" : "Connect RX"
@@ -1098,7 +1099,7 @@ ApplicationWindow {
                 Button {
                     visible: appController.transmitSupported && !appController.houndMode
                     objectName: "autoReplyButton"
-                    Layout.preferredWidth: window.width < 800 ? 85 : implicitWidth
+                    Layout.preferredWidth: window.width < 800 ? 75 : implicitWidth
                     Layout.minimumWidth: 0
                     font.pixelSize: window.width < 800 ? 11 : 13
                     text: "Auto Reply"
@@ -1112,7 +1113,7 @@ ApplicationWindow {
                 Button {
                     visible: appController.transmitSupported
                     text: "HALT TX"
-                    Layout.preferredWidth: window.width < 800 ? 80 : implicitWidth
+                    Layout.preferredWidth: window.width < 800 ? 70 : implicitWidth
                     Layout.minimumWidth: 0
                     font.pixelSize: window.width < 800 ? 11 : 13
                     enabled: appController.callingCq || appController.autoReply || appController.replyListening
@@ -1131,7 +1132,8 @@ ApplicationWindow {
                 Label { visible: window.width >= 1000; text: appController.connectionState; font.bold: true }
                 CheckBox {
                     visible: appController.supportsSubReceiver
-                    text: "Sub RX"
+                    text: window.width < 800 ? "Sub" : "Sub RX"
+                    font.pixelSize: window.width < 800 ? 11 : 13
                     checked: appController.subEnabled
                     onToggled: appController.subEnabled = checked
                 }

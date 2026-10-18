@@ -82,7 +82,7 @@ std::optional<CatToken> CatCodec::decodeToken(std::string_view response) {
     value.erase(0, 1);
   }
   std::ranges::transform(command, command.begin(),
-                         [](unsigned char c) { return std::toupper(c); });
+                         [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
   return CatToken{.raw = std::string(response),
                   .command = std::move(command),
                   .value = std::move(value)};

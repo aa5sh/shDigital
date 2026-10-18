@@ -39,7 +39,7 @@ std::optional<DiscoveryResponse> DiscoveryCodec::decode(
     return std::nullopt;
   std::string prefix = fields[0].substr(0, 2);
   std::ranges::transform(prefix, prefix.begin(),
-                         [](unsigned char c) { return std::tolower(c); });
+                         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   if (prefix != "k4") return std::nullopt;
   return DiscoveryResponse{.protocol = fields[0],
                            .radioId = fields[1],

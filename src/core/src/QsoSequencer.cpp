@@ -12,7 +12,7 @@ std::string normalized(std::string call) {
   call.erase(std::remove(call.begin(), call.end(), '<'), call.end());
   call.erase(std::remove(call.begin(), call.end(), '>'), call.end());
   std::ranges::transform(call, call.begin(),
-                         [](const unsigned char c) { return std::toupper(c); });
+                         [](const unsigned char c) { return static_cast<char>(std::toupper(c)); });
   const auto slash = call.find('/');
   if (slash != std::string::npos) call.resize(slash);
   return call;

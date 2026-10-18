@@ -1746,9 +1746,18 @@ class DisplayTests : public QObject {
     QCOMPARE(controller.selectedTarget(), QString("N2ABC"));
     QVERIFY(controller.waveformTransmission_);
     QVERIFY(!controller.waveformTransmission_->started);
-    // A late-arriving decode must cancel an already queued waveform.
     auto competing = batch;
     competing.messages = {{.text = "W9XYZ N2ABC R-07", .call2 = "N2ABC"}};
+    // Earlier streaming waits can age the original batch beyond the two-period
+    // freshness limit, especially in FT4. Set explicit ages at this assertion.
+    const auto latestCompletedSlot =
+        (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / period - 1) * period;
+    competing.slotStartEpochNanoseconds = latestCompletedSlot - 2 * period;
+    controller.processQsoReceiveBatch(competing);
+    QVERIFY(controller.waveformTransmission_); // Stale activity cannot cancel TX.
+    QVERIFY(controller.automaticQso());
+    // A fresh late-arriving decode must cancel an already queued waveform.
+    competing.slotStartEpochNanoseconds = latestCompletedSlot;
     controller.processQsoReceiveBatch(competing);
     QVERIFY(!controller.waveformTransmission_);
     QVERIFY(!controller.automaticQso());

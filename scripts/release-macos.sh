@@ -1,0 +1,234 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+usage() {
+  cat <<'HELP'
+Build, deploy Qt, sign, notarize, and create a stapled shDigital DMG.
+
+  SIGN_IDENTITY='Developer ID Application: Name (TEAMID)' \
+  NOTARY_PROFILE='shdigital-notary' ./scripts/release-macos.sh
+
+Required: macOS, Xcode command-line tools, CMake, Ninja, Qt 6.5+,
+Opus, pkg-config, Developer ID certificate/private key in Keychain,
+and a notarytool Keychain profile. See docs/MACOS_RELEASE.md.
+
+Optional environment variables:
+  QT_PREFIX       Qt installation prefix (defaults to Homebrew qt)
+  BUILD_DIR       Build directory (default: build/macos-release)
+  OUTPUT_DIR      Artifact directory (default: dist)
+  ARCH            arm64 or x86_64 (default: current Mac architecture)
+  JOBS            Parallel build jobs (default: sysctl hw.ncpu)
+
+  --package-only  Package the existing build; skip configure/build/tests.
+                  Use after that build has passed its tests.
+HELP
+}
+if [[ "${1:-}" == '--help' || "${1:-}" == '-h' ]]; then usage; exit 0; fi
+PACKAGE_ONLY=false
+if [[ "${1:-}" == '--package-only' && $# -eq 1 ]]; then
+  PACKAGE_ONLY=true
+elif [[ $# -ne 0 ]]; then
+  usage >&2; exit 2
+fi
+[[ "$(uname -s)" == Darwin ]] || { echo 'Run this script on macOS.' >&2; exit 1; }
+: "${SIGN_IDENTITY:?Set SIGN_IDENTITY to your Developer ID Application identity}"
+: "${NOTARY_PROFILE:?Set NOTARY_PROFILE to your notarytool Keychain profile}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+QT_PREFIX="${QT_PREFIX:-$(brew --prefix qt)}"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build/macos-release}"
+OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist}"
+ARCH="${ARCH:-$(uname -m)}"
+JOBS="${JOBS:-$(sysctl -n hw.ncpu)}"
+case "$ARCH" in arm64|x86_64) ;; *) echo 'ARCH must be arm64 or x86_64.' >&2; exit 1;; esac
+for command in cmake ninja codesign hdiutil ditto xcrun plutil shasum xattr file find tee grep otool install_name_tool sed; do
+  command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
+done
+[[ -x "$QT_PREFIX/bin/macdeployqt" ]] || { echo 'QT_PREFIX must contain bin/macdeployqt.' >&2; exit 1; }
+xcrun --find notarytool >/dev/null
+xcrun --find stapler >/dev/null
+# Check credentials before spending time building. No secrets are printed.
+xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null
+if [[ "$PACKAGE_ONLY" == false ]]; then
+cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DSHDIGI_BUILD_APP=ON -DSHDIGI_BUILD_TESTS=ON \
+  -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DCMAKE_OSX_ARCHITECTURES="$ARCH"
+cmake --build "$BUILD_DIR" --parallel "$JOBS"
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+  ctest --test-dir "$BUILD_DIR" --output-on-failure
+
+else
+  [[ -d "$BUILD_DIR/src/app/shdigi_app.app" && -f "$BUILD_DIR/Testing/Temporary/LastTest.log" ]] || {
+    echo '--package-only needs an existing application build and test results.' >&2; exit 1;
+  }
+  # LastTestsFailed.log may survive a later successful CTest run. Inspect the
+  # latest complete run instead, and require a pass for every configured test.
+  TEST_LOG="$BUILD_DIR/Testing/Temporary/LastTest.log"
+  EXPECTED_TESTS="$(ctest --test-dir "$BUILD_DIR" --show-only | sed -n 's/^Total Tests: //p')"
+  PASSED_TESTS="$(grep -c '^Test Passed\.$' "$TEST_LOG" || true)"
+  if [[ -z "$EXPECTED_TESTS" || "$EXPECTED_TESTS" == 0 || "$PASSED_TESTS" != "$EXPECTED_TESTS" ]] ||
+      grep -q '^Test Failed\.' "$TEST_LOG" || ! grep -q '^End testing:' "$TEST_LOG"; then
+    echo 'The latest test log is incomplete or not all configured tests passed; run the full release command.' >&2; exit 1;
+  fi
+  echo "Packaging previously tested build: $BUILD_DIR (build/tests skipped)"
+fi
+
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
+# Documents/Desktop checkouts may be watched by Finder or cloud sync, which
+# can recreate FinderInfo metadata while signing. Stage outside the checkout.
+STAGE="$(mktemp -d /private/tmp/shdigital-release.XXXXXX)"
+trap 'rm -rf "$STAGE"' EXIT
+mkdir "$STAGE/image"
+APP="$STAGE/image/shDigital.app"
+ditto --noextattr --norsrc --noqtn "$BUILD_DIR/src/app/shdigi_app.app" "$APP"
+mkdir -p "$APP/Contents/Resources/Notices"
+ditto "$ROOT/LICENSE" "$APP/Contents/Resources/Notices/shDigital-LICENSE.txt"
+ditto "$ROOT/NOTICE" "$APP/Contents/Resources/Notices/shDigital-NOTICE.txt"
+ditto "$ROOT/native/decoder/LICENSE" "$APP/Contents/Resources/Notices/decoder-LICENSE.txt"
+ditto "$ROOT/src/app/data/country-files-copyright.txt" "$APP/Contents/Resources/Notices/country-files.txt"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+ARTIFACT="$OUTPUT_DIR/shDigital-$VERSION-macos-$ARCH-$(date -u +%Y%m%dT%H%M%SZ)"
+[[ ! -e "$ARTIFACT.dmg" ]] || { echo 'Artifact already exists.' >&2; exit 1; }
+# Homebrew splits Qt into formulae: frameworks used by QML/plugins may not
+# occur in the executable's LC_RPATH entries. Give macdeployqt explicit search
+# locations, including the aggregate Qt lib directory and installed modules.
+QT_LIBRARY_DIRS=("$QT_PREFIX/lib")
+if command -v brew >/dev/null; then
+  BREW_PREFIX="$(brew --prefix)"
+  BREW_QT_PREFIX="$(brew --prefix qt 2>/dev/null || true)"
+  # Do not mix Homebrew modules into a separately installed Qt SDK.
+  if [[ -n "$BREW_QT_PREFIX" && "$(cd "$QT_PREFIX" && pwd -P)" == "$(cd "$BREW_QT_PREFIX" && pwd -P)" ]]; then
+    for library_dir in "$BREW_PREFIX"/opt/qt[a-z]*/lib "$BREW_PREFIX"/opt/qt@6/lib; do
+      [[ -d "$library_dir" ]] || continue
+      QT_LIBRARY_DIRS+=("$library_dir")
+    done
+  fi
+fi
+
+# Qt's @rpath resolver does not consult -libpath for every QML dependency.
+# Build one temporary framework lookup directory and make the staged executable
+# use it for Qt. Because QtCore resolves through it, macdeployqt propagates this
+# path to subsequent QML/plugin deployment. Only the disposable app is modified.
+# macdeployqt's framework parser literally reconstructs the parent as "lib".
+# Any other basename (e.g. qt-libs) silently resolves to a nonexistent sibling.
+QT_LOOKUP="$STAGE/lib"
+mkdir "$QT_LOOKUP"
+for library_dir in "${QT_LIBRARY_DIRS[@]}"; do
+  for library in "$library_dir"/*.framework "$library_dir"/*.dylib; do
+    [[ -e "$library" ]] || continue
+    destination="$QT_LOOKUP/$(basename "$library")"
+    [[ -e "$destination" ]] || ln -s "$library" "$destination"
+  done
+done
+[[ -e "$QT_LOOKUP/QtCore.framework/Versions/A/QtCore" ]] || {
+  echo "Cannot find QtCore in the selected Qt installation: $QT_PREFIX" >&2
+  exit 1
+}
+EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+MAIN_BINARY="$APP/Contents/MacOS/$EXECUTABLE"
+# Keep non-Qt rpaths (Opus and other dependencies); replace Qt library paths.
+RPATH_LIST="$STAGE/original-rpaths.txt"
+otool -l "$MAIN_BINARY" | sed -n 's/^[[:space:]]*path \(.*\) (offset [0-9]*)$/\1/p' > "$RPATH_LIST"
+while IFS= read -r rpath; do
+  for library_dir in "${QT_LIBRARY_DIRS[@]}"; do
+    [[ -d "$library_dir" ]] || continue
+    if [[ "$rpath" == "$library_dir" || "$rpath" == "$(cd "$library_dir" && pwd -P)" ]]; then
+      install_name_tool -delete_rpath "$rpath" "$MAIN_BINARY"
+      break
+    fi
+  done
+done < "$RPATH_LIST"
+install_name_tool -add_rpath "$QT_LOOKUP" "$MAIN_BINARY"
+# Homebrew CMake links Qt using absolute install names. Merely adding an rpath
+# leaves those dependencies unchanged, so macdeployqt never records QT_LOOKUP
+# in deploymentInfo.rpathsUsed and QML imports cannot use it. Normalize the
+# staged executable's Qt framework dependencies to @rpath first.
+DEPENDENCY_LIST="$STAGE/original-dependencies.txt"
+otool -L "$MAIN_BINARY" | sed -n 's/^[[:space:]]*\(.*\) (compatibility version .*$/\1/p' > "$DEPENDENCY_LIST"
+while IFS= read -r dependency; do
+  case "$dependency" in
+    /*/Qt*.framework/Versions/*)
+      framework_name="${dependency##*/}"
+      relative_path="${dependency##*/$framework_name.framework/}"
+      if [[ -e "$QT_LOOKUP/$framework_name.framework/$relative_path" ]]; then
+        install_name_tool -change "$dependency" "@rpath/$framework_name.framework/$relative_path" "$MAIN_BINARY"
+      else
+        echo "Selected Qt SDK does not contain dependency: $dependency" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done < "$DEPENDENCY_LIST"
+
+echo "Deploying Qt with temporary framework lookup: $QT_LOOKUP"
+
+# Deploy first, then remove Finder/resource-fork metadata from the disposable
+# staged app before signing. Do not change the source tree, SDK or build app.
+xattr -cr "$APP"
+DEPLOY_LOG="$ARTIFACT-deploy.log"
+"$QT_PREFIX/bin/macdeployqt" "$APP" -qmldir="$ROOT/src/app/qml" \
+  -always-overwrite -no-codesign "-libpath=$QT_LOOKUP" -verbose=1 2>&1 | tee "$DEPLOY_LOG"
+# Some macdeployqt versions report errors but still return success.
+if grep -Eq '^[[:space:]]*ERROR:' "$DEPLOY_LOG"; then
+  echo "Qt deployment failed; see $DEPLOY_LOG. Signing/notarization stopped." >&2
+  exit 1
+fi
+xattr -cr "$APP"
+# A release must not retain a dependency on the temporary lookup directory.
+if otool -l "$MAIN_BINARY" | grep -F "$QT_LOOKUP"; then
+  echo 'Qt deployment retained its temporary rpath; refusing to sign.' >&2
+  exit 1
+fi
+
+# Sign actual Mach-O files first, then enclosing bundles from the inside out.
+# Never use --deep to sign: it can hide an incorrectly signed nested component.
+while IFS= read -r -d '' binary; do
+  case "$(file -b "$binary")" in
+    *Mach-O*)
+      codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+        --entitlements "$ROOT/scripts/macos-release.entitlements" "$binary"
+      ;;
+  esac
+done < <(find "$APP/Contents" -type f -print0)
+while IFS= read -r -d '' bundle; do
+  xattr -cr "$bundle"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+    --entitlements "$ROOT/scripts/macos-release.entitlements" "$bundle"
+done < <(find "$APP/Contents" -depth -type d \
+  \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' -o -name '*.bundle' \) -print0)
+# Nested signing/copy tools may have added attributes after the initial sweep.
+xattr -cr "$APP"
+if ! codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+  --entitlements "$ROOT/scripts/macos-release.entitlements" "$APP"; then
+  xattr -lr "$APP" > "$ARTIFACT-signing-attributes.log" 2>&1 || true
+  echo "App signing failed; attribute report: $ARTIFACT-signing-attributes.log" >&2
+  exit 1
+fi
+codesign --verify --deep --strict --verbose=2 "$APP"
+
+notarize() {
+  local package="$1" result="$2" status
+  xcrun notarytool submit "$package" --keychain-profile "$NOTARY_PROFILE" \
+    --wait --output-format plist > "$result"
+  status="$(plutil -extract status raw -o - "$result")"
+  if [[ "$status" != Accepted ]]; then
+    echo "Notarization failed; result: $result" >&2
+    echo 'Use the submission id in that file with xcrun notarytool log.' >&2
+    exit 1
+  fi
+}
+ditto -c -k --keepParent "$APP" "$STAGE/shDigital.zip"
+notarize "$STAGE/shDigital.zip" "$ARTIFACT-app-notary.plist"
+xcrun stapler staple "$APP"
+xcrun stapler validate "$APP"
+ln -s /Applications "$STAGE/image/Applications"
+hdiutil create -volname shDigital -srcfolder "$STAGE/image" \
+  -format UDZO -ov "$ARTIFACT.dmg"
+codesign --timestamp --sign "$SIGN_IDENTITY" "$ARTIFACT.dmg"
+notarize "$ARTIFACT.dmg" "$ARTIFACT-dmg-notary.plist"
+xcrun stapler staple "$ARTIFACT.dmg"
+xcrun stapler validate "$ARTIFACT.dmg"
+hdiutil verify "$ARTIFACT.dmg"
+shasum -a 256 "$ARTIFACT.dmg" > "$ARTIFACT.dmg.sha256"
+echo "Release ready: $ARTIFACT.dmg"

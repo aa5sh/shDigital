@@ -4,7 +4,8 @@ This is a development handoff based on the K4 and IC-705 integrations. It descri
 both the existing implementation and proposed improvements; USB support described
 below describes the broader plan. The first implemented USB path is
 [FTX-1 USB Audio/CAT](FTX1_USB_INTEGRATION.md); receive is operator-confirmed,
-and USB transmit is implemented with fake-session validation pending physical TX checks.
+and the operator reports its tests and on-air contact passed.
+The next requested path is [IC-705 USB Audio/CI-V](IC705_USB_IMPLEMENTATION_PLAN.md).
 
 Suggested new-session prompt:
 

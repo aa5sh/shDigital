@@ -21,7 +21,7 @@ struct Rig {
     auto endpoint=std::make_unique<FakeUsb>(); usb=endpoint.get(); usb->now=&now;
     session=std::make_unique<FTX1Session>(std::move(endpoint),[this] { return std::pair<qint64,qint64>{now+offset,now}; });
     if (!session->connectRadio(options)) qFatal("fake connect failed");
-    usb->reply("FA014074000;FB144174000;MD02;MD1C;FT0;TX0;EX0104131;EX0104180000;PC1005;RM4000000;RM6012000;RM5000000;");
+    usb->reply("FA014074000;FB144174000;MD02;MD1C;FT0;TX0;EX0104131;EX0104181500;PC1005;RM4000000;RM6012000;RM5000000;");
     emit usb->audioBlock(std::vector<float>(480),12000,now);
   }
   qint64 utc() const { return now+offset; }
@@ -84,7 +84,7 @@ class FTX1TransmitTests : public QObject {
   void partialSlotTrimsAndLatency() {
     Rig r; r.options.outputLatencyMilliseconds=40;
     r.session->disconnect(); QVERIFY(r.session->connectRadio(r.options));
-    r.usb->reply("FA014074000;FB144174000;MD02;MD1C;FT0;TX0;EX0104131;EX0104180000;PC1005;RM4000000;RM6012000;RM5000000;");
+    r.usb->reply("FA014074000;FB144174000;MD02;MD1C;FT0;TX0;EX0104131;EX0104181500;PC1005;RM4000000;RM6012000;RM5000000;");
     emit r.usb->audioBlock(std::vector<float>(480),12000,r.now);
     std::vector<float> waveform(48000);
     for (std::size_t i=0;i<waveform.size();++i) waveform[i]=static_cast<float>(i)/100000;
@@ -157,8 +157,9 @@ class FTX1TransmitTests : public QObject {
   void preflightAndPayload() {
     Rig r;
     r.usb->reply("EX0104130;"); QVERIFY(!r.start()); QCOMPARE(r.usb->keys,0);
-    r.usb->reply("EX0104131;EX0104181500;"); QVERIFY(!r.start());
-    r.usb->reply("EX0104180000;TX2;"); QVERIFY(!r.start());
+    r.usb->reply("EX0104131;EX0104180000;"); QVERIFY(!r.start());
+    QVERIFY(r.session->transmitError().find("1500 Hz")!=std::string::npos);
+    r.usb->reply("EX0104181500;TX2;"); QVERIFY(!r.start());
     r.usb->reply("TX0;"); r.now+=3000000000LL; QVERIFY(!r.start());
     Rig valid;
     std::vector<float> invalid(1200,std::numeric_limits<float>::quiet_NaN()); QVERIFY(!valid.start(0,false,invalid));

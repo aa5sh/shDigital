@@ -86,6 +86,25 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   subDecodes_.setWorkedLookup(workedLookup);
   auto refreshWorked = [this] { mainDecodes_.refreshWorked(); subDecodes_.refreshWorked(); };
   connect(&stationStore_, &StationStore::logChanged, this, refreshWorked);
+  connect(&stationStore_, &StationStore::qsoAdded, this, [this](const QVariantMap& entry) {
+    shdigi::wsjt::LoggedQso qso;
+    qso.timeOn = QDateTime::fromMSecsSinceEpoch(entry.value("started").toLongLong(), QTimeZone::UTC);
+    qso.timeOff = QDateTime::fromMSecsSinceEpoch(entry.value("ended").toLongLong(), QTimeZone::UTC);
+    qso.dxCall = entry.value("call").toString();
+    qso.dxGrid = entry.value("grid").toString();
+    qso.frequencyHz = entry.value("frequencyHz").toULongLong();
+    qso.mode = entry.value("mode").toString();
+    qso.reportSent = entry.value("reportSent").toString();
+    qso.reportReceived = entry.value("reportReceived").toString();
+    if (entry.value("powerWatts").toDouble() > 0)
+      qso.txPower = QString::number(entry.value("powerWatts").toDouble(), 'g', 12);
+    qso.comments = entry.value("comments").toString();
+    qso.name = entry.value("name").toString();
+    qso.myCall = entry.value("stationCall").toString();
+    qso.operatorCall = qso.myCall;
+    qso.myGrid = entry.value("stationGrid").toString();
+    wsjtUdp_.sendLoggedQso(qso);
+  });
   connect(&countries_, &CountryDatabase::changed, this, refreshWorked);
   // Refresh daily status across UTC midnight even when no new decodes arrive.
   auto* workedTimer = new QTimer(this);
@@ -159,6 +178,7 @@ void AppController::bindRadioSession() {
   });
   connect(radioSession_.get(), &shdigi::RadioEventSource::failure, this,
           [this](const QString& detail) {
+    if (hound_.active()) haltTx();
     errorText_ = detail;
     emit errorTextChanged();
   });
@@ -169,6 +189,7 @@ void AppController::bindRadioSession() {
     ++audioPackets_;
     auto result = pipeline_->ingest(frame);
     if (!result) {
+      if (hound_.active()) haltTx();
       errorText_ = QString::fromStdString(result.audioError);
       emit errorTextChanged();
     } else {
@@ -206,12 +227,14 @@ QString AppController::selectedDialFrequency() const {
 }
 
 QString AppController::selectedQsoMessage() const {
+  if (houndMode_) return hound_.active() && houndTx_ ? QString::fromStdString(houndTx_->message) : QString{};
   if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex && !qsoMessages_.isEmpty()) return qsoMessages_.front();
   return qsoMessageIndex_ >= 0 && qsoMessageIndex_ < qsoMessages_.size()
       ? qsoMessages_[qsoMessageIndex_] : QString{};
 }
 
 QString AppController::qsoSequenceStatus() const {
+  if (houndMode_) return QString::fromStdString(hound_.status()) + (qsoLogSaved_ ? " · logged" : "");
   return QString::fromStdString(qsoSequencer_.status()) +
       (qsoLogSaved_ ? " · logged" : "");
 }
@@ -548,7 +571,7 @@ void AppController::setWaterfallFrequency(bool mainReceiver, int hz, bool transm
     return;
   }
   auto& offset = mainReceiver ? mainTxAudioHz_ : subTxAudioHz_;
-  if (offset == hz) return;
+  if (offset == hz && !hound_.active()) return;
   haltTx(); // Revoke queued waveforms; changing a marker never starts TX.
   if (txPreviewRunning()) cancelTxPreview();
   offset = hz;
@@ -576,6 +599,7 @@ void AppController::setOperatingMode(OperatingMode mode) {
 }
 
 void AppController::stopAutomaticOperation() {
+  if (hound_.active()) stopHound("Stopped; click Fox to call again");
   qsoSequencer_.stopAutomatic();
   requestedTxDeadline_ = 0;
   cqResumeAtMilliseconds_ = 0;
@@ -584,6 +608,7 @@ void AppController::stopAutomaticOperation() {
 }
 
 void AppController::callCq() {
+  if (houndMode_) return;
   if (callingCq()) { haltTx(); return; }
   haltTx();
   if (!connected() || txPreviewRunning()) return;
@@ -598,6 +623,7 @@ void AppController::startCqCycle() {
 }
 
 void AppController::toggleAutoReply() {
+  if (houndMode_) return;
   const bool wasEnabled = autoReply();
   haltTx();
   if (!wasEnabled && connected() && transmitSupported()) {
@@ -606,6 +632,7 @@ void AppController::toggleAutoReply() {
 }
 
 void AppController::activateDecode(bool mainReceiver, int row) {
+  if (houndMode_) { activateHoundDecode(mainReceiver, row); return; }
   if (!(mainReceiver ? mainDecodes_ : subDecodes_).selectionAt(row)) return;
   const auto mode = operatingMode_;
   const auto attempted = autoReplyAttemptedCalls_;
@@ -616,6 +643,7 @@ void AppController::activateDecode(bool mainReceiver, int row) {
 }
 
 bool AppController::ensureTargetAvailable() {
+  if (houndMode_) return hound_.active() && houndTx_.has_value();
   if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex ||
       (!qsoSequencer_.pausedForOtherQso() && !targetBusy(selectedMainReceiver_, selectedTarget_))) return true;
   stopAutomaticOperation();
@@ -663,7 +691,10 @@ void AppController::updateRequestedTransmission() {
         const auto mode = operatingMode_;
         const auto attempted = autoReplyAttemptedCalls_;
         const auto deadline = requestedTxDeadline_;
-        prepareOnAir();
+        const bool preparingHound = houndMode_ && hound_.active();
+        if (preparingHound) prepareOnAirRoute();
+        else prepareOnAir();
+        if (preparingHound && !hound_.active()) return;
         setOperatingMode(mode);
         autoReplyAttemptedCalls_ = attempted;
         requestedTxDeadline_ = deadline;
@@ -677,6 +708,7 @@ void AppController::updateRequestedTransmission() {
 }
 
 void AppController::prepareCq() {
+  if (houndMode_) return;
   if (txPreviewRunning() || automaticQso() || routeTestRunning()) return;
   const auto message = QStringLiteral("CQ %1 %2").arg(stationCallsign_, stationGrid_.left(4));
   if (!shdigi::ftx::encodeMessage(mainDecodeMode_, message.toStdString()).succeeded() ||
@@ -713,6 +745,7 @@ void AppController::prepareCq() {
 }
 
 void AppController::startTxWorkflow() {
+  if (houndMode_ && !hound_.active()) { errorText_ = "Hound: click a fresh Fox decode to authorize calling."; emit errorTextChanged(); return; }
   if (automaticQso()) { haltTx(); return; }
   if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get()) && transmitSupported()) {
     if (waveformTransmission_) cancelTxPreview();
@@ -796,6 +829,10 @@ void AppController::prepareOnAir() {
   if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) return;
   if (!transmitSupported()) return;
   haltTx();
+  prepareOnAirRoute();
+}
+
+void AppController::prepareOnAirRoute() {
   benchConfirmationMilliseconds_ = 0;
   if (!radioControl_->prepareTransmitEnvironment(shdigi::TransmitEnvironment::onAir)) {
     errorText_ = QStringLiteral("Connect the K4 before preparing on-air operation.");
@@ -882,7 +919,7 @@ void AppController::startOnAirTransmission() {
         emit errorTextChanged();
       }
       stopAutomaticOperation();
-    } else if (!automaticQso()) {
+    } else if (!houndMode_ && !automaticQso()) {
       qsoSequencer_.selectMessage(qsoMessageIndex_);
       qsoSequencer_.enableAutomatic(maximumCallAttempts_);
     }
@@ -915,7 +952,7 @@ void AppController::startOnAirTransmission() {
   if (!txPreviewRunning()) {
     txOnAirPhysical_ = false;
     stopAutomaticOperation();
-  } else if (!automaticQso()) {
+  } else if (!houndMode_ && !automaticQso()) {
     qsoSequencer_.selectMessage(qsoMessageIndex_);
     qsoSequencer_.enableAutomatic(maximumCallAttempts_);
   }
@@ -1045,6 +1082,7 @@ void AppController::retuneForDecodeMode(const bool mainReceiver) {
 }
 
 void AppController::setMainDecodeMode(const QString& mode) {
+  if (houndMode_ && mode == "FT4") setHoundMode(false);
   const auto nextMode = digitalMode(mode);
   if (nextMode == mainDecodeMode_) return;
   if (radioTransmitting_ || txPreviewRunning()) {
@@ -1063,6 +1101,7 @@ void AppController::setMainDecodeMode(const QString& mode) {
 }
 
 void AppController::setSubDecodeMode(const QString& mode) {
+  if (houndMode_ && mode == "FT4") setHoundMode(false);
   const auto nextMode = digitalMode(mode);
   if (nextMode == subDecodeMode_) return;
   if (radioTransmitting_ || txPreviewRunning()) {
@@ -1272,6 +1311,7 @@ void AppController::clearSelection() {
 }
 
 void AppController::setQsoMessageIndex(const int index) {
+  if (houndMode_) return;
   if ((qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex && index != shdigi::QsoSequencer::cqMessageIndex) || index < 0 || index >= qsoMessages_.size() || index == qsoMessageIndex_)
     return;
   if (txPreviewRunning()) cancelTxPreview();
@@ -1380,7 +1420,7 @@ void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
   }
   const qint64 duration = safety.route.mode == shdigi::DigitalMode::ft4 ? 7'500'000'000LL : 15'000'000'000LL;
   const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
-  const auto parity = 1 - (selectedRxSlotEpochNanoseconds_ / duration) % 2;
+  const auto parity = houndMode_ ? 1 : 1 - (selectedRxSlotEpochNanoseconds_ / duration) % 2;
   WaveformTransmission transmission;
   if (calibration) {
     transmission.plan = {.route = safety.route, .message = message,
@@ -1622,7 +1662,7 @@ void AppController::startTxPreview() {
   const int oppositeParity = static_cast<int>(1 - ((rxSlotIndex % 2 + 2) % 2));
   if (!txPreview_.arm(QDateTime::currentMSecsSinceEpoch() * 1'000'000LL,
                       route, selectedQsoMessage().toStdString(),
-                      oppositeParity)) {
+                      houndMode_ ? 1 : oppositeParity)) {
     errorText_ = QStringLiteral("The TX timing preview could not be armed.");
     emit errorTextChanged();
     return;
@@ -1985,6 +2025,7 @@ void AppController::handleTelemetry(
   if (routeChanged && decodeSelected_) emit selectionChanged();
   if (routeChanged && routeTestRunning()) updateRouteTest();
   if (txSafetyArmed() && !txSafety_.revalidate(txSafetySnapshot())) {
+    if (houndMode_) { cancelTxPreview(); return; }
     stopAutomaticOperation();
     emit qsoMessagePlanChanged();
     txSafety_.restorationComplete(false);
@@ -2046,6 +2087,7 @@ int AppController::initialQsoMessageIndex() const {
 }
 
 void AppController::pollDecodes() {
+  checkHoundHealth();
   const auto workflowStatus = txWorkflowStatus();
   if (workflowStatus != lastTxWorkflowStatus_) {
     lastTxWorkflowStatus_ = workflowStatus;
@@ -2142,7 +2184,7 @@ void AppController::pollDecodes() {
 }
 
 void AppController::updateTxPreview() {
-  if (txPreviewRunning() && (txOnAirPhysical_ || (waveformTransmission_ && !waveformTransmission_->calibration)) &&
+  if (!houndMode_ && txPreviewRunning() && (txOnAirPhysical_ || (waveformTransmission_ && !waveformTransmission_->calibration)) &&
       qsoMessageIndex_ != shdigi::QsoSequencer::cqMessageIndex &&
       targetBusy(selectedMainReceiver_, selectedTarget_)) {
     haltTx();
@@ -2305,6 +2347,8 @@ void AppController::updateTxPreview() {
 }
 
 void AppController::resetSessionData() {
+  if (hound_.active()) stopHound("Radio session changed");
+  houndCalls_.clear();
   if (!connected()) {
     waveformTransmission_.reset(); waveformTxStatus_.clear();
     emit txPreviewChanged();
@@ -2469,6 +2513,14 @@ shdigi::ReceiverId AppController::decodeReceiverId(bool main) const {
 }
 
 void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) {
+  if (houndMode_) {
+    if (houndTx_ && hound_.transmitted(slotStart, houndTx_->acknowledgedReport)) {
+      pipeline_->reset();
+      emit qsoMessagePlanChanged();
+      emit txWorkflowChanged();
+    }
+    return;
+  }
   // Discard decode windows overlapping TX before accepting the next RX period.
   if (!qsoSequencer_.noteTransmitCompleted(messageIndex, slotStart)) return;
   pipeline_->reset();
@@ -2491,6 +2543,7 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
 }
 
 void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
+  if (houndMode_) { processHoundBatch(batch); return; }
   if (!decodeSelected_ || !batch.succeeded() ||
       batch.receiver != decodeReceiverId(selectedMainReceiver_) ||
       batch.mode != (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_)) return;
@@ -2590,6 +2643,7 @@ bool AppController::targetBusy(bool mainReceiver, const QString& target,
 }
 
 void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
+  if (houndMode_) return;
   if (!autoReply() || automaticQso() || requestedTxDeadline_ || txPreviewRunning() ||
       !connected() || !batch.succeeded() || batch.receiver != decodeReceiverId(true) ||
       batch.mode != mainDecodeMode_) return;
@@ -2821,6 +2875,10 @@ void AppController::captureQsoReply(const QString& message) {
   emit logDraftChanged();
 }
 void AppController::noteQsoTransmissionStarted(qint64 milliseconds) {
+  if (houndMode_ && hound_.active()) {
+    qsoLogDraft_["frequencyHz"] = static_cast<qulonglong>(selectedDialFrequencyHz_ + selectedAudioFrequencyHz_);
+    qsoLogDraft_["audioFrequencyHz"] = selectedAudioFrequencyHz_;
+  }
   if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex) return;
   if (qsoLogDraft_.value("started").toLongLong() == 0) qsoLogDraft_["started"] = milliseconds;
   qsoLogDraft_["powerWatts"] = exactPowerWatts_;
@@ -2870,4 +2928,194 @@ void AppController::saveRadioCalibration() {
 bool AppController::profileEditable() const {
   return radioControl_->connectionState() == shdigi::RadioConnectionState::disconnected ||
          radioControl_->connectionState() == shdigi::RadioConnectionState::error;
+}
+
+void AppController::setHoundMode(bool enabled) {
+  if (enabled == houndMode_) return;
+  haltTx();
+  if (txPreviewRunning()) cancelTxPreview();
+  houndMode_ = enabled;
+  hound_ = shdigi::HoundSequencer{};
+  houndTx_.reset();
+  qsoLogSaved_ = false;
+  clearSelection();
+  // Entering Hound never changes a decoder mode or tunes a radio. Only FT8
+  // clicks qualify.
+  emit qsoMessagePlanChanged();
+  emit audioFrequencyChanged();
+  emit txWorkflowChanged();
+}
+
+void AppController::stopHound(const std::string& reason) {
+  hound_.stop(reason);
+  houndTx_.reset();
+  if (decodeSelected_) {
+    selectedAudioFrequencyHz_ =
+        selectedMainReceiver_ ? mainTxAudioHz_ : subTxAudioHz_;
+    selectedAudioFrequency_ =
+        QStringLiteral("%1 Hz").arg(selectedAudioFrequencyHz_);
+  }
+  emit audioFrequencyChanged();
+  emit selectionChanged();
+  emit qsoMessagePlanChanged();
+}
+
+void AppController::activateHoundDecode(bool mainReceiver, int row) {
+  const auto selection =
+      (mainReceiver ? mainDecodes_ : subDecodes_).selectionAt(row);
+  if (!selection) return;
+  haltTx();  // A different click revokes the old exchange before authorizing
+             // another.
+  if (txPreviewRunning()) cancelTxPreview();
+  const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+  const auto slot = selection->slotMilliseconds * 1'000'000LL;
+  const auto mode = mainReceiver ? mainDecodeMode_ : subDecodeMode_;
+  auto fox = targetCall(selection->message);
+  fox.remove('<');
+  fox.remove('>');
+  const auto& message = selection->message;
+  if (message.messageType == 0 && message.subtype == 1) {
+    const auto resolved = houndCalls_.resolve(message.hash2, 10, slot);
+    fox = resolved ? QString::fromStdString(*resolved) : QString{};
+  }
+  if (!connected() || mode != shdigi::DigitalMode::ft8 || slot <= 0 ||
+      slot / shdigi::HoundSequencer::period % 2 != 0 || now < slot ||
+      now - slot > 60'000'000'000LL ||
+      !std::isfinite(message.baseFrequencyHz) ||
+      message.baseFrequencyHz < 200 || message.baseFrequencyHz > 900 ||
+      !shdigi::houndFoxBase(fox.toStdString()) ||
+      !shdigi::houndStandardCall(stationCallsign_.toStdString())) {
+    errorText_ = QStringLiteral(
+        "Hound needs a fresh even-period FT8 Fox decode and a standard station "
+        "callsign; SuperFox is unsupported.");
+    emit errorTextChanged();
+    return;
+  }
+  auto chosen = *selection;
+  chosen.message.call2 = fox.toStdString();
+  selectStation(mainReceiver, chosen);
+  qsoSequencer_.reset();
+  const int held = mainReceiver ? mainTxAudioHz_ : subTxAudioHz_;
+  const int callingHz = held > 1000 && held <= 2900 ? held : 1500;
+  if (!hound_.start(stationCallsign_.toStdString(), stationGrid_.toStdString(),
+                    fox.toStdString(), callingHz, maximumCallAttempts_, now)) {
+    errorText_ = QString::fromStdString(hound_.status());
+    emit errorTextChanged();
+    return;
+  }
+  houndEpoch_ = now;
+  houndClock_.start();
+  houndCalls_.learn(fox.toStdString(), slot);
+  houndCalls_.learn(stationCallsign_.toStdString(), slot);
+  qsoLogDraft_["hound"] = true;
+  qsoLogDraft_["initialAudioFrequencyHz"] = callingHz;
+  requestHoundTransmission();
+}
+
+void AppController::requestHoundTransmission() {
+  const auto next = hound_.nextTransmission();
+  if (!next || txPreviewRunning() || requestedTxDeadline_) return;
+  if (!shdigi::amateurEmissionAllowed(selectedDialFrequencyHz_, next->audioHz,
+                                      shdigi::DigitalMode::ft8) ||
+      next->audioHz < 200 || next->audioHz > 2900) {
+    haltTx();
+    errorText_ =
+        "Hound emission is outside the supported passband or amateur band.";
+    emit errorTextChanged();
+    return;
+  }
+  houndTx_ = next;
+  selectedAudioFrequencyHz_ = next->audioHz;
+  selectedAudioFrequency_ = QStringLiteral("%1 Hz (Hound)").arg(next->audioHz);
+  qsoMessageIndex_ = next->acknowledgedReport ? 2 : 0;
+  emit audioFrequencyChanged();
+  emit selectionChanged();
+  emit qsoMessagePlanChanged();
+  requestSelectedTransmission();
+}
+
+void AppController::processHoundBatch(const shdigi::DecodeBatch& batch,
+                                      qint64 nowEpochNanoseconds) {
+  if (!batch.succeeded() || batch.mode != shdigi::DigitalMode::ft8) return;
+  const auto slot = batch.slotStartEpochNanoseconds;
+  const auto now = nowEpochNanoseconds
+                       ? nowEpochNanoseconds
+                       : QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+  if (slot <= 0 || slot > now || now - slot > 60'000'000'000LL) return;
+  // Learn every explicit sender/recipient before resolving hashes; decode order
+  // is irrelevant.
+  for (const auto& m : batch.messages) {
+    if (!(m.flags & 1)) houndCalls_.learn(m.call1, slot);
+    if (!(m.flags & 2)) houndCalls_.learn(m.call2, slot);
+  }
+  if (!hound_.active() ||
+      batch.receiver != decodeReceiverId(selectedMainReceiver_) ||
+      txPreviewRunning() || requestedTxDeadline_)
+    return;
+  houndCalls_.learn(stationCallsign_.toStdString(), slot);
+  std::vector<shdigi::HoundFoxMessage> messages;
+  for (const auto& m : batch.messages) {
+    if (!std::isfinite(m.estimatedSnrDb)) continue;
+    const auto parsed = shdigi::parseHoundFoxMessage(
+        {m.call1, m.call2, m.exchange, m.messageType, m.subtype, m.flags,
+         m.hash1, m.hash2, m.reportDb, m.baseFrequencyHz,
+         qRound(m.estimatedSnrDb)},
+        houndCalls_, slot);
+    if (parsed) messages.push_back(*parsed);
+  }
+  if (!hound_.observe(slot, now, messages)) return;
+  if (hound_.reportReceived())
+    qsoLogDraft_["reportReceived"] =
+        QString::fromStdString(shdigi::houndReport(*hound_.reportReceived()));
+  if (hound_.reportSent())
+    qsoLogDraft_["reportSent"] =
+        QString::fromStdString(shdigi::houndReport(*hound_.reportSent()));
+  if (hound_.phase() == shdigi::HoundPhase::complete) {
+    qsoLogDraft_["ended"] = slot / 1'000'000LL;
+    qsoLogDraft_["signoffReceived"] = "RR73";
+    if (!qsoLogSaved_ && stationStore_.autoLog()) saveQsoLog(qsoLogDraft_);
+    houndTx_.reset();
+    selectedAudioFrequencyHz_ =
+        selectedMainReceiver_ ? mainTxAudioHz_ : subTxAudioHz_;
+    selectedAudioFrequency_ =
+        QStringLiteral("%1 Hz").arg(selectedAudioFrequencyHz_);
+    emit audioFrequencyChanged();
+    emit selectionChanged();
+  } else if (!hound_.active()) {
+    const auto reason = hound_.reason();
+    stopHound(reason);
+  } else
+    requestHoundTransmission();
+  emit logDraftChanged();
+  emit qsoMessagePlanChanged();
+  emit txWorkflowChanged();
+}
+
+void AppController::checkHoundHealth() {
+  if (!hound_.active()) return;
+  const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+  const bool clockHealthy =
+      houndClock_.isValid() &&
+      std::abs(now - houndEpoch_ - houndClock_.nsecsElapsed()) <= 100'000'000LL;
+  const auto actualDial =
+      selectedMainReceiver_ ? mainFrequencyHz_ : subFrequencyHz_;
+  const auto mode = selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_;
+  const int catMode = selectedMainReceiver_ ? mainModeValue_ : subModeValue_;
+  // Route preparation may change USB to DATA-USB. Once listening again,
+  // an operator CAT mode change must revoke authorization as well.
+  const bool receiveModeReady =
+      txPreviewRunning() || requestedTxDeadline_ ||
+      (radioAdapter_->id() == "elecraft.k4"  ? catMode == 6
+       : radioAdapter_->id() == "icom.ic705" ? catMode == 1
+                                             : catMode == 2 || catMode == 12);
+  hound_.checkHealth(
+      now, clockHealthy,
+      connected() && actualDial == selectedDialFrequencyHz_ &&
+          mode == shdigi::DigitalMode::ft8 && receiveModeReady &&
+          radioOperationStatus() != QStringLiteral("RX/TX unknown"));
+  if (!hound_.active()) {
+    const auto reason = hound_.reason();
+    haltTx();
+    stopHound(reason);
+  }
 }

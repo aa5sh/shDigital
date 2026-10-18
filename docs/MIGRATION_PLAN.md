@@ -1,6 +1,23 @@
 # shDigital Qt Migration Plan
 
-Status: product direction confirmed, 2026-10-14
+Status: product direction confirmed, 2026-10-14; progress updated 2026-10-17.
+
+## Current progress and next order
+
+Normal desktop FT8/FT4 operation is implemented. Operator acceptance includes
+FTX-1 USB operation/contact and completed-QSO delivery to QLog. Conventional
+Hound software and deterministic fixtures are implemented; on-air Hound
+interoperability is pending. A roughly one-hour receive run exposed decode
+scrolling at retained-history turnover; a regression check and UI fix are added.
+This is not yet evidence of the eight-hour soak exit criterion below.
+
+A [macOS release script](MACOS_RELEASE.md) now automates build/tests, Qt deployment,
+signing, notarization and DMG creation; real macOS execution and clean-machine
+acceptance remain pending. Next radio work is [IC-705 USB Audio/CI-V](IC705_USB_IMPLEMENTATION_PLAN.md).
+Keep the confirmed distribution order: direct macOS, Windows, then stores/mobile;
+phase numbering below describes work packages rather than a requirement to ship
+mobile before Windows. Mobile should reuse the core and QML controls, with
+responsive layouts and platform-specific lifecycle/audio safety work.
 
 ## Confirmed product direction
 

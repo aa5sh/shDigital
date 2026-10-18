@@ -4,6 +4,8 @@ add_library(shdigi_core STATIC
   include/shdigi/core/RadioAdapter.hpp
   include/shdigi/core/RadioSession.hpp
   include/shdigi/core/RadioWaveformTransport.hpp
+  src/HoundProtocol.cpp
+  src/HoundSequencer.cpp
   src/QsoMessagePlan.cpp
   src/QsoSequencer.cpp
   src/RadioCapabilities.cpp

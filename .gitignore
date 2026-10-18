@@ -19,3 +19,6 @@ CMakeUserPresets.json
 # Local editor caches and settings
 /.cache/
 *.user
+
+# Signed release artifacts and notarization results
+/dist/

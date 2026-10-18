@@ -79,7 +79,10 @@ DecodeBatch NativeDecoder::decode(const DecodeRequest& request) const {
                               .estimatedSnrDb = result.estimated_snr_db,
                               .syncScore = result.sync_score,
                               .flags = result.flags,
-                              .reportDb = result.report_db});
+                              .reportDb = result.report_db,
+                              .messageType = result.message_type, .subtype = result.subtype,
+                              .hash1 = result.hash1, .hash2 = result.hash2,
+                              .baseFrequencyHz = result.base_frequency_hz});
   }
   return batch;
 }

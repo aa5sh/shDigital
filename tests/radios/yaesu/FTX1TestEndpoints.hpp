@@ -52,7 +52,7 @@ class FakeUsb final : public FTX1Endpoints {
     if (cmd=="FT;") reply(vfo ? "FT1;" : "FT0;");
     if (cmd=="TX;" && !dropPtt) reply(ptt ? "TX1;" : "TX0;");
     if (cmd=="EX010413;") reply("EX0104131;");
-    if (cmd=="EX010418;") reply("EX0104180000;");
+    if (cmd=="EX010418;") reply("EX0104181500;");
     if (cmd=="RM4;") reply("RM4"+QByteArray::number(alc).rightJustified(3,'0')+"000;");
     if (cmd=="RM6;") reply("RM6"+QByteArray::number(swr).rightJustified(3,'0')+"000;");
     if (cmd=="RM5;") reply("RM5000000;");

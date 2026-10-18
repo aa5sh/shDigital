@@ -6,6 +6,7 @@
 #include "StationStore.hpp"
 #include "shdigi/core/QsoMessagePlan.hpp"
 #include "shdigi/core/QsoSequencer.hpp"
+#include "shdigi/core/HoundSequencer.hpp"
 #include "shdigi/core/TxSequencer.hpp"
 #include "shdigi/core/TxSafetyArbiter.hpp"
 #include "shdigi/core/TxAudioLevel.hpp"
@@ -68,6 +69,7 @@ class AppController final : public QObject {
   Q_PROPERTY(QStringList qsoMessages READ qsoMessages NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(int qsoMessageIndex READ qsoMessageIndex NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(QString selectedQsoMessage READ selectedQsoMessage NOTIFY qsoMessagePlanChanged)
+  Q_PROPERTY(bool houndMode READ houndMode WRITE setHoundMode NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(bool automaticQso READ automaticQso NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(bool callingCq READ callingCq NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(bool autoReply READ autoReply NOTIFY qsoMessagePlanChanged)
@@ -120,8 +122,8 @@ class AppController final : public QObject {
   QString savedSubMode() const;
   QVariantMap qsoLogDraft() const { return qsoLogDraft_; }
   QVariantMap profileLayout() const { return stationStore_.activeProfile().value("layout").toMap(); }
-  int mainTxAudioFrequency() const { return mainTxAudioHz_; }
-  int subTxAudioFrequency() const { return subTxAudioHz_; }
+  int mainTxAudioFrequency() const { return hound_.active() && selectedMainReceiver_ ? selectedAudioFrequencyHz_ : mainTxAudioHz_; }
+  int subTxAudioFrequency() const { return hound_.active() && !selectedMainReceiver_ ? selectedAudioFrequencyHz_ : subTxAudioHz_; }
   int mainRxAudioFrequency() const { return mainRxAudioHz_; }
   int subRxAudioFrequency() const { return subRxAudioHz_; }
   Q_INVOKABLE void setWaterfallFrequency(bool mainReceiver, int hz, bool transmit);
@@ -138,8 +140,10 @@ class AppController final : public QObject {
   bool transmitRequested() const { return requestedTxDeadline_ != 0; }
   bool callingCq() const { return operatingMode_ == OperatingMode::callingCq; }
   bool autoReply() const { return operatingMode_ == OperatingMode::autoReply; }
-  bool replyListening() const { return qsoSequencer_.listening(); }
-  bool automaticQso() const { return qsoSequencer_.automatic(); }
+  bool houndMode() const { return houndMode_; }
+  Q_INVOKABLE void setHoundMode(bool enabled);
+  bool replyListening() const { return houndMode_ ? hound_.active() : qsoSequencer_.listening(); }
+  bool automaticQso() const { return houndMode_ ? hound_.active() : qsoSequencer_.automatic(); }
   QString decodeTiming() const { return mainDecodeTiming_ + (subEnabled_ ? " / " + subDecodeTiming_ : QString{}); }
   QString decodeTimingDetail() const { return mainDecodeTimingDetail_ + "\n" + subDecodeTimingDetail_; }
   QVariantList mainMeterBars() const { return meterBars(true); }
@@ -394,6 +398,18 @@ class AppController final : public QObject {
   QStringList qsoMessages_;
   int qsoMessageIndex_{-1};
   shdigi::QsoSequencer qsoSequencer_;
+  bool houndMode_{};
+  shdigi::HoundSequencer hound_;
+  shdigi::HoundCallbook houndCalls_;
+  std::optional<shdigi::HoundTransmission> houndTx_;
+  QElapsedTimer houndClock_;
+  qint64 houndEpoch_{};
+  void prepareOnAirRoute();
+  void activateHoundDecode(bool mainReceiver, int row);
+  void processHoundBatch(const shdigi::DecodeBatch& batch, qint64 nowEpochNanoseconds = 0);
+  void requestHoundTransmission();
+  void stopHound(const std::string& reason);
+  void checkHoundHealth();
   void startWaveformTransmission(bool calibration = false, bool autoFind = true);
   void updateWaveformTransmission();
   struct WaveformTransmission {

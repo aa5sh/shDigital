@@ -1,6 +1,9 @@
 # FT8 Hound implementation plan
 
-Status: planning only. No Hound protocol support is implemented.
+Status: software implemented and automated validation passed (2026-10-17).
+The protocol audit and supported subset are documented in
+[HOUND_PROTOCOL.md](HOUND_PROTOCOL.md). Conventional Hound is implemented;
+on-air Hound interoperability is not yet verified.
 Scope confirmed by the operator: **Hound only**. Do not implement Fox operation,
 Fox queues, multi-signal Fox TX, or SuperFox as part of this task.
 
@@ -166,7 +169,7 @@ exchange, then TX timing/routing with controlled equipment, then an authorized
 real Hound contact. Record model/firmware, connection path, mode/dial/audio
 frequencies, period times, messages, logs, and any guard failures. A real contact
 or interoperability evidence is required before claiming Hound support verified.
-No hardware test can be performed by this plan-writing session.
+Hardware acceptance remains pending; automated tests generate no physical RF.
 
 ## Code starting points
 
@@ -185,3 +188,37 @@ No hardware test can be performed by this plan-writing session.
 
 See [RADIO_INTEGRATION_GUIDE.md](RADIO_INTEGRATION_GUIDE.md) for transport boundaries
 and IC-705 timing lessons. Hound protocol rules belong above these transports.
+
+
+## Implementation record — 2026-10-17
+
+- Added the linked protocol audit with pinned reference revision, wire examples,
+  frequency/parity rules, transition table, license boundary, and unsupported cases.
+- Retained the native type-0.1 decoder and its existing official black-box vectors.
+  Extended the C++ result to carry type/subtype, hashes, and base tone frequency.
+  Added a real waveform-to-C++ combined-message fixture and outgoing Hound vectors.
+- Added independent core Hound addressing/hash resolution and exchange sequencing.
+  Normal `QsoSequencer` and the shared `DryRunTxSequencer` behavior remain unchanged.
+- Added explicit Normal/Hound selection (wide toolbar; Station → Operating mode
+  at all widths), per-receiver effective markers, transport routing, cancellation,
+  and completion-only logging. No mode selection or reconnect grants TX authority.
+- Added K4 packet-path and IC-705 waveform-path fake-session workflow/cancellation
+  coverage. Added narrow-window mode-choice checks alongside the existing normal
+  regressions. No Fox transmitter, queues, multi-signal generation, or SuperFox.
+
+Supported subset: standard Hound calls; standard or unambiguous compound Fox
+calls up to 11 characters; initial calls 1001–2900 Hz; Fox signals 200–900 Hz.
+Unsupported calls/frequencies fail closed. See the protocol note for retry and
+hash-expiration policies. Calibrate the K4 in Normal mode before selecting Hound
+if its saved calibration is not current; the existing USB/manual audio policy is
+unchanged. Hardware validation remains required using the checklist above.
+
+## Automated verification — 2026-10-17
+
+Linux ARM64 build in `build/linux-agent`: the pre-Hound baseline passed all
+24 CTest targets. The completed implementation passed all 26 CTest targets,
+including the new core protocol and native codec fixtures, with normal FT8/FT4
+regressions retained. Focused app workflow, cancellation (including profile
+switching), and compact-layout checks passed 37 QtTest results. QML lint and
+`git diff --check` passed. K4 and IC-705 transport completion is simulated in
+these tests; no physical radio or Hound interoperability claim follows.

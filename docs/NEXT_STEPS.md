@@ -1,4 +1,4 @@
-# Development handoff — 2026-10-16
+# Development handoff — 2026-10-17
 
 ## FTX-1 USB Audio/CAT
 
@@ -11,12 +11,12 @@ Scheduled USB transmit is now implemented with a shared waveform interface and
 native FTX-1 route/input/PTT/meter guards, bounded output, partial-slot trimming,
 HALT/unkey and confirmed RX restoration. Select a USB output device to enable TX;
 profiles without one remain RX only. USB uses manual TX audio level, not automatic
-calibration. Set MODE DATA source USB and DATA SHIFT 0 Hz on the radio. RF power
+calibration. Set MODE DATA source USB and DATA SHIFT 1500 Hz on the radio. RF power
 remains an operator setting. K4/IC-705 Network behavior is preserved.
 
-**Next hardware check:** controlled FTX-1 USB TX, output channel/latency, PTT/meters,
-HALT/RX restoration, then complete FT8/FT4 QSOs. These have fake-session coverage
-but no physical TX validation. Firmware/OS details remain unrecorded.
+**Operator acceptance:** the operator reports the FTX-1 tests passed and a
+successful on-air contact. FTX-1 is accepted for the tested setup. Firmware/OS
+and detailed timing records remain unrecorded; this does not validate Hound.
 
 ## Resume here
 
@@ -25,10 +25,12 @@ live radio profile switching are implemented and operator-validated on air.
 The operator also confirmed RR73 completion, logging, Auto Reply, and a successful
 worked-today skip, and reported committing/pushing this milestone.
 
-Next-session plans (documentation only; neither feature is implemented):
+Current Hound implementation:
 
-- [FT8 Hound implementation plan](HOUND_IMPLEMENTATION_PLAN.md): **Hound only**,
-  explicitly excluding Fox operation and SuperFox. Start with protocol/codec audit.
+- [FT8 Hound implementation plan](HOUND_IMPLEMENTATION_PLAN.md) and
+  [protocol/codec audit](HOUND_PROTOCOL.md): conventional **Hound only**,
+  explicitly excluding Fox operation and SuperFox. Software implementation and
+  deterministic fixtures are present; hardware interoperability remains pending.
 - [Radio and connection-path integration guide](RADIO_INTEGRATION_GUIDE.md): adding
   a model or USB/network path, interface gaps, IC-705 lessons, tests, and acceptance.
 
@@ -72,7 +74,8 @@ profile (default 1500 Hz). The selector accepts 200–2900 Hz and checks the ful
 mode-dependent emission against band limits. Moving TX cancels queued/active TX
 and automatic operation; it never retunes the RX dial or starts TX. Press Call CQ
 or click a station to resume at the new offset. Moving RX changes only its cursor.
-Fox/Hound is not currently implemented; no protocol-driven TX hopping is enabled.
+In Normal mode no protocol-driven TX hopping is enabled. Conventional Hound has
+its own effective TX offset and restores the saved normal offset when stopped.
 
 The macOS no-output calibration test now exercises the terminal no-output step
 without waiting through a 12-second UDP stream; failure output includes the actual
@@ -153,13 +156,37 @@ act on messages actually decoded, not undetected on-air exchanges.
 
 ## Next implementation plan
 
-The requested planning work is complete. For Hound implementation, start with
-[HOUND_IMPLEMENTATION_PLAN.md](HOUND_IMPLEMENTATION_PLAN.md). Do not add Fox
-operation. For a new radio/path, start with
+Conventional Hound software is implemented; its protocol boundaries and remaining
+hardware acceptance are in [HOUND_IMPLEMENTATION_PLAN.md](HOUND_IMPLEMENTATION_PLAN.md)
+and [HOUND_PROTOCOL.md](HOUND_PROTOCOL.md). Do not add Fox operation or SuperFox. For a new radio/path, start with
 [RADIO_INTEGRATION_GUIDE.md](RADIO_INTEGRATION_GUIDE.md) and specify the target
 model, firmware, transport, and available hardware. Preserve the tested normal
 FT8/FT4 milestone. Actual Hound interoperability and any new radio/path still
 require their own implementation and hardware validation.
+
+## Hound operation and acceptance
+
+Choose Hound from the wide toolbar or **Station → Operating mode → Hound**.
+Use FT8 and manually tune to the DXpedition's announced conventional Fox/Hound
+dial; the app does not choose or hop expedition bands. Selecting Hound alone
+never transmits. Click a fresh even-period Fox decode below 900 Hz to authorize
+calling. Own calls must be standard; supported compound Fox calls retain their
+full identity while Hound TX addresses their base call.
+
+Initial calling uses the saved normal offset if above 1000 Hz, otherwise 1500 Hz.
+The first acknowledged report moves to the Fox base tone; retries follow the
+verified ±300 Hz rule. Normal held offsets stay saved separately. The footer
+shows Fox, phase, attempt count, and effective TX offset. HALT, manual right-click,
+radio/mode/route/clock/stream faults revoke the exchange. A fresh click is required
+after timeout or retry exhaustion. Reconnection cannot resume authorization.
+Hound logs once only after sending an R-report and receiving the Fox's directed
+RR73, including the first-recipient acknowledgment in a combined message.
+
+Next hardware acceptance: replay a conventional combined Fox exchange, verify low
+audio-frequency TX and odd-slot timing with controlled equipment, then complete
+an authorized Hound contact. Record model/firmware/path/dial, both audio offsets,
+messages/UTC periods, and one log entry. Normal FT8/FT4 and the FTX-1 contacts
+reported by the operator do not substitute for Hound interoperability evidence.
 
 ## Code map
 
@@ -204,16 +231,44 @@ cmake --fresh --preset macos-app \
 The prior coding environment was Linux despite the Mac-shaped workspace path;
 use `build/linux-agent` there and never overwrite the Mac build cache. Build with
 `cmake --build build/linux-agent -j 4`. App tests need `QT_QPA_PLATFORM=offscreen`.
-Last verification: build passed; waveform workflow tests passed (17 QtTest results),
-shared sequencing/current-slot/logging/QML/calibration regressions passed
-(10 results), and core plus QSO sequencer CTest targets passed. Hardware validation
-then confirmed a successful QSO. No physical RF is generated by automated tests.
+Hound verification (2026-10-17): Linux build passed; all 26 CTest targets
+passed (24-target normal baseline plus Hound core/codec targets). Focused Hound
+workflow/cancellation/profile-switch and compact-layout checks passed 37 QtTest
+results. QML lint and diff whitespace checks passed. Normal FT8/FT4 regression
+coverage remains green. Hardware Hound interoperability is pending; automated
+tests generate no physical RF.
 
 ## Git handoff
 
 The operator reported committing and pushing the validated operating milestone.
-This planning session adds the two linked guides and updates this handoff; it does
-not commit or push. Inspect current git status before the next implementation;
+The Hound implementation updates source, fixtures, and these guides; it does
+not commit or push. Inspect current git status before further work;
 older handoff warnings about uncommitted source files may no longer apply.
 Preserve diagnostic assets such as screenshots/recordings unless explicitly asked
 to change them. Do not include them in a source commit automatically.
+
+## Latest operator feedback and next work — 2026-10-17
+
+- FTX-1 operation and completed-contact reception in QLog are operator-confirmed.
+  Newly inserted local QSOs emit WSJT-X QSO Logged UDP when enabled; repeated
+  event saves and log edits do not emit duplicate contacts.
+- Operator ran roughly one hour; reported decode auto-scroll stopping, possibly
+  after station selection. The retained decode history is 250 rows. Auto-scroll
+  now follows proxy rowsInserted as well as count changes and flushes layout
+  before moving to the end. Verify during the next long receive session.
+- [macOS release script and setup](MACOS_RELEASE.md) builds/tests/deploys/signs,
+  notarizes the app, and creates a signed/stapled/notarized DMG. Requires a Mac,
+  Developer ID identity and Keychain notary credentials. Real macOS release
+  execution and clean-machine acceptance remain pending.
+- Next radio task: [IC-705 USB Audio/CI-V](IC705_USB_IMPLEMENTATION_PLAN.md),
+  sharing the operating UI and protocol logic while adding a second model path.
+  This is planned, not installed or hardware validated.
+- Windows: prefer a Windows VM on the Mac or Windows CI runner with Windows Qt
+  and native toolchain. macOS-to-Windows cross-compilation is possible with a
+  complete target toolchain/dependency stack but is not provided by macdeployqt.
+  Hardware testing on Windows is still required.
+- Mobile: reuse C++ decoder/protocol/sequencing/logging and QML components.
+  Adapt layouts/touch targets, audio permissions, lifecycle and TX cancellation.
+  Start with K4/Icom network paths. Desktop USB serial availability does not imply
+  iOS serial support; DriverKit/VOX remains a separate feasibility decision.
+- Hound on-air interoperability remains pending an available conventional Fox.

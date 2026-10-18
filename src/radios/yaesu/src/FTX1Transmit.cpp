@@ -34,8 +34,8 @@ std::string FTX1Session::transmitReadiness(const TxSafetySnapshot& required) con
   if (ptt_.value) return "FTX-1 is already transmitting";
   if (!fresh(usbInput_.at,now) || usbInput_.value!=1)
     return "FTX-1: set RADIO SETTING / MODE DATA / MOD SOURCE to USB";
-  if (!fresh(dataShift_.at,now) || dataShift_.value!=0)
-    return "FTX-1: set MODE DATA / DATA SHIFT (SSB) to 0 Hz";
+  if (!fresh(dataShift_.at,now) || dataShift_.value!=1500)
+    return "FTX-1: set MODE DATA / DATA SHIFT (SSB) to 1500 Hz";
   if (!feedbackFresh(now)) return "FTX-1 ALC/SWR/power readbacks are stale";
   // FTX-1 raw reference values inherited from the Xojo baseline, not Icom scales.
   if (alc_.value>=64) return "FTX-1 ALC is high; reduce TX audio on the application/radio";
@@ -115,7 +115,7 @@ bool FTX1Session::txRouteMatches() const {
   return fresh(txVfo_.at,now) && txVfo_.value==(restoringRoute_ ? savedTxVfo_ : txReceiver_) &&
     fresh(frequencyAt_[txReceiver_],now) && frequencies_[txReceiver_]==txRequirements_.route.dialFrequencyHz &&
     fresh(modeAt_[txReceiver_],now) && modes_[txReceiver_]==(restoringRoute_ ? savedMode_ : 12) &&
-    fresh(usbInput_.at,now) && usbInput_.value==1 && fresh(dataShift_.at,now) && dataShift_.value==0;
+    fresh(usbInput_.at,now) && usbInput_.value==1 && fresh(dataShift_.at,now) && dataShift_.value==1500;
 }
 void FTX1Session::stopTransmit(std::string reason) {
   if (!txBusy()) return;

@@ -147,6 +147,14 @@ bool StationStore::saveQso(QVariantMap entry) {
   entry["eventKey"] = key;
   QSqlQuery query(db_);
   const auto id = entry.value("id").toLongLong();
+  bool isNew = id <= 0;
+  if (isNew) {
+    QSqlQuery existing(db_);
+    existing.prepare("SELECT 1 FROM qsos WHERE event_key=?");
+    existing.addBindValue(key);
+    if (!existing.exec()) return fail("QSO lookup failed: " + existing.lastError().text());
+    isNew = !existing.next();
+  }
   if (id > 0) {
     query.prepare("UPDATE qsos SET started=?,call=?,band=?,mode=?,data=? WHERE id=?");
   } else {
@@ -157,7 +165,9 @@ bool StationStore::saveQso(QVariantMap entry) {
   query.addBindValue(id > 0 ? QVariant(id) : QVariant(key));
   if (!query.exec() || (id > 0 && query.numRowsAffected() == 0)) return fail("QSO save failed: " + query.lastError().text());
   workedDxccCache_.clear();
-  status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged(); return true;
+  status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged();
+  if (isNew) emit qsoAdded(entry);
+  return true;
 }
 bool StationStore::deleteQso(qint64 id) {
   QSqlQuery query(db_); query.prepare("DELETE FROM qsos WHERE id=?"); query.addBindValue(id);

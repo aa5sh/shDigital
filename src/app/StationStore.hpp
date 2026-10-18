@@ -40,6 +40,7 @@ class StationStore final : public QObject {
  signals:
   void profilesChanged();
   void logChanged();
+  void qsoAdded(const QVariantMap& entry);
   void statusChanged();
  private:
   bool fail(const QString& message);

@@ -32,6 +32,8 @@ struct DecodedMessage {
   float syncScore{0.0F};
   std::uint32_t flags{0};
   std::int32_t reportDb{0};
+  std::uint32_t messageType{1}, subtype{}, hash1{}, hash2{};
+  float baseFrequencyHz{};
 };
 
 struct DecodeBatch {

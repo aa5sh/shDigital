@@ -249,7 +249,6 @@ ApplicationWindow {
         required property bool mainReceiver
         required property string accentColor
         required property string dialFrequency
-        required property string radioMode
         required property var decodeModel
         required property var modeControl
 
@@ -266,7 +265,7 @@ ApplicationWindow {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 58
+                Layout.preferredHeight: Math.max(58, receiverControls.implicitHeight + 12)
                 color: "#1d2631"
                 radius: 7
                 RowLayout {
@@ -296,10 +295,11 @@ ApplicationWindow {
                             contentItem: Label {
                                 text: parent.text
                                 font.family: fixedFontFamily
-                                color: accentColor
+                                color: appController.radioOperationStatus === "TX" ? "#ef6b73" : accentColor
                                 font.pixelSize: 15
                             }
                         }
+
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
@@ -328,55 +328,53 @@ ApplicationWindow {
                             color: "#aeb9c6"
                         }
                     }
-                    ComboBox {
-                        id: frequencyPreset
-                        objectName: mainReceiver ? "mainFrequencyPreset" : "subFrequencyPreset"
-                        Layout.preferredWidth: 116
-                        model: receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
-                        textRole: "label"
-                        currentIndex: {
-                            const mhz = parseFloat(dialFrequency)
-                            for (let i = 0; i < model.length; ++i)
-                                if (Math.abs(parseFloat(model[i].mhz) - mhz) < 0.0000005) return i
-                            return -1
+                    GridLayout {
+                        id: receiverControls
+                        columns: receiverPane.width < 600 ? 1 : 2
+                        rowSpacing: 4
+                        columnSpacing: 10
+                        ComboBox {
+                            id: frequencyPreset
+                            objectName: mainReceiver ? "mainFrequencyPreset" : "subFrequencyPreset"
+                            Layout.preferredWidth: 116
+                            model: receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
+                            textRole: "label"
+                            currentIndex: {
+                                const mhz = parseFloat(dialFrequency)
+                                for (let i = 0; i < model.length; ++i)
+                                    if (Math.abs(parseFloat(model[i].mhz) - mhz) < 0.0000005) return i
+                                return -1
+                            }
+                            displayText: currentIndex < 0 ? "Dial…" : currentText
+                            enabled: appController.connected
+                            onActivated: function(index) {
+                                appController.tuneReceiver(mainReceiver, model[index].mhz)
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Common " + receiverMode.currentText + " dial frequencies"
                         }
-                        displayText: currentIndex < 0 ? "Dial…" : currentText
-                        enabled: appController.connected
-                        visible: receiverPane.width >= 600
-                        onActivated: function(index) {
-                            appController.tuneReceiver(mainReceiver, model[index].mhz)
-                        }
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Common " + receiverMode.currentText + " dial frequencies"
-                    }
-                    Label {
-                        objectName: mainReceiver ? "mainRadioOperationStatus" : "subRadioOperationStatus"
-                        visible: receiverPane.width >= 500
-                        text: appController.radioOperationStatus
-                        color: text === "TX" ? "#ef6b73" : "#aeb9c6"
-                        font.pixelSize: 11
-                    }
-                    Label { visible: receiverPane.width >= 700; text: "MD " + radioMode; color: "#8f9cac"; font.pixelSize: 11 }
-                    ComboBox {
-                        id: receiverMode
-                        objectName: mainReceiver ? "mainDecodeMode" : "subDecodeMode"
-                        Layout.preferredWidth: receiverPane.width < 450 ? 68 : 82
-                        model: ["FT8", "FT4"]
-                        enabled: !appController.connected ||
-                                 (appController.radioOperationStatus.indexOf("RX") === 0 &&
-                                  appController.radioOperationStatus !== "RX/TX unknown" &&
-                                  !appController.txPreviewRunning)
-                        onActivated: {
-                            if (mainReceiver)
-                                appController.setMainDecodeMode(currentText)
-                            else
-                                appController.setSubDecodeMode(currentText)
-                        }
-                        Component.onCompleted: {
-                            modeControl.control = receiverMode
-                            currentIndex = (mainReceiver ? appController.savedMainMode : appController.savedSubMode) === "FT4" ? 1 : 0
+                        ComboBox {
+                            id: receiverMode
+                            objectName: mainReceiver ? "mainDecodeMode" : "subDecodeMode"
+                            Layout.preferredWidth: receiverPane.width < 450 ? 68 : 82
+                            model: ["FT8", "FT4"]
+                            enabled: !appController.connected ||
+                                     (appController.radioOperationStatus.indexOf("RX") === 0 &&
+                                      appController.radioOperationStatus !== "RX/TX unknown" &&
+                                      !appController.txPreviewRunning)
+                            onActivated: {
+                                if (mainReceiver)
+                                    appController.setMainDecodeMode(currentText)
+                                else
+                                    appController.setSubDecodeMode(currentText)
+                            }
+                            Component.onCompleted: {
+                                modeControl.control = receiverMode
+                                currentIndex = (mainReceiver ? appController.savedMainMode : appController.savedSubMode) === "FT4" ? 1 : 0
+                            }
                         }
                     }
+
                 }
             }
 
@@ -450,7 +448,9 @@ ApplicationWindow {
                         appController.setWaterfallFrequency(mainReceiver, hz, mouse.button === Qt.RightButton)
                     }
                     ToolTip.visible: containsMouse
-                    ToolTip.text: "Left-click: RX (green). Right-click: held TX (red); changing TX stops transmission."
+                    ToolTip.text: appController.houndMode
+                                  ? "Hound controls the red TX offset during an exchange. Left-click sets RX; right-click stops Hound and sets normal held TX."
+                                  : "Left-click: RX (green). Right-click: held TX (red); changing TX stops transmission."
                     hoverEnabled: true
                 }
                 ToolButton {
@@ -538,12 +538,23 @@ ApplicationWindow {
 
             ListView {
                 id: decodeList
+                objectName: receiverPane.mainReceiver ? "mainDecodeList" : "subDecodeList"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 model: decodeModel.viewModel
                 boundsBehavior: Flickable.StopAtBounds
-                onCountChanged: Qt.callLater(function() { positionViewAtEnd() })
+                function followLatest() {
+                    Qt.callLater(function() {
+                        decodeList.forceLayout()
+                        decodeList.positionViewAtEnd()
+                    })
+                }
+                onCountChanged: followLatest()
+                Connections {
+                    target: decodeList.model
+                    function onRowsInserted() { decodeList.followLatest() }
+                }
                 delegate: Rectangle {
                     required property int index
                     required property string utc
@@ -754,11 +765,16 @@ ApplicationWindow {
         height: Math.min(650, window.height - 40)
         standardButtons: Dialog.Close
         property var editing: ({})
-        function edit(profile) {
-            editing = profile
+        function refreshDevices() {
             profileSerialDevices.model = appController.catPorts()
+            profileSerialDevices.currentIndex = profileSerialDevices.model.findIndex(function(port) {
+                return port.id === profileSerial.text
+            })
             profileInputDevices.model = appController.usbAudioInputs()
             profileOutputDevices.model = appController.usbAudioOutputs()
+        }
+        function edit(profile) {
+            editing = profile
             profileName.text = profile.name || ""
             profileType.currentIndex = Math.max(0, profileType.model.indexOf(profile.radioType || "Elecraft K4"))
             profileTransport.currentIndex = Math.max(0, profileTransport.model.indexOf(profile.connectionMethod || "Network"))
@@ -772,8 +788,9 @@ ApplicationWindow {
             profileAudioOut.text = profile.audioOutput || ""
             profileOutputChannel.value = (profile.outputChannel || 0) + 1
             profileOutputLatency.value = profile.outputLatencyMs || 0
+            refreshDevices()
         }
-        onOpened: edit(appController.stationStore.activeProfile)
+        onAboutToShow: edit(appController.stationStore.activeProfile)
         ScrollView {
             anchors.fill: parent
             contentWidth: availableWidth
@@ -812,7 +829,13 @@ ApplicationWindow {
                     visible: profileType.currentText === "Yaesu FTX-1"
                     Layout.fillWidth: true
                     id: profileSerialDevices
-                    model: appController.catPorts(); textRole: "name"
+                    model: []; textRole: "name"
+                    popup.onAboutToShow: {
+                        profileSerialDevices.model = appController.catPorts()
+                        profileSerialDevices.currentIndex = profileSerialDevices.model.findIndex(function(port) {
+                            return port.id === profileSerial.text
+                        })
+                    }
                     onActivated: function(index) { profileSerial.text = model[index].id }
                 }
                 RowLayout {
@@ -844,7 +867,7 @@ ApplicationWindow {
                     Label { text: "Output latency estimate (ms)" }
                     SpinBox { id: profileOutputLatency; from: 0; to: 500; editable: true }
                 }
-                Label { text: "K4 and IC-705 Network support RX/TX. FTX-1: Main RX channel 1, Sub RX channel 2; only one HF receiver. TX requires MODE DATA source USB and DATA SHIFT 0 Hz. Start with low TX audio; verify output latency on hardware. Disable RTS/DTR PTT and VOX on the radio. Profiles switch without restarting."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Label { text: "K4 and IC-705 Network support RX/TX. FTX-1: Main RX channel 1, Sub RX channel 2; only one HF receiver. TX requires MODE DATA source USB and DATA SHIFT 1500 Hz. Start with low TX audio; verify output latency on hardware. Disable RTS/DTR PTT and VOX on the radio. Profiles switch without restarting."; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 RowLayout {
                     Button { text: "New"; enabled: appController.profileEditable; onClicked: profileDialog.edit({}) }
                     Button {
@@ -1047,8 +1070,18 @@ ApplicationWindow {
                         else appController.connectRadio()
                     }
                 }
+                ComboBox {
+                    objectName: "operatingStyleCombo"
+                    visible: window.width >= 900
+                    Layout.preferredWidth: window.width < 800 ? 88 : 104
+                    model: ["Normal", "Hound"]
+                    currentIndex: appController.houndMode ? 1 : 0
+                    onActivated: appController.setHoundMode(currentIndex === 1)
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Conventional FT8 Hound only (no SuperFox). Select FT8, tune the announced dial, then click a fresh Fox decode to call."
+                }
                 Button {
-                    visible: appController.transmitSupported
+                    visible: appController.transmitSupported && !appController.houndMode
                     objectName: "callCqButton"
                     Layout.preferredWidth: window.width < 800 ? 72 : implicitWidth
                     Layout.minimumWidth: 0
@@ -1063,7 +1096,7 @@ ApplicationWindow {
                     ToolTip.text: "Call CQ on Main; answer callers and resume CQ after each completed QSO"
                 }
                 Button {
-                    visible: appController.transmitSupported
+                    visible: appController.transmitSupported && !appController.houndMode
                     objectName: "autoReplyButton"
                     Layout.preferredWidth: window.width < 800 ? 85 : implicitWidth
                     Layout.minimumWidth: 0
@@ -1127,6 +1160,21 @@ ApplicationWindow {
                         }
                         MenuItem { text: "Decode highlights…"; onTriggered: highlightDialog.open() }
                         MenuItem { text: "Station settings…"; onTriggered: settingsDialog.open() }
+                        Menu {
+                            title: "Operating mode"
+                            MenuItem {
+                                text: "Normal FT8 / FT4"
+                                checkable: true
+                                checked: !appController.houndMode
+                                onTriggered: appController.setHoundMode(false)
+                            }
+                            MenuItem {
+                                text: "Hound · conventional FT8"
+                                checkable: true
+                                checked: appController.houndMode
+                                onTriggered: appController.setHoundMode(true)
+                            }
+                        }
                         MenuSeparator {}
                         MenuItem { text: "Clear decodes"; onTriggered: appController.clearDecodes() }
                     }
@@ -1158,7 +1206,6 @@ ApplicationWindow {
                 mainReceiver: true
                 accentColor: "#65c7e8"
                 dialFrequency: appController.mainFrequency
-                radioMode: appController.mainRadioMode
                 decodeModel: appController.mainDecodes
                 modeControl: mainModeHolder
                 Layout.fillWidth: true
@@ -1175,7 +1222,6 @@ ApplicationWindow {
                 mainReceiver: false
                 accentColor: "#66d19e"
                 dialFrequency: appController.subFrequency
-                radioMode: appController.subRadioMode
                 decodeModel: appController.subDecodes
                 modeControl: subModeHolder
                 Layout.fillWidth: true
@@ -1228,12 +1274,12 @@ ApplicationWindow {
                 ComboBox {
                     id: qsoMessageCombo
                     visible: appController.decodeSelected && appController.transmitSupported
-                    enabled: appController.qsoMessageIndex !== 5 && appController.qsoMessages.length > 0
+                    enabled: !appController.houndMode && appController.qsoMessageIndex !== 5 && appController.qsoMessages.length > 0
                              && !appController.txPreviewRunning
                     Layout.preferredWidth: Math.min(210, window.width * 0.28)
                     Layout.minimumWidth: 100
-                    model: appController.qsoMessages
-                    currentIndex: appController.qsoMessageIndex === 5 ? 0 : appController.qsoMessageIndex
+                    model: appController.houndMode ? [appController.selectedQsoMessage] : appController.qsoMessages
+                    currentIndex: appController.houndMode || appController.qsoMessageIndex === 5 ? 0 : appController.qsoMessageIndex
                     font.family: fixedFontFamily
                     onActivated: function(index) { appController.setQsoMessageIndex(index) }
                     ToolTip.visible: hovered
@@ -1241,7 +1287,7 @@ ApplicationWindow {
                                   : "Selecting a message stops auto QSO until Transmit is pressed"
                 }
                 Button {
-                    visible: appController.decodeSelected && !appController.automaticQso
+                    visible: !appController.houndMode && appController.decodeSelected && !appController.automaticQso
                              && !appController.callingCq && !appController.autoReply && appController.transmitSupported
                     text: appController.txWorkflowAction
                     enabled: !appController.routeTestRunning

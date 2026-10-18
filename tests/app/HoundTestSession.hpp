@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "shdigi/core/RadioWaveformTransport.hpp"
+#include "shdigi/radios/RadioEventSource.hpp"
+#include "shdigi/radios/icom/IcomTxReadback.hpp"
+
+// No sockets or RF. K4 uses the production packet/scheduler path; IC-705 uses
+// the production waveform orchestration with a controllable native transport.
+class HoundTestSession : public shdigi::RadioEventSource,
+                         public shdigi::IRadioControl,
+                         public shdigi::IRadioAudioSink {
+ public:
+  bool ready{true};
+  int packets{}, starts{}, stops{}, prepares{};
+  shdigi::RadioConnectionState connectionState() const noexcept override {
+    return ready ? shdigi::RadioConnectionState::ready
+                 : shdigi::RadioConnectionState::disconnected;
+  }
+  void connectNetwork(std::string_view, std::uint16_t,
+                      std::string_view) override {
+    ready = true;
+  }
+  void disconnect() override {
+    ready = false;
+    emit connectionStateChanged(connectionState());
+  }
+  bool setSecondaryReceiverEnabled(bool) override { return true; }
+  bool sendGuardedControl(std::string_view) override { return true; }
+  bool prepareTransmitEnvironment(shdigi::TransmitEnvironment) override {
+    ++prepares;
+    return ready;
+  }
+  bool beginTransmitAudio(shdigi::TransmitEnvironment) override {
+    ++starts;
+    return ready;
+  }
+  bool sendTransmitAudio(shdigi::TransmitEnvironment,
+                         std::span<const std::uint8_t>) override {
+    ++packets;
+    return ready;
+  }
+  void endTransmitAudio() override { ++stops; }
+};
+class HoundTestWaveformSession final
+    : public HoundTestSession,
+      public shdigi::IRadioWaveformTransport,
+      public shdigi::icom::IC705TxPreflightSource {
+ public:
+  shdigi::WaveformTransmitState state{shdigi::WaveformTransmitState::idle};
+  shdigi::TxSafetySnapshot lastSafety;
+  std::int64_t lastEpoch{};
+  bool partial{}, restored{true};
+  bool startTransmitWaveform(std::span<const float> samples, std::uint32_t rate,
+                             double, const shdigi::TxSafetySnapshot& safety,
+                             std::int64_t epoch, bool allowPartial) override {
+    if (samples.empty() || rate != 12000) return false;
+    lastSafety = safety;
+    lastEpoch = epoch;
+    partial = allowPartial;
+    ++starts;
+    state = shdigi::WaveformTransmitState::streaming;
+    return true;
+  }
+  bool waveformTransmitAvailable() const override { return ready; }
+  bool receiveRestored() const override { return restored; }
+  void haltTransmitWaveform() override {
+    ++stops;
+    state = shdigi::WaveformTransmitState::complete;
+  }
+  bool setTransmitAudioGain(double) override { return true; }
+  void refreshTransmitClockHealth(bool healthy) override {
+    if (!healthy) state = shdigi::WaveformTransmitState::fault;
+  }
+  shdigi::WaveformTransmitState transmitState() const override { return state; }
+  std::string transmitError() const override { return {}; }
+  shdigi::icom::TxSessionObservation transmitObservation(
+      const shdigi::TxSafetySnapshot& safety) const override {
+    auto actual = safety;
+    actual.routeConfirmed = true;
+    actual.telemetryFresh = true;
+    actual.powerFresh = true;
+    return {.safety = actual,
+            .dialFrequencyHz = safety.route.dialFrequencyHz,
+            .usbData = true,
+            .networkInputConfirmed = true,
+            .feedbackFresh = true};
+  }
+};

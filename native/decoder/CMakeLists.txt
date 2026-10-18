@@ -23,7 +23,11 @@ add_library(ShDigiDecoderCore ${SHDIGI_DECODER_LIBRARY_TYPE}
   ShDigiDecoderCore.c)
 target_include_directories(ShDigiDecoderCore
   PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
-target_compile_definitions(ShDigiDecoderCore PRIVATE SHDIGI_DECODER_BUILD=1)
+if(SHDIGI_DECODER_BUILD_SHARED)
+  target_compile_definitions(ShDigiDecoderCore PRIVATE SHDIGI_DECODER_BUILD=1)
+else()
+  target_compile_definitions(ShDigiDecoderCore PUBLIC SHDIGI_DECODER_STATIC=1)
+endif()
 set_target_properties(ShDigiDecoderCore PROPERTIES
   C_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN YES

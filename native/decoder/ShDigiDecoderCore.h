@@ -6,7 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(_WIN32)
+#if defined(SHDIGI_DECODER_STATIC)
+#  define SHDIGI_DECODER_API
+#elif defined(_WIN32)
 #  if defined(SHDIGI_DECODER_BUILD)
 #    define SHDIGI_DECODER_API __declspec(dllexport)
 #  else

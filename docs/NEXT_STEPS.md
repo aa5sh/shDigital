@@ -43,7 +43,8 @@ late directed replies, which immediately resume the shared slot-scheduled QSO.
 This late-reply behavior also applies when answering a selected station.
 
 The top **Auto Reply** button enables a separate, mutually exclusive mode: when
-idle, answer the strongest eligible CQ in each fresh Main decode batch. Skip our
+idle, answer the strongest eligible CQ, RR73, or 73 sender in each fresh Main
+decode batch, starting a new contact with a signal report. Skip our
 own call, invalid/out-of-range decodes, calls already attempted during this
 enabled session, and stations logged on the same band/mode with a UTC start date
 of today. The worked check queries the full persistent logbook and updates

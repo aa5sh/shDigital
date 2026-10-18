@@ -1579,11 +1579,17 @@ class DisplayTests : public QObject {
 
   void automaticOperatingModes_data() {
     QTest::addColumn<bool>("ft4");
-    QTest::newRow("FT8") << false;
-    QTest::newRow("FT4") << true;
+    QTest::addColumn<QString>("availableMessage");
+    for (const bool ft4 : {false, true}) {
+      const auto mode = ft4 ? QByteArray("FT4") : QByteArray("FT8");
+      QTest::newRow((mode + "-CQ").constData()) << ft4 << QString("CQ W1XYZ EM10");
+      QTest::newRow((mode + "-RR73").constData()) << ft4 << QString("W9XYZ W1XYZ RR73");
+      QTest::newRow((mode + "-73").constData()) << ft4 << QString("AA5SH W1XYZ 73");
+    }
   }
   void automaticOperatingModes() {
     QFETCH(bool, ft4);
+    QFETCH(QString, availableMessage);
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
@@ -1649,11 +1655,13 @@ class DisplayTests : public QObject {
     const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
     batch.slotStartEpochNanoseconds = (now / period - 1) * period;
     batch.messages = {{.text = "CQ K1ABC FN20", .call2 = "K1ABC", .frequencyHz = 1500, .estimatedSnrDb = -15},
-                      {.text = "CQ W1XYZ EM10", .call2 = "W1XYZ", .frequencyHz = 1700, .estimatedSnrDb = -4},
+                      {.text = availableMessage.toStdString(), .call2 = "W1XYZ", .frequencyHz = 1700, .estimatedSnrDb = -4},
                       {.text = "CQ AA5SH EM13", .call2 = "AA5SH", .frequencyHz = 1500, .estimatedSnrDb = 10},
                       {.text = "CQ N1ABC FN20", .call2 = "N1ABC", .frequencyHz = 5000, .estimatedSnrDb = 8},
                       {.text = "CQ N2ABC FN20", .call2 = "N2ABC", .frequencyHz = 1500, .estimatedSnrDb = 12},
                       {.text = "CQ K3ABC FN20", .call2 = "K3ABC", .frequencyHz = 1400, .estimatedSnrDb = 15},
+                      {.text = "W9XYZ K3ABC RR73", .call2 = "K3ABC", .frequencyHz = 1400, .estimatedSnrDb = 15},
+                      {.text = "W9XYZ K4ABC RRR", .call2 = "K4ABC", .frequencyHz = 1400, .estimatedSnrDb = 16},
                       {.text = "W9XYZ K3ABC -07", .call2 = "K3ABC", .frequencyHz = 1400, .estimatedSnrDb = 15}};
     auto wrongReceiver = batch;
     wrongReceiver.receiver = controller.decodeReceiverId(false);

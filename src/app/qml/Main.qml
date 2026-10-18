@@ -1328,7 +1328,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 text: appController.autoReply && !appController.automaticQso && !appController.transmitRequested
-                      ? "Auto Reply · listening for CQ" : appController.qsoSequenceStatus
+                      ? "Auto Reply · listening for CQ / RR73 / 73" : appController.qsoSequenceStatus
                 color: "#d6a84b"
                 font.pixelSize: 11
                 elide: Text.ElideRight

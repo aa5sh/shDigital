@@ -2657,10 +2657,13 @@ void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
   const shdigi::DecodedMessage* strongest = nullptr;
   for (const auto& message : batch.messages) {
     const auto text = QString::fromStdString(message.text).trimmed().toUpper();
+    const auto words = text.split(' ', Qt::SkipEmptyParts);
+    const bool available = text.startsWith("CQ ") ||
+        (words.size() == 3 && (words.back() == "RR73" || words.back() == "73"));
     const auto target = targetCall(message);
     if (!std::isfinite(message.frequencyHz) || message.frequencyHz < 200 || message.frequencyHz > 3000 ||
         !shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) continue;
-    if (!text.startsWith("CQ ") || target == stationCallsign_ ||
+    if (!available || target == stationCallsign_ ||
         autoReplyAttemptedCalls_.contains(target) || targetBusy(true, target, &batch) ||
         stationStore_.workedOnUtcDate(target, band, mode, utcDate) ||
         !std::isfinite(message.estimatedSnrDb)) continue;
@@ -2676,6 +2679,9 @@ void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
   mainDecodes_.setSelectedRow(-1);
   subDecodes_.setSelectedRow(-1);
   selectStation(true, {batch.slotStartEpochNanoseconds / 1'000'000LL, *strongest});
+  // Auto Reply starts a new contact, including after a station's signoff.
+  qsoMessageIndex_ = 1;
+  qsoSequencer_.selectMessage(1);
   setOperatingMode(OperatingMode::autoReply);
   autoReplyAttemptedCalls_ = attempted;
   requestSelectedTransmission();

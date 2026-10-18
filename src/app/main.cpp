@@ -7,9 +7,15 @@
 #include <QQmlContext>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QQuickWindow>
+#include <QElapsedTimer>
+#include <QDebug>
 
 int main(int argc, char* argv[]) {
+  QElapsedTimer startup;
+  startup.start();
   QGuiApplication app(argc, argv);
+  qInfo() << "Startup: application ready in" << startup.elapsed() << "ms";
   QGuiApplication::setApplicationName("shDigital");
   QGuiApplication::setOrganizationName("AA5SH");
   QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/shDigital-256.png")));
@@ -17,6 +23,7 @@ int main(int argc, char* argv[]) {
 
   QQmlApplicationEngine engine;
   AppController controller;
+  qInfo() << "Startup: controller ready in" << startup.elapsed() << "ms";
 #ifdef Q_OS_IOS
   QObject::connect(&app, &QGuiApplication::applicationStateChanged, &controller,
       [&controller](Qt::ApplicationState state) {
@@ -33,6 +40,14 @@ int main(int argc, char* argv[]) {
       QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
   engine.loadFromModule("ShDigi", "Main");
   if (engine.rootObjects().isEmpty()) return 1;
-  controller.countries()->updateIfNeeded();
+  qInfo() << "Startup: UI loaded in" << startup.elapsed() << "ms";
+  if (auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+    // Let the first frame reach the screen before starting optional networking.
+    // Queue back to the GUI thread: frameSwapped can run on the render thread.
+    QObject::connect(window, &QQuickWindow::frameSwapped, &controller, [&] {
+      qInfo() << "Startup: first frame in" << startup.elapsed() << "ms";
+      controller.countries()->updateIfNeeded();
+    }, static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::SingleShotConnection));
+  }
   return app.exec();
 }

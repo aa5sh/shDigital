@@ -10,8 +10,10 @@ ApplicationWindow {
     id: window
     width: 1180
     height: 760
-    minimumWidth: 680
-    minimumHeight: 520
+    readonly property bool tabletWindow: Qt.platform.os === "ios"
+    minimumWidth: tabletWindow ? 0 : 680
+    minimumHeight: tabletWindow ? 0 : 520
+    visibility: tabletWindow ? Window.FullScreen : Window.AutomaticVisibility
     visible: true
     title: "shDigital — " + (appController.stationStore.activeProfile.name || "Radio")
     color: "#11161d"
@@ -53,16 +55,20 @@ ApplicationWindow {
     }
     function restoreProfile() {
         const layout = appController.profileLayout
-        if (layout.width > 0) width = Math.max(minimumWidth, Math.min(layout.width, Screen.desktopAvailableWidth))
-        if (layout.height > 0) height = Math.max(minimumHeight, Math.min(layout.height, Screen.desktopAvailableHeight))
-        if (layout.x !== undefined) x = Math.max(Screen.virtualX, Math.min(layout.x, Screen.virtualX + Screen.desktopAvailableWidth - width))
-        if (layout.y !== undefined) y = Math.max(Screen.virtualY, Math.min(layout.y, Screen.virtualY + Screen.desktopAvailableHeight - height))
+        if (!tabletWindow) {
+            if (layout.width > 0) width = Math.max(minimumWidth, Math.min(layout.width, Screen.desktopAvailableWidth))
+            if (layout.height > 0) height = Math.max(minimumHeight, Math.min(layout.height, Screen.desktopAvailableHeight))
+            if (layout.x !== undefined) x = Math.max(Screen.virtualX, Math.min(layout.x, Screen.virtualX + Screen.desktopAvailableWidth - width))
+            if (layout.y !== undefined) y = Math.max(Screen.virtualY, Math.min(layout.y, Screen.virtualY + Screen.desktopAvailableHeight - height))
+        }
         receiverFraction = Math.max(0.2, Math.min(0.8, layout.receiverFraction || 0.5))
         if (mainModeHolder.control) mainModeHolder.control.currentIndex = appController.savedMainMode === "FT4" ? 1 : 0
         if (subModeHolder.control) subModeHolder.control.currentIndex = appController.savedSubMode === "FT4" ? 1 : 0
         Qt.callLater(function() { mainPane.SplitView.preferredWidth = receiverSplit.width * receiverFraction })
-        if (layout.maximized) showMaximized()
-        else if (visibility === Window.Maximized) showNormal()
+        if (!tabletWindow) {
+            if (layout.maximized) showMaximized()
+            else if (visibility === Window.Maximized) showNormal()
+        }
     }
     Component.onCompleted: restoreProfile()
     onClosing: saveCurrentLayout()

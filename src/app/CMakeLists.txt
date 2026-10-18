@@ -20,7 +20,7 @@ qt_add_qml_module(shdigi_app
   QML_FILES qml/Main.qml)
 target_link_libraries(shdigi_app PRIVATE
   shdigi_core shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp
-  Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2 Qt6::Sql ZLIB::ZLIB)
+  Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2 Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
 if(TARGET shdigi_radio_yaesu)
   target_link_libraries(shdigi_app PRIVATE shdigi_radio_yaesu)
 endif()
@@ -49,8 +49,20 @@ set_target_properties(shdigi_app PROPERTIES
   WIN32_EXECUTABLE TRUE)
 
 if(IOS)
+  set_source_files_properties(resources/Assets.xcassets PROPERTIES
+    MACOSX_PACKAGE_LOCATION "Resources")
+  target_sources(shdigi_app PRIVATE resources/Assets.xcassets)
+  # Qt adds the selected storyboard to the bundle during target finalization.
+  # Registering it separately would also retain Qt's default LaunchScreen and
+  # make Xcode produce the same storyboardc output twice.
+  set_target_properties(shdigi_app PROPERTIES
+    QT_IOS_LAUNCH_SCREEN "${CMAKE_CURRENT_SOURCE_DIR}/resources/LaunchScreen.storyboard")
+  # The radio paths use raw PCM audio, not FFmpeg playback/recording. Avoid
+  # importing the static FFmpeg plugin and its external codec dependencies.
+  qt_import_plugins(shdigi_app EXCLUDE Qt6::QFFmpegMediaPlugin)
   set_target_properties(shdigi_app PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info-ios.plist.in"
+    XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2"
     XCODE_ATTRIBUTE_SUPPORTED_PLATFORMS "iphoneos iphonesimulator")
 endif()

@@ -11,7 +11,19 @@ Install Xcode, its iOS platform SDK, and Qt for iOS (6.8.3 or newer), including
 Qt Multimedia and ShaderTools and the matching macOS host Qt tools. Open Xcode
 once to finish setup and select your Apple development team.
 
-Build a static Opus library for the destination SDK and architecture first.
+For Qt 6.12.0 installed in `~/Qt`, run this from the repository on your Mac:
+
+```bash
+bash scripts/configure-ipad.sh
+open build/ipad-device/shDigital.xcodeproj
+```
+
+The script downloads Opus 1.5.2 and builds it for iPhoneOS arm64, then configures
+the app. It requires CMake and Git on PATH. Set `QT_IOS_PREFIX` if the iOS kit
+is elsewhere. In Xcode select the app target's **Signing & Capabilities**, choose
+your team, enable automatic signing, and select your connected iPad before Run.
+
+For manual configuration, build a static Opus library for the destination SDK and architecture first.
 Device builds require iPhoneOS arm64; simulator builds need a separate Opus
 build matching the simulator architecture. Do not use a macOS Homebrew library.
 Zlib is supplied by the iOS SDK.
@@ -35,8 +47,9 @@ Select the app scheme and your connected iPad in Xcode, enable automatic signing
 and run. Enable Developer Mode on the iPad if requested. The bundle identifier is
 `org.aa5sh.shdigital`; change it in CMake if your team needs a different identifier.
 For a simulator, use a separate build directory with `iphonesimulator` and the
-matching Opus library. App icons and distribution signing still need preparation
-before TestFlight or App Store submission.
+matching Opus library. The iPad app icon is supplied by `src/app/resources/Assets.xcassets`.
+Distribution signing still needs preparation before TestFlight or App Store
+submission.
 
 ## First device checks
 
@@ -51,3 +64,22 @@ returning. iOS can suspend networking, so background operation is not supported.
 Verify this behavior on-device, including locking the screen during a controlled
 transmit test. App-side shutdown cannot guarantee delivery after network loss;
 the radio's own timeout remains necessary.
+
+## Display and launch checks
+
+The iPad window uses full-screen sizing and ignores saved desktop window geometry.
+Rotate between portrait and landscape, then switch radio profiles; the receiver
+panes should continue filling the available screen. Receiver split and mode
+preferences are still restored.
+
+The native `LaunchScreen.storyboard` shows a dark background while Qt initializes.
+It uses the structure of Qt's bundled iOS launch storyboard. Reconfigure the Xcode project with
+`bash scripts/configure-ipad.sh` after updating so the storyboard is bundled.
+iOS can cache launch screens; if an older white screen persists, uninstall and
+reinstall the app after exporting any logs you need to keep.
+
+For a slow launch, capture the Xcode console's `Startup:` messages for application,
+controller, UI load, and first-frame elapsed times. Compare a launch from the Home
+Screen with a debugger launch. The launch screen changes the startup appearance;
+it does not establish that the startup delay is resolved. Optional country-file
+updates start after the first frame.

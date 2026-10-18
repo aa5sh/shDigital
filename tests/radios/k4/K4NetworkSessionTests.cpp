@@ -40,6 +40,72 @@ class K4NetworkSessionTests : public QObject {
             shdigi::TxCalibrationKind::liveRfMinimumAlc);
   }
 
+  void restoresCalibrationPower_data() {
+    QTest::addColumn<QByteArray>("power");
+    QTest::addColumn<bool>("disconnect");
+    for (const auto& power : {QByteArray("PC075H;"), QByteArray("PC025L;"),
+                              QByteArray("PC000L;")}) {
+      QTest::newRow((power + " complete").constData()) << power << false;
+      QTest::newRow((power + " disconnect").constData()) << power << true;
+    }
+  }
+
+  void restoresCalibrationPower() {
+    QFETCH(QByteArray, power);
+    QFETCH(bool, disconnect);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    shdigi::k4::NetworkSession session;
+    QSignalSpy ready(&session, &shdigi::k4::NetworkSession::ready);
+    QSignalSpy responses(&session, &shdigi::k4::NetworkSession::catResponse);
+    session.connectToRadio("127.0.0.1", server.serverPort(), "test");
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto* peer = server.nextPendingConnection();
+    QTRY_VERIFY(peer->bytesAvailable() >= 96);
+    peer->read(96);
+    const auto reply = [peer](const QByteArray& text) {
+      shdigi::k4::Bytes payload{0, 0, 0};
+      payload.insert(payload.end(), text.begin(), text.end());
+      const auto frame = shdigi::k4::FrameCodec::encode(payload);
+      peer->write(reinterpret_cast<const char*>(frame.data()), frame.size());
+      peer->flush();
+    };
+    reply("FA001;");
+    QTRY_COMPARE(ready.count(), 1);
+    // Refuse to overwrite power until its original setting is known.
+    QVERIFY(!session.requestBenchTestMode());
+    reply(power);
+    QTRY_COMPARE(responses.count(), 2);
+    QVERIFY(session.requestBenchTestMode());
+    reply("PC000L;");
+    QTRY_COMPARE(responses.count(), 3);
+    // Repeated preparation must not replace the saved setting with zero.
+    QVERIFY(session.requestBenchTestMode());
+    if (disconnect) session.disconnectFromRadio();
+    else QVERIFY(session.requestOnAirMode());
+    shdigi::k4::FrameCodec codec;
+    QList<QByteArray> commands;
+    const auto collect = [&] {
+      const auto bytes = peer->readAll();
+      codec.append(std::span(reinterpret_cast<const std::uint8_t*>(bytes.constData()),
+                             static_cast<std::size_t>(bytes.size())));
+      for (const auto& payload : codec.takeFrames())
+        if (payload.size() > 3 && payload[0] == 0)
+          commands.append(QByteArray(reinterpret_cast<const char*>(payload.data() + 3),
+                                     payload.size() - 3));
+      return commands.contains("TS0;");
+    };
+    QTRY_VERIFY(collect());
+    const auto exitTest = commands.indexOf("TS0;");
+    QVERIFY(exitTest >= 2);
+    QCOMPARE(commands[exitTest - 2], QByteArray("RX;"));
+    QCOMPARE(commands[exitTest - 1], power);
+    QVERIFY(!commands.contains("TX;"));
+    QCOMPARE(commands.count("PC000L;"), power == "PC000L;" ? 3 : 2);
+    if (power != "PC000L;") QCOMPARE(commands.count(power), 1);
+    if (!disconnect) session.disconnectFromRadio();
+  }
+
   void authenticatesAndGuardsBenchTransport() {
     QTcpServer server;
     QVERIFY(server.listen(QHostAddress::LocalHost, 0));

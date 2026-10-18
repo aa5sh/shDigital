@@ -83,3 +83,13 @@ controller, UI load, and first-frame elapsed times. Compare a launch from the Ho
 Screen with a debugger launch. The launch screen changes the startup appearance;
 it does not establish that the startup delay is resolved. Optional country-file
 updates start after the first frame.
+
+The shared iPad/desktop layout sizes the dial-frequency and connection labels to
+their contents and lets country names use up to 40% of a decode row.
+
+K4 no-RF calibration saves the original power value and range before setting
+TEST/0 W. It restores that setting before leaving TEST on completion, HALT,
+cancellation, or an orderly disconnect. Repeated calibration passes retain the
+original setting. Preparation waits for fresh power telemetry rather than
+overwriting an unknown setting. An unexpected network loss can prevent radio
+restoration; check the radio setting after reconnecting.

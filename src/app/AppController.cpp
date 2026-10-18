@@ -494,7 +494,13 @@ QString AppController::txWorkflowStatus() const {
 }
 
 void AppController::startAutomaticCalibrationPass() {
-  if (!autoCalibrationRunning_ || !benchConfirmed() || txPreviewRunning()) return;
+  if (!autoCalibrationRunning_ || txPreviewRunning()) return;
+  if (!benchConfirmed()) {
+    autoCalibrationRunning_ = false;
+    restoreBenchPower();
+    emit txWorkflowChanged();
+    return;
+  }
   const shdigi::TxRouteIntent intent{
       .radio = std::string(radioAdapter_->id()), .receiver = selectedMainReceiver_ ? "main" : "sub",
       .vfoOrSlice = selectedMainReceiver_ ? "A" : "B",
@@ -504,6 +510,7 @@ void AppController::startAutomaticCalibrationPass() {
   if (!radioAdapter_->routeMatches(routeSnapshot(), intent)) {
     if (++calibrationRouteConfirmationAttempts_ > 8) {
       autoCalibrationRunning_ = false;
+      restoreBenchPower();
       errorText_ = QStringLiteral(
           "Calibration could not confirm the selected K4 transmit route.");
       emit errorTextChanged();
@@ -513,6 +520,7 @@ void AppController::startAutomaticCalibrationPass() {
     const auto plan = radioAdapter_->buildRoutePlan(routeSnapshot(), intent);
     if (!plan.succeeded()) {
       autoCalibrationRunning_ = false;
+      restoreBenchPower();
       errorText_ = QStringLiteral("Calibration route preparation failed: ") +
                    QString::fromStdString(plan.error);
       emit errorTextChanged();
@@ -522,6 +530,7 @@ void AppController::startAutomaticCalibrationPass() {
     for (const auto& command : plan.prepareCommands)
       if (!radioControl_->sendGuardedControl(command)) {
         autoCalibrationRunning_ = false;
+        restoreBenchPower();
         errorText_ = QStringLiteral(
             "K4 rejected a calibration route command.");
         emit errorTextChanged();
@@ -531,6 +540,7 @@ void AppController::startAutomaticCalibrationPass() {
     for (const auto& query : plan.confirmationQueries)
       if (!radioControl_->sendGuardedControl(query)) {
         autoCalibrationRunning_ = false;
+        restoreBenchPower();
         errorText_ = QStringLiteral(
             "K4 calibration route confirmation query failed.");
         emit errorTextChanged();
@@ -543,6 +553,7 @@ void AppController::startAutomaticCalibrationPass() {
   calibrationRouteConfirmationAttempts_ = 0;
   if (++autoCalibrationPass_ > 8) {
     autoCalibrationRunning_ = false;
+    restoreBenchPower();
     errorText_ = QStringLiteral("Automatic calibration did not reach ALC 4–5 after 8 passes.");
     emit errorTextChanged();
     emit txWorkflowChanged();
@@ -551,6 +562,7 @@ void AppController::startAutomaticCalibrationPass() {
   if (!txSafetyArmed()) toggleTxSafetyArm();
   if (!txSafetyArmed()) {
     autoCalibrationRunning_ = false;
+    restoreBenchPower();
     errorText_ = QStringLiteral("Calibration could not arm: ") + txSafetyStatus();
     emit errorTextChanged();
     emit txWorkflowChanged();
@@ -887,13 +899,27 @@ void AppController::confirmOnAir() {
   // Retained for older QML builds; on-air readiness is telemetry-driven.
 }
 
+void AppController::restoreBenchPower() {
+  if (!benchPowerRestorePending_) return;
+  if (radioAudioSink_) radioAudioSink_->endTransmitAudio();
+  if (radioControl_->prepareTransmitEnvironment(shdigi::TransmitEnvironment::onAir)) {
+    benchPowerRestorePending_ = false;
+    benchConfirmationMilliseconds_ = 0;
+  } else {
+    errorText_ = QStringLiteral("Could not restore pre-calibration power; check the radio power setting.");
+    emit errorTextChanged();
+  }
+}
+
 void AppController::prepareBenchTest() {
   if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) return;
   if (!transmitSupported()) return;
   benchConfirmationMilliseconds_ = 0;
   if (!radioControl_->prepareTransmitEnvironment(shdigi::TransmitEnvironment::noRfTest)) {
-    errorText_ = QStringLiteral("Connect the K4 before preparing a bench test.");
+    errorText_ = QStringLiteral("Connect the K4 and wait for fresh power telemetry before preparing a bench test.");
     emit errorTextChanged();
+  } else {
+    benchPowerRestorePending_ = true;
   }
   emit benchSafetyChanged();
 }
@@ -917,7 +943,11 @@ void AppController::startBenchTransmission() {
   txLevelResult_.clear();
   emit txAudioLevelChanged();
   startTxPreview();
-  if (!txPreviewRunning()) txBenchPhysical_ = false;
+  if (!txPreviewRunning()) {
+    txBenchPhysical_ = false;
+    autoCalibrationRunning_ = false;
+    restoreBenchPower();
+  }
   emit txPreviewChanged();
 }
 
@@ -1765,6 +1795,7 @@ void AppController::haltTx() {
   const bool calibrationWasRunning = autoCalibrationRunning_;
   autoCalibrationRunning_ = false;
   if (txPreviewGuarded_ && txPreviewRunning()) cancelTxPreview();
+  restoreBenchPower();
   if (txSafety_.state() == shdigi::TxSafetyState::disarmed) {
     if (calibrationWasRunning) emit txWorkflowChanged();
     return;
@@ -1903,6 +1934,10 @@ void AppController::cancelTxPreview() {
   }
   txBenchPhysical_ = false;
   txOnAirPhysical_ = false;
+  if (benchPowerRestorePending_) {
+    autoCalibrationRunning_ = false;
+    restoreBenchPower();
+  }
   emit txPreviewChanged();
 }
 
@@ -2275,6 +2310,8 @@ void AppController::updateTxPreview() {
           txPreviewPackets_.clear();
           txPreviewGuarded_ = false;
           txSafety_.restorationComplete(false);
+          autoCalibrationRunning_ = false;
+          restoreBenchPower();
           emit txSafetyChanged();
           emit txPreviewChanged();
           return;
@@ -2340,6 +2377,7 @@ void AppController::updateTxPreview() {
         txLevelResult_ = QStringLiteral("auto target saved");
         if (autoCalibrationRunning_) {
           autoCalibrationRunning_ = false;
+          restoreBenchPower();
           QTimer::singleShot(250, this, [this] { prepareOnAir(); });
         }
       }
@@ -2347,6 +2385,10 @@ void AppController::updateTxPreview() {
       emit txAudioLevelChanged();
       emit onAirSafetyChanged();
       emit txWorkflowChanged();
+    }
+    if (txBenchPhysical_ && benchAlcReports_ == 0) {
+      autoCalibrationRunning_ = false;
+      restoreBenchPower();
     }
     if (txPreviewGuarded_) {
       txSafety_.finish();

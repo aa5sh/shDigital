@@ -344,6 +344,8 @@ class AppController final : public QObject {
   [[nodiscard]] shdigi::RadioRouteSnapshot routeSnapshot() const;
   [[nodiscard]] shdigi::TxSafetySnapshot txSafetySnapshot() const;
   void startAutomaticCalibrationPass();
+  void restoreBenchPower();
+  bool benchPowerRestorePending_{};
 
   StationStore stationStore_;
   CountryDatabase countries_;

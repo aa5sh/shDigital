@@ -234,6 +234,7 @@ ApplicationWindow {
         standardButtons: Dialog.Ok | Dialog.Cancel
         width: Math.min(520, window.width - 40)
         onAccepted: appController.confirmBenchTest()
+        onRejected: appController.haltTx()
         contentItem: Label {
             text: "The K4 has reported TEST mode and 0 W. TEST mode prevents RF output, but downstream amplifiers or accessories may still be keyed. Confirm that all external keyed equipment is off or disconnected and nobody is working on it."
             wrapMode: Text.WordWrap
@@ -342,7 +343,9 @@ ApplicationWindow {
                         ComboBox {
                             id: frequencyPreset
                             objectName: mainReceiver ? "mainFrequencyPreset" : "subFrequencyPreset"
-                            Layout.preferredWidth: 116
+                            implicitContentWidthPolicy: ComboBox.WidestText
+                            Layout.preferredWidth: Math.max(156, implicitWidth)
+                            Layout.minimumWidth: Layout.preferredWidth
                             model: receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
                             textRole: "label"
                             currentIndex: {
@@ -612,7 +615,8 @@ ApplicationWindow {
                             text: countryName
                             color: "#b9cbd5"
                             font.pixelSize: 10
-                            Layout.preferredWidth: Math.min(95, decodeList.width * 0.18)
+                            Layout.preferredWidth: Math.min(implicitWidth, decodeList.width * 0.4)
+                            Layout.minimumWidth: 0
                             elide: Text.ElideRight
                         }
                     }
@@ -1137,7 +1141,7 @@ ApplicationWindow {
                     color: appController.connected ? "#4bd38a" :
                            appController.connectionState === "Error" ? "#ef6b73" : "#d6a84b"
                 }
-                Label { Layout.preferredWidth: 80; Layout.minimumWidth: 0; elide: Text.ElideRight; visible: window.width >= 1000; text: appController.connectionState; font.bold: true }
+                Label { Layout.minimumWidth: implicitWidth; visible: window.width >= 1000; text: appController.connectionState; font.bold: true }
                 CheckBox {
                     visible: appController.supportsSubReceiver
                     Layout.minimumWidth: 0

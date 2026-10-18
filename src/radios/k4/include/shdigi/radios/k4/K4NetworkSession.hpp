@@ -93,6 +93,8 @@ class NetworkSession final : public RadioEventSource, public IRadioControl,
   bool onAirAudioActive_{false};
   bool observedTestMode_{false};
   bool observedTransmitting_{false};
+  std::string observedPowerCommand_;
+  std::string calibrationPowerCommand_;
   double observedPowerWatts_{-1.0};
   double observedPowerScale_{1.0};
   qint64 testModeObservedMilliseconds_{};

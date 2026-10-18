@@ -131,6 +131,16 @@ bool NetworkSession::setSubReceiverEnabled(const bool enabled) {
 
 bool NetworkSession::requestBenchTestMode() {
   if (state_ != State::ready) return false;
+  // Capture the exact value and range once, before any pass sets zero power.
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (calibrationPowerCommand_.empty()) {
+    if (observedPowerCommand_.empty() || powerObservedMilliseconds_ == 0 ||
+        now - powerObservedMilliseconds_ > 2500) {
+      sendCat("PCX;");
+      return false;
+    }
+    calibrationPowerCommand_ = observedPowerCommand_;
+  }
   // Fixed no-RF calibration setup: TEST mode and zero configured power.
   sendCat("TS1;");
   sendCat("PC000L;");
@@ -141,8 +151,17 @@ bool NetworkSession::requestBenchTestMode() {
 
 bool NetworkSession::requestOnAirMode() {
   if (state_ != State::ready || benchAudioActive_) return false;
-  // Exit TEST without changing the operator's front-panel power setting.
+  // Return to RX and restore the pre-calibration power while still in TEST.
   // This never keys the transmitter.
+  if (!calibrationPowerCommand_.empty()) {
+    sendCat("RX;");
+    sendCat(calibrationPowerCommand_);
+    calibrationPowerCommand_.clear();
+    // Require readback before another calibration can capture a power setting
+    // or an on-air stream can use the old TEST/0 W observation.
+    observedPowerCommand_.clear();
+    powerObservedMilliseconds_ = 0;
+  }
   sendCat("TS0;");
   sendCat("TS;");
   sendCat("PCX;");
@@ -279,6 +298,8 @@ void NetworkSession::connectToRadio(const QString& host, const quint16 port,
   onAirAudioActive_ = false;
   observedTestMode_ = false;
   observedTransmitting_ = false;
+  observedPowerCommand_.clear();
+  calibrationPowerCommand_.clear();
   observedPowerWatts_ = -1.0;
   observedPowerScale_ = 1.0;
   testModeObservedMilliseconds_ = 0;
@@ -298,7 +319,10 @@ void NetworkSession::disconnectFromRadio() {
   retryTimer_.stop();
   retryPending_ = false;
   endBenchAudioStream();
-  if (state_ == State::ready) sendCat("RRN;");
+  if (state_ == State::ready) {
+    if (!calibrationPowerCommand_.empty()) static_cast<void>(requestOnAirMode());
+    sendCat("RRN;");
+  }
   socket_.disconnectFromHost();
   if (socket_.state() == QAbstractSocket::UnconnectedState)
     setState(State::disconnected);
@@ -395,6 +419,7 @@ void NetworkSession::observeBenchTelemetry(const QString& response) {
     bool ok = false;
     const auto wire = value.toUInt(&ok);
     if (!ok) return;
+    observedPowerCommand_ = "PC" + token->value + ";";
     observedPowerWatts_ = range == QLatin1Char('L') ? wire / 10.0
         : range == QLatin1Char('X') ? wire / 10000.0 : wire;
     observedPowerScale_ = range == QLatin1Char('L') ? 0.1

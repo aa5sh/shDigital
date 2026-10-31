@@ -20,6 +20,9 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NOTARY_PROFILE: shdigital-ci-notary
+          # Shared GitHub runners cannot reliably meet loopback UDP audio deadlines.
+          # Deterministic tests still gate signing; local releases run every test.
+          CTEST_EXCLUDE_LABEL: realtime
         shell: bash
         run: |
           set -euo pipefail

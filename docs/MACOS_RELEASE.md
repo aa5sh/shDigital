@@ -50,6 +50,11 @@ architecture at a time, not an assumed universal binary. See `--help` for build
 and output overrides. The version comes from the root CMake project; change it
 before a new numbered release. Artifact names include UTC time to distinguish builds.
 
+The GitHub Actions release job sets `CTEST_EXCLUDE_LABEL=realtime`. The excluded
+suites depend on real-time loopback UDP audio deadlines that shared runners cannot
+reliably meet; all other tests still gate signing and notarization. A normal local
+release does not set this variable and therefore runs every configured test.
+
 The entitlements permit microphone input and Qt's JIT. This is a direct-download
 Developer ID build, not an App Store sandbox build. Failed signing/notarization
 stops the script. Submission result files retain the id needed to fetch an Apple

@@ -19,6 +19,8 @@ Optional environment variables:
   OUTPUT_DIR      Artifact directory (default: dist)
   ARCH            arm64 or x86_64 (default: current Mac architecture)
   JOBS            Parallel build jobs (default: sysctl hw.ncpu)
+  CTEST_EXCLUDE_LABEL
+                  Optional CTest label regex to exclude. By default all tests run.
 
   --package-only  Package the existing build; skip configure/build/tests.
                   Use after that build has passed its tests.
@@ -40,6 +42,12 @@ BUILD_DIR="${BUILD_DIR:-$ROOT/build/macos-release}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist}"
 ARCH="${ARCH:-$(uname -m)}"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu)}"
+CTEST_EXCLUDE_LABEL="${CTEST_EXCLUDE_LABEL:-}"
+CTEST_SELECTION=(--test-dir "$BUILD_DIR")
+if [[ -n "$CTEST_EXCLUDE_LABEL" ]]; then
+  CTEST_SELECTION+=(--label-exclude "$CTEST_EXCLUDE_LABEL")
+  echo "Excluding CTest labels matching: $CTEST_EXCLUDE_LABEL"
+fi
 case "$ARCH" in arm64|x86_64) ;; *) echo 'ARCH must be arm64 or x86_64.' >&2; exit 1;; esac
 for command in cmake ninja codesign hdiutil ditto xcrun plutil shasum xattr file find tee grep otool install_name_tool sed; do
   command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
@@ -55,24 +63,20 @@ cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DCMAKE_OSX_ARCHITECTURES="$ARCH"
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-  ctest --test-dir "$BUILD_DIR" --output-on-failure
+  ctest "${CTEST_SELECTION[@]}" --output-on-failure
 
 else
   [[ -d "$BUILD_DIR/src/app/shdigi_app.app" && -f "$BUILD_DIR/Testing/Temporary/LastTest.log" ]] || {
     echo '--package-only needs an existing application build and test results.' >&2; exit 1;
   }
   # LastTestsFailed.log may survive a later successful CTest run. Inspect the
-  # latest complete run instead, and require a pass for every configured test.
-  cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DSHDIGI_BUILD_APP=ON -DSHDIGI_BUILD_TESTS=OFF \
-  -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DCMAKE_OSX_ARCHITECTURES="$ARCH"
-  cmake --build "$BUILD_DIR" --parallel "$JOBS"
+  # latest complete run instead, and require a pass for every selected test.
   TEST_LOG="$BUILD_DIR/Testing/Temporary/LastTest.log"
-  EXPECTED_TESTS="$(ctest --test-dir "$BUILD_DIR" --show-only | sed -n 's/^Total Tests: //p')"
+  EXPECTED_TESTS="$(ctest "${CTEST_SELECTION[@]}" --show-only | sed -n 's/^Total Tests: //p')"
   PASSED_TESTS="$(grep -c '^Test Passed\.$' "$TEST_LOG" || true)"
   if [[ -z "$EXPECTED_TESTS" || "$EXPECTED_TESTS" == 0 || "$PASSED_TESTS" != "$EXPECTED_TESTS" ]] ||
       grep -q '^Test Failed\.' "$TEST_LOG" || ! grep -q '^End testing:' "$TEST_LOG"; then
-    echo 'The latest test log is incomplete or not all configured tests passed; run the full release command.' >&2; exit 1;
+    echo 'The latest test log is incomplete or not all selected tests passed; run the full release command.' >&2; exit 1;
   fi
   echo "Packaging previously tested build: $BUILD_DIR (build/tests skipped)"
 fi

@@ -63,6 +63,10 @@ else
   }
   # LastTestsFailed.log may survive a later successful CTest run. Inspect the
   # latest complete run instead, and require a pass for every configured test.
+  cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DSHDIGI_BUILD_APP=ON -DSHDIGI_BUILD_TESTS=OFF \
+  -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DCMAKE_OSX_ARCHITECTURES="$ARCH"
+  cmake --build "$BUILD_DIR" --parallel "$JOBS"
   TEST_LOG="$BUILD_DIR/Testing/Temporary/LastTest.log"
   EXPECTED_TESTS="$(ctest --test-dir "$BUILD_DIR" --show-only | sed -n 's/^Total Tests: //p')"
   PASSED_TESTS="$(grep -c '^Test Passed\.$' "$TEST_LOG" || true)"

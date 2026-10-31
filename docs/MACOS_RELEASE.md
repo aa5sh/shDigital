@@ -123,7 +123,7 @@ NOTARY_PROFILE='shdigital-notary' \
 
 This uses the existing `build/macos-release/src/app/shdigi_app.app` and skips
 configuration, compilation and tests. It checks for prior test results and
-requires a completed latest run with one pass for every configured test. A stale
+requires a completed latest run with one pass for every selected test. A stale
 `LastTestsFailed.log` from an older run does not override the successful latest
 `LastTest.log`. It does not incorporate source edits;
 after changing application code, run the default full release command again.

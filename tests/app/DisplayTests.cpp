@@ -1699,11 +1699,20 @@ class DisplayTests : public QObject {
     controller.processAutoReplyBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("W1XYZ")); // Busy QSO cannot be replaced.
     controller.waveformTransmission_.reset();
-    controller.qsoMessageIndex_ = 4;
-    controller.qsoSequencer_.selectMessage(4);
-    controller.completeQsoTransmission(4, period * 44);
+    const auto txSlot = batch.slotStartEpochNanoseconds + period;
+    controller.completeQsoTransmission(1, txSlot);
+    QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::waitingForRReport);
+    QCOMPARE(controller.autoReplyProgressDeadline_, txSlot / 1'000'000LL + 4 * (period / 1'000'000LL));
+    controller.autoReplyProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() + 60'000;
+    controller.updateRequestedTransmission();
+    QCOMPARE(controller.selectedTarget(), QString("W1XYZ"));
+    controller.autoReplyProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() - 1;
+    controller.updateRequestedTransmission();
+    QVERIFY(controller.autoReply());
+    QVERIFY(!controller.replyListening());
+    QVERIFY(!controller.decodeSelected_);
     controller.processAutoReplyBatch(batch);
-    QCOMPARE(controller.selectedTarget(), QString("K1ABC")); // Already attempted W1XYZ is skipped.
+    QCOMPARE(controller.selectedTarget(), QString("K1ABC")); // Timed-out W1XYZ is skipped.
     QVERIFY(controller.waveformTransmission_);
     controller.haltTx();
     controller.processAutoReplyBatch(batch);

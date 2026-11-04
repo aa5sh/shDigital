@@ -72,12 +72,12 @@ int main() {
   const auto tuneSub = adapter.tuneReceiver("sub", 7'074'000);
   require(tuneMain.succeeded() &&
               tuneMain.commands ==
-                  std::vector<std::string>{"FA00014074000;"} &&
+                  std::vector<std::string>{"FA00014074000;", "MD6;"} &&
               tuneMain.confirmationQueries ==
-                  std::vector<std::string>{"FA;"} &&
+                  std::vector<std::string>{"FA;", "MD;"} &&
               tuneSub.succeeded() &&
               tuneSub.commands ==
-                  std::vector<std::string>{"FB00007074000;"} &&
+                  std::vector<std::string>{"FB00007074000;", "MD$6;"} &&
               !adapter.tuneReceiver("missing", 14'074'000).succeeded(),
           "adapter receiver tuning must hide K4 VFO command details");
   require(shdigi::k4::isRouteOnlyCatCommand("FB00014080000;") &&

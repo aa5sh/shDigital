@@ -46,8 +46,9 @@ RadioControlPlan AdapterDescriptor::tuneReceiver(
   const auto command = frequencyCommand(vfo, frequencyHz);
   if (command.empty())
     return {.error = "Invalid K4 receiver or frequency"};
-  return {.commands = {command},
-          .confirmationQueries = {vfo == 'A' ? "FA;" : "FB;"}};
+  return {.commands = {command, vfo == 'A' ? "MD6;" : "MD$6;"},
+          .confirmationQueries = {vfo == 'A' ? "FA;" : "FB;",
+                                  vfo == 'A' ? "MD;" : "MD$;"}};
 }
 
 const AdapterDescriptor& adapterDescriptor() {

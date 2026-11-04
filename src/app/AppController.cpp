@@ -628,6 +628,7 @@ void AppController::stopAutomaticOperation() {
   if (hound_.active()) stopHound("Stopped; click Fox to call again");
   qsoSequencer_.stopAutomatic();
   requestedTxDeadline_ = 0;
+  autoReplyProgressDeadline_ = 0;
   cqResumeAtMilliseconds_ = 0;
   autoReplyAttemptedCalls_.clear();
   setOperatingMode(OperatingMode::off);
@@ -693,6 +694,13 @@ void AppController::requestSelectedTransmission() {
 }
 
 void AppController::updateRequestedTransmission() {
+  if (autoReply() && autoReplyProgressDeadline_ &&
+      QDateTime::currentMSecsSinceEpoch() >= autoReplyProgressDeadline_) {
+    const auto attempted = autoReplyAttemptedCalls_;
+    clearSelection();
+    setOperatingMode(OperatingMode::autoReply);
+    autoReplyAttemptedCalls_ = attempted;
+  }
   if (cqResumeAtMilliseconds_ && callingCq() && !txPreviewRunning() && connected() &&
       QDateTime::currentMSecsSinceEpoch() >= cqResumeAtMilliseconds_) {
     cqResumeAtMilliseconds_ = 0;
@@ -2582,6 +2590,15 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   // Discard decode windows overlapping TX before accepting the next RX period.
   if (!qsoSequencer_.noteTransmitCompleted(messageIndex, slotStart)) return;
   pipeline_->reset();
+  if (autoReply() && qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
+      !autoReplyProgressDeadline_) {
+    const qint64 period = (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_) ==
+        shdigi::DigitalMode::ft4 ? 7500 : 15000;
+    // Allow three full periods after TX ends; retries do not extend the wait.
+    autoReplyProgressDeadline_ = slotStart / 1'000'000LL + 4 * period;
+  }
+  if (qsoSequencer_.state() == shdigi::QsoSequenceState::complete)
+    autoReplyProgressDeadline_ = 0;
   if (messageIndex == shdigi::QsoSequencer::cqMessageIndex) { emit qsoMessagePlanChanged(); emit txWorkflowChanged(); return; }
   qsoLogDraft_["ended"] = QDateTime::currentMSecsSinceEpoch();
   emit logDraftChanged();
@@ -2633,6 +2650,7 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
     if (busyInBatch) break;
     captureQsoReply(QString::fromStdString(message.text));
     if (const auto response = qsoSequencer_.observeDecode(message.text)) {
+      if (*response != qsoMessageIndex_) autoReplyProgressDeadline_ = 0;
       if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex) {
         selectedTarget_ = QString::fromStdString(qsoSequencer_.targetCall());
         selectedMessage_ = QString::fromStdString(message.text);

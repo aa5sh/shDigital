@@ -4420,15 +4420,21 @@ static int shdigi_window_result_is_duplicate(
     const ShDigiWindowDecodeResult *results,
     uint32_t result_count,
     size_t result_stride_bytes,
-    const ShDigiWindowDecodeResult *candidate) {
+    const ShDigiWindowDecodeResult *candidate,
+    float tone_spacing_hz) {
+  /* Nearby FT8 hypotheses can decode the same signal a tone apart. */
+  const float frequency_tolerance_hz =
+      candidate->mode == SHDIGI_DECODER_MODE_FT8 ? tone_spacing_hz : 1.0f;
   uint32_t index;
   for (index = 0u; index < result_count; ++index) {
     const ShDigiWindowDecodeResult *existing =
         (const ShDigiWindowDecodeResult *)(
             (const uint8_t *)results + (size_t)index * result_stride_bytes);
     if (strcmp(existing->text, candidate->text) == 0 &&
-        fabs(existing->base_frequency_hz - candidate->base_frequency_hz) <
-            1.0f &&
+        existing->hash1 == candidate->hash1 &&
+        existing->hash2 == candidate->hash2 &&
+        fabs(existing->base_frequency_hz - candidate->base_frequency_hz) <=
+            frequency_tolerance_hz &&
         fabs(existing->delta_time_seconds - candidate->delta_time_seconds) <
             0.05f) {
       return 1;
@@ -5764,7 +5770,8 @@ int32_t shdigi_decoder_decode_window_f32(
             results,
             *results_written,
             result_stride_bytes,
-            &decoded)) {
+            &decoded,
+            definition.tone_spacing_hz)) {
       ShDigiWindowDecodeResult *destination =
           (ShDigiWindowDecodeResult *)(
               (uint8_t *)results +

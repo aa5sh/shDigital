@@ -425,7 +425,9 @@ class DisplayTests : public QObject {
         {"grid", "FN42"}, {"mode", "ft8"}, {"frequencyHz", 14'075'500ULL},
         {"started", started}, {"ended", started + 45000},
         {"stationCall", "AA5SH"}, {"stationGrid", "EM13"},
-        {"reportSent", "-12"}, {"reportReceived", "-08"}, {"powerWatts", 5}};
+        {"reportSent", "-12"}, {"reportReceived", "-08"}, {"powerWatts", 5},
+        {"name", "Jane Doe"}, {"email", "jane@example.com"}, {"qth", "Austin"},
+        {"notes", "Thanks for the QSO"}};
     QVERIFY(controller.saveQsoLog(entry));
     QTRY_VERIFY(receiver.hasPendingDatagrams());
     QByteArray bytes(receiver.pendingDatagramSize(), Qt::Uninitialized);
@@ -438,6 +440,8 @@ class DisplayTests : public QObject {
     expected.reportSent = "-12"; expected.reportReceived = "-08";
     expected.txPower = "5"; expected.myCall = expected.operatorCall = "AA5SH";
     expected.myGrid = "EM13";
+    expected.name = "Jane Doe";
+    expected.comments = "Thanks for the QSO | Email: jane@example.com | QTH: Austin";
     QCOMPARE(bytes, shdigi::wsjt::qsoLogged("WSJT-X", expected));
     QVERIFY(controller.saveQsoLog(entry)); // Same event updates the local row only.
     entry = controller.stationStore_.logEntries().first().toMap();
@@ -2013,7 +2017,7 @@ class DisplayTests : public QObject {
     if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT"))
       window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT"));
     QCOMPARE(window->height(), 760);
-    for (const auto* name : {"countryDialog", "profileDialog", "logbookDialog"}) {
+    for (const auto* name : {"countryDialog", "profileDialog", "logbookDialog", "qrzDialog"}) {
       auto* dialog = root->findChild<QObject*>(name);
       QVERIFY(dialog);
       QVERIFY(QMetaObject::invokeMethod(dialog, "open"));

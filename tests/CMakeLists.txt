@@ -108,13 +108,13 @@ if(TARGET shdigi_app)
     ../src/app/DecodeListModel.cpp ../src/app/DecodeListModel.hpp
     ../src/app/WaterfallItem.cpp ../src/app/WaterfallItem.hpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
-    ../src/app/StationStore.cpp ../src/app/StationStore.hpp)
+    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp)
   target_include_directories(shdigi_display_tests PRIVATE ../src/app)
   target_compile_definitions(shdigi_display_tests PRIVATE
     SHDIGI_MAIN_QML="${PROJECT_SOURCE_DIR}/src/app/qml/Main.qml")
   target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_decoder
     shdigi_ftx shdigi_radio_k4_qt shdigi_radio_yaesu shdigi_wsjt_udp Qt6::Core Qt6::Gui
-    Qt6::Quick Qt6::QuickControls2 Qt6::Test Qt6::Sql ZLIB::ZLIB)
+    Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Test Qt6::Sql ZLIB::ZLIB)
   qt_add_resources(shdigi_display_tests country_data_test PREFIX "/countries"
     BASE ../src/app/data FILES ../src/app/data/cty.csv)
   # Keep a report even when the Windows runner does not capture QtTest stdout.
@@ -132,7 +132,7 @@ add_test(NAME shdigi_qso_sequencer_tests COMMAND shdigi_qso_sequencer_tests)
 if(TARGET shdigi_app)
   add_executable(shdigi_station_services_tests app/StationServicesTests.cpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
-    ../src/app/StationStore.cpp ../src/app/StationStore.hpp)
+    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp)
   target_include_directories(shdigi_station_services_tests PRIVATE ../src/app)
   target_link_libraries(shdigi_station_services_tests PRIVATE
     Qt6::Core Qt6::Network Qt6::Sql Qt6::Test ZLIB::ZLIB)

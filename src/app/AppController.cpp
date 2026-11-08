@@ -90,7 +90,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   subDecodes_.setWorkedLookup(workedLookup);
   auto refreshWorked = [this] { mainDecodes_.refreshWorked(); subDecodes_.refreshWorked(); };
   connect(&stationStore_, &StationStore::logChanged, this, refreshWorked);
-  connect(&stationStore_, &StationStore::qsoAdded, this, [this](const QVariantMap& entry) {
+  connect(&stationStore_, &StationStore::qsoReadyForBroadcast, this, [this](const QVariantMap& entry) {
     shdigi::wsjt::LoggedQso qso;
     qso.timeOn = QDateTime::fromMSecsSinceEpoch(entry.value("started").toLongLong(), QTimeZone::UTC);
     qso.timeOff = QDateTime::fromMSecsSinceEpoch(entry.value("ended").toLongLong(), QTimeZone::UTC);
@@ -102,7 +102,14 @@ AppController::AppController(QObject* parent, const QString& databasePath,
     qso.reportReceived = entry.value("reportReceived").toString();
     if (entry.value("powerWatts").toDouble() > 0)
       qso.txPower = QString::number(entry.value("powerWatts").toDouble(), 'g', 12);
-    qso.comments = entry.value("comments").toString();
+    QStringList comments;
+    const auto notes = entry.value("notes", entry.value("comments")).toString();
+    if (!notes.isEmpty()) comments << notes;
+    const auto email = entry.value("email").toString();
+    if (!email.isEmpty()) comments << QStringLiteral("Email: %1").arg(email);
+    const auto qth = entry.value("qth").toString();
+    if (!qth.isEmpty()) comments << QStringLiteral("QTH: %1").arg(qth);
+    qso.comments = comments.join(QStringLiteral(" | "));
     qso.name = entry.value("name").toString();
     qso.myCall = entry.value("stationCall").toString();
     qso.operatorCall = qso.myCall;

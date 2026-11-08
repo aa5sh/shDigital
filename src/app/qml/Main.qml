@@ -902,6 +902,47 @@ ApplicationWindow {
         }
     }
     Dialog {
+        id: qrzDialog
+        objectName: "qrzDialog"
+        title: "QRZ XML lookup"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(400, window.width - 40)
+        standardButtons: Dialog.Cancel
+        onOpened: {
+            qrzEnabled.checked = appController.stationStore.qrzEnabled
+            qrzUser.text = appController.stationStore.qrzUsername
+            qrzPassword.clear()
+        }
+        onClosed: qrzPassword.clear()
+        ColumnLayout {
+            width: parent.width
+            CheckBox { id: qrzEnabled; text: "Look up saved contacts with QRZ" }
+            TextField { id: qrzUser; placeholderText: "QRZ username"; Layout.fillWidth: true }
+            TextField {
+                id: qrzPassword
+                placeholderText: appController.stationStore.qrzEnabled ? "Enter to replace password" : "QRZ password"
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                enabled: qrzEnabled.checked
+                Layout.fillWidth: true
+            }
+            Label {
+                text: "Requires a QRZ XML subscription for full details. The app remembers your username and keeps your password for this session."
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Label { text: appController.stationStore.qrzStatus; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Button {
+                text: "Save"
+                onClicked: {
+                    if (appController.stationStore.configureQrz(qrzEnabled.checked, qrzUser.text, qrzPassword.text))
+                        qrzDialog.close()
+                }
+            }
+        }
+    }
+    Dialog {
         id: logbookDialog
         objectName: "logbookDialog"
         title: "QSO logbook"
@@ -913,12 +954,18 @@ ApplicationWindow {
         ColumnLayout {
             anchors.fill: parent
             RowLayout {
-                TextField { id: logFilter; placeholderText: "Filter callsign / country / mode"; Layout.fillWidth: true }
+                TextField { id: logFilter; placeholderText: "Filter callsign / name / country / mode"; Layout.fillWidth: true }
                 Button { text: "New QSO"; onClicked: logEditor.openEntry({stationCall: appController.stationCallsign, stationGrid: appController.stationGrid, mode: "FT8"}) }
                 Button { text: "Export ADIF…"; onClicked: adifExport.open() }
             }
             CheckBox { text: "Automatically log completed QSOs"; checked: appController.stationStore.autoLog; onToggled: appController.stationStore.autoLog = checked }
             Label { text: appController.stationStore.status; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            Label {
+                text: appController.stationStore.qrzStatus
+                visible: text.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
             Label { text: "Latest 1,000 QSOs shown; ADIF export includes the entire logbook."; color: "#8f9cac" }
             ListView {
                 id: logList
@@ -929,7 +976,7 @@ ApplicationWindow {
                 delegate: Rectangle {
                     required property var modelData
                     required property int index
-                    property bool matches: (modelData.call + " " + (modelData.country || "") + " " + modelData.mode).toUpperCase().indexOf(logFilter.text.toUpperCase()) >= 0
+                    property bool matches: [modelData.call, modelData.name, modelData.country, modelData.mode].join(" ").toUpperCase().includes(logFilter.text.toUpperCase())
                     width: logList.width
                     height: matches ? 42 : 0
                     visible: matches
@@ -941,7 +988,7 @@ ApplicationWindow {
                         Label { text: modelData.call; font.bold: true; Layout.preferredWidth: 100 }
                         Label { text: modelData.mode + " " + (modelData.band || ""); Layout.preferredWidth: 70 }
                         Label { text: (modelData.reportSent || "—") + " / " + (modelData.reportReceived || "—"); Layout.preferredWidth: 70 }
-                        Label { text: modelData.country || ""; Layout.fillWidth: true; elide: Text.ElideRight }
+                        Label { text: [modelData.name, modelData.country].filter(Boolean).join(" · "); Layout.fillWidth: true; elide: Text.ElideRight }
                         Button { text: "Edit"; onClicked: logEditor.openEntry(modelData) }
                     }
                 }
@@ -980,6 +1027,9 @@ ApplicationWindow {
             entry = Object.assign({}, value)
             logCall.text = value.call || ""
             logGrid.text = value.grid || ""
+            logName.text = value.name || ""
+            logEmail.text = value.email || ""
+            logQth.text = value.qth || ""
             logMyCall.text = value.stationCall || appController.stationCallsign
             logMyGrid.text = value.stationGrid || appController.stationGrid
             logMode.currentIndex = value.mode === "FT4" ? 1 : 0
@@ -1006,6 +1056,9 @@ ApplicationWindow {
                     property int countryRevision: appController.countries.revision
                     text: { const revision = countryRevision; return appController.countries.lookup(logCall.text, Date.parse(logStart.text) || 0).country || "Country unknown" }
                 }
+                TextField { id: logName; placeholderText: "Contact name"; Layout.fillWidth: true }
+                TextField { id: logEmail; placeholderText: "Contact email"; Layout.fillWidth: true }
+                TextField { id: logQth; placeholderText: "Contact town / city"; Layout.fillWidth: true }
                 RowLayout {
                     ComboBox { id: logMode; model: ["FT8", "FT4"] }
                     TextField { id: logFrequency; placeholderText: "Frequency MHz"; Layout.fillWidth: true }
@@ -1027,12 +1080,20 @@ ApplicationWindow {
                 Button {
                     text: "Save QSO"
                     onClicked: {
-                        const value = Object.assign({}, logEditor.entry, { call: logCall.text, grid: logGrid.text.toUpperCase(),
+                        const value = Object.assign({}, logEditor.entry, { call: logCall.text,
                             mode: logMode.currentText, frequencyHz: Math.round(Number(logFrequency.text) * 1000000),
                             started: Date.parse(logStart.text), ended: Date.parse(logEnd.text),
                             reportSent: logSent.text, reportReceived: logReceived.text,
                             stationCall: logMyCall.text, stationGrid: logMyGrid.text.toUpperCase(),
                             powerWatts: Number(logPower.text), notes: logNotes.text })
+                        const details = { name: logName.text.trim(), email: logEmail.text.trim(),
+                            qth: logQth.text.trim(), grid: logGrid.text.trim().toUpperCase() }
+                        for (const field of Object.keys(details)) {
+                            if (!value.id || details[field] !== (logEditor.entry[field] || ""))
+                                value[field] = details[field]
+                            else
+                                delete value[field]
+                        }
                         if (appController.saveQsoLog(value)) logEditor.close()
                     }
                 }
@@ -1163,6 +1224,7 @@ ApplicationWindow {
                         id: stationMenu
                         MenuItem { text: "Log QSO…"; onTriggered: logEditor.openEntry(appController.qsoLogDraft) }
                         MenuItem { text: "Logbook…"; onTriggered: logbookDialog.open() }
+                        MenuItem { text: "QRZ XML lookup…"; onTriggered: qrzDialog.open() }
                         MenuItem { text: "Radio profiles…"; onTriggered: { window.saveCurrentLayout(); profileDialog.open() } }
                         MenuItem { text: "Countries / Club Log…"; onTriggered: countryDialog.open() }
                         MenuItem {

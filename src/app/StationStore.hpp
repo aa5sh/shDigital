@@ -3,6 +3,8 @@
 #include <QObject>
 #include <QDate>
 #include <QHash>
+#include <QNetworkAccessManager>
+#include <QQueue>
 #include <QSet>
 #include <QSqlDatabase>
 #include <QVariantList>
@@ -16,8 +18,12 @@ class StationStore final : public QObject {
   Q_PROPERTY(QVariantList logEntries READ logEntries NOTIFY logChanged)
   Q_PROPERTY(QString status READ status NOTIFY statusChanged)
   Q_PROPERTY(bool autoLog READ autoLog WRITE setAutoLog NOTIFY logChanged)
+  Q_PROPERTY(bool qrzEnabled READ qrzEnabled NOTIFY qrzSettingsChanged)
+  Q_PROPERTY(QString qrzUsername READ qrzUsername NOTIFY qrzSettingsChanged)
+  Q_PROPERTY(QString qrzStatus READ qrzStatus NOTIFY qrzStatusChanged)
  public:
-  explicit StationStore(QObject* parent = nullptr, const QString& databasePath = {});
+  explicit StationStore(QObject* parent = nullptr, const QString& databasePath = {},
+                        QNetworkAccessManager* qrzNetwork = nullptr);
   ~StationStore() override;
   static QVariantMap migrateProfile(QVariantMap profile);
   QVariantList profiles() const;
@@ -26,6 +32,10 @@ class StationStore final : public QObject {
   QString status() const { return status_; }
   bool autoLog() const;
   void setAutoLog(bool value);
+  bool qrzEnabled() const { return !qrzPassword_.isEmpty(); }
+  QString qrzUsername() const { return qrzUsername_; }
+  QString qrzStatus() const { return qrzStatus_; }
+  Q_INVOKABLE bool configureQrz(bool enabled, const QString& username, const QString& password);
   Q_INVOKABLE QString saveProfile(QVariantMap profile);
   Q_INVOKABLE bool deleteProfile(const QString& id);
   bool activateProfile(const QString& id);
@@ -40,13 +50,30 @@ class StationStore final : public QObject {
  signals:
   void profilesChanged();
   void logChanged();
-  void qsoAdded(const QVariantMap& entry);
+  void qsoReadyForBroadcast(const QVariantMap& entry);
   void statusChanged();
+  void qrzSettingsChanged();
+  void qrzStatusChanged();
  private:
+  struct QrzJob { QString key; QString call; };
   bool fail(const QString& message);
   bool writeProfiles(const QVariantList& profiles);
+  void queueQrz(const QVariantMap& entry, bool broadcast);
+  void requestQrz(bool retry = false);
+  void finishQrz(const QString& status);
+  void setQrzStatus(const QString& status);
+  QString applyQrz(const QrzJob& job, const QVariantMap& fields);
+  void broadcastPendingQso(const QString& key);
   QSqlDatabase db_;
   QString connectionName_;
   QString status_;
   mutable QHash<QString, QSet<int>> workedDxccCache_;
+  QNetworkAccessManager* qrzNetwork_;
+  QQueue<QrzJob> qrzJobs_;
+  QSet<QString> qrzPendingBroadcasts_;
+  QString qrzUsername_;
+  QString qrzPassword_;
+  QString qrzKey_;
+  QString qrzStatus_;
+  QNetworkReply* qrzReply_ = nullptr;
 };

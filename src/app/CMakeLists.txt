@@ -13,14 +13,14 @@ qt_add_executable(shdigi_app
   DecodeListModel.hpp
   WaterfallItem.cpp
   WaterfallItem.hpp
-  CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp)
+  CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp)
 qt_add_qml_module(shdigi_app
   URI ShDigi
   VERSION 1.0
   QML_FILES qml/Main.qml)
 target_link_libraries(shdigi_app PRIVATE
   shdigi_core shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp
-  Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2 Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
+  Qt6::Core Qt6::Gui Qt6::Network Qt6::Quick Qt6::QuickControls2 Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
 if(TARGET shdigi_radio_yaesu)
   target_link_libraries(shdigi_app PRIVATE shdigi_radio_yaesu)
 endif()

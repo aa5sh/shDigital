@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "CountryDatabase.hpp"
 #include "StationStore.hpp"
+#include <QBuffer>
 #include <QDateTime>
 #include <QFile>
+#include <QNetworkReply>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <zlib.h>
 
 namespace {
@@ -30,6 +34,44 @@ QByteArray gzip(const QByteArray& source) {
   if (status != Z_STREAM_END) return {};
   result.resize(size); return result;
 }
+
+class QrzReply final : public QNetworkReply {
+ public:
+  QrzReply(const QNetworkRequest& request, QByteArray body, QObject* parent)
+      : QNetworkReply(parent) {
+    buffer_.setData(body);
+    buffer_.open(QIODevice::ReadOnly);
+    setRequest(request);
+    setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
+    open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+    QTimer::singleShot(0, this, [this] {
+      if (isFinished()) return;
+      setFinished(true);
+      emit finished();
+    });
+  }
+  void abort() override {
+    if (isFinished()) return;
+    setError(OperationCanceledError, "Cancelled");
+    setFinished(true);
+    emit finished();
+  }
+ protected:
+  qint64 readData(char* data, qint64 size) override { return buffer_.read(data, size); }
+ private:
+  QBuffer buffer_;
+};
+
+class QrzNetwork final : public QNetworkAccessManager {
+ public:
+  QList<QByteArray> requests;
+  QQueue<QByteArray> responses;
+ protected:
+  QNetworkReply* createRequest(Operation, const QNetworkRequest& request, QIODevice* data) override {
+    requests << data->readAll();
+    return new QrzReply(request, responses.isEmpty() ? QByteArray{} : responses.dequeue(), this);
+  }
+};
 }
 class StationServicesTests : public QObject {
   Q_OBJECT
@@ -204,6 +246,49 @@ class StationServicesTests : public QObject {
     QCOMPARE(reopened.logEntries().size(), 1);
     QVERIFY(reopened.deleteQso(reopened.logEntries().first().toMap().value("id").toLongLong()));
     QCOMPARE(reopened.logEntries().size(), 0);
+  }
+
+  void qrzEnrichesSavedQsoBeforeBroadcast() {
+    QrzNetwork network;
+    network.responses << "<QRZDatabase><Session><Key>old</Key></Session></QRZDatabase>"
+                      << "<QRZDatabase><Session><Error>Session Timeout</Error></Session></QRZDatabase>"
+                      << "<QRZDatabase><Session><Key>new</Key></Session></QRZDatabase>"
+                      << "<QRZDatabase xmlns=\"http://xmldata.qrz.com\">"
+                         "<Callsign><call>K1ABC</call><fname>Jane</fname><name>Doe</name>"
+                         "<email>jane@example.com</email><addr2>Somewhere &amp; East</addr2>"
+                         "<grid>fn31pr</grid></Callsign><Session><Key>new</Key></Session></QRZDatabase>"
+                      << "<QRZDatabase><Session><Key>new</Key><Error>Callsign not found</Error></Session></QRZDatabase>";
+    StationStore store(nullptr, ":memory:", &network);
+    QSignalSpy broadcasts(&store, &StationStore::qsoReadyForBroadcast);
+    QVERIFY(store.configureQrz(true, "  test-user ", "p+&;"));
+    QVariantMap qso{{"eventKey", "qrz-test"}, {"call", "k1abc"}, {"mode", "FT8"},
+                   {"frequencyHz", 14'074'000}, {"started", utc("2026-10-16T12:00:00Z")},
+                   {"grid", "FN20"}};
+    QVERIFY(store.saveQso(qso));
+    QCOMPARE(store.logEntries().size(), 1);
+    QVERIFY(broadcasts.isEmpty());
+    auto edit = store.logEntries().first().toMap();
+    edit["name"] = "Jane (on air)";
+    QVERIFY(store.saveQso(edit));
+    QTRY_COMPARE(broadcasts.size(), 1);
+    QCOMPARE(network.requests, (QList<QByteArray>{
+        "username=test-user&password=p%2B%26%3B&agent=shDigital", "s=old&callsign=K1ABC",
+        "username=test-user&password=p%2B%26%3B&agent=shDigital", "s=new&callsign=K1ABC"}));
+    const auto sent = broadcasts.first().first().toMap();
+    QCOMPARE(sent.value("name").toString(), QString("Jane (on air)"));
+    QCOMPARE(sent.value("grid").toString(), QString("FN20"));
+    QCOMPARE(sent.value("email").toString(), QString("jane@example.com"));
+    QCOMPARE(sent.value("qth").toString(), QString("Somewhere & East"));
+    QCOMPARE(store.logEntries().first().toMap().value("email"), sent.value("email"));
+
+    qso["eventKey"] = "qrz-missing";
+    qso["call"] = "K2ABC";
+    QVERIFY(store.saveQso(qso));
+    QTRY_COMPARE(broadcasts.size(), 2);
+    QCOMPARE(network.requests.last(), QByteArray("s=new&callsign=K2ABC"));
+    QCOMPARE(broadcasts.last().first().toMap().value("call").toString(), QString("K2ABC"));
+    QVERIFY(!broadcasts.last().first().toMap().contains("email"));
+    QCOMPARE(store.logEntries().size(), 2);
   }
 };
 QTEST_GUILESS_MAIN(StationServicesTests)

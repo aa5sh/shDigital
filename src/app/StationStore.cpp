@@ -15,7 +15,11 @@
 #include <QUuid>
 #include <QRegularExpression>
 
-StationStore::StationStore(QObject* parent, const QString& databasePath) : QObject(parent) {
+StationStore::StationStore(QObject* parent, const QString& databasePath,
+                           QNetworkAccessManager* qrzNetwork)
+    : QObject(parent),
+      qrzNetwork_(qrzNetwork ? qrzNetwork : new QNetworkAccessManager(this)),
+      qrzUsername_(QSettings().value("qrz/username").toString()) {
   if (profiles().isEmpty()) {
     const QSettings settings;
     saveProfile({{"name", "K4"}, {"radioType", "Elecraft K4"}, {"connectionMethod", "Network"},
@@ -144,17 +148,26 @@ bool StationStore::saveQso(QVariantMap entry) {
   entry["band"] = bandForFrequency(frequency);
   auto key = entry.value("eventKey").toString();
   if (key.isEmpty()) key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto id = entry.value("id").toLongLong();
+  QSqlQuery existing(db_);
+  existing.prepare(id > 0 ? "SELECT event_key,call,data FROM qsos WHERE id=?"
+                         : "SELECT event_key,call,data FROM qsos WHERE event_key=?");
+  existing.addBindValue(id > 0 ? QVariant(id) : QVariant(key));
+  if (!existing.exec()) return fail("QSO lookup failed: " + existing.lastError().text());
+  const bool found = existing.next();
+  if (found) {
+    key = existing.value(0).toString();
+    if (existing.value(1) == entry.value("call")) {
+      const auto saved = QJsonDocument::fromJson(existing.value(2).toByteArray()).object();
+      for (const auto* field : {"name", "email", "qth", "grid"}) {
+        if (!entry.contains(field) && saved.contains(field))
+          entry[field] = saved.value(field).toVariant();
+      }
+    }
+  }
+  existing.finish();
   entry["eventKey"] = key;
   QSqlQuery query(db_);
-  const auto id = entry.value("id").toLongLong();
-  bool isNew = id <= 0;
-  if (isNew) {
-    QSqlQuery existing(db_);
-    existing.prepare("SELECT 1 FROM qsos WHERE event_key=?");
-    existing.addBindValue(key);
-    if (!existing.exec()) return fail("QSO lookup failed: " + existing.lastError().text());
-    isNew = !existing.next();
-  }
   if (id > 0) {
     query.prepare("UPDATE qsos SET started=?,call=?,band=?,mode=?,data=? WHERE id=?");
   } else {
@@ -166,7 +179,7 @@ bool StationStore::saveQso(QVariantMap entry) {
   if (!query.exec() || (id > 0 && query.numRowsAffected() == 0)) return fail("QSO save failed: " + query.lastError().text());
   workedDxccCache_.clear();
   status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged();
-  if (isNew) emit qsoAdded(entry);
+  queueQrz(entry, !found && id <= 0);
   return true;
 }
 bool StationStore::deleteQso(qint64 id) {
@@ -233,6 +246,9 @@ bool StationStore::exportAdif(const QUrl& url) {
     if (ft4) output += field("SUBMODE", "FT4");
     output += field("FREQ", QString::number(row.value("frequencyHz").toDouble() / 1e6, 'f', 6)) + field("BAND", row.value("band").toString());
     for (const auto& mapping : {qMakePair("GRIDSQUARE", "grid"), qMakePair("STATION_CALLSIGN", "stationCall"), qMakePair("MY_GRIDSQUARE", "stationGrid"), qMakePair("RST_SENT", "reportSent"), qMakePair("RST_RCVD", "reportReceived"), qMakePair("COUNTRY", "country"), qMakePair("COMMENT", "notes")}) output += field(mapping.first, row.value(mapping.second).toString());
+    output += field("NAME", row.value("name").toString()) +
+              field("EMAIL", row.value("email").toString()) +
+              field("QTH", row.value("qth").toString());
     if (row.value("dxcc").toInt() > 0) output += field("DXCC", row.value("dxcc").toString());
     if (row.value("powerWatts").toDouble() > 0) output += field("TX_PWR", QString::number(row.value("powerWatts").toDouble(), 'f', 1));
     output += "<EOR>\n";

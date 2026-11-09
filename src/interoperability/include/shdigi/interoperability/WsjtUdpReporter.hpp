@@ -22,7 +22,7 @@ class UdpReporter final : public QObject {
   void sendStatus(const StatusMessage& message);
   void sendDecode(const DecodeMessage& message);
   void sendClear();
-  void sendLoggedQso(const LoggedQso& qso);
+  void sendLoggedQso(const LoggedQso& qso, const QByteArray& adif);
 
  signals:
   void error(const QString& detail);

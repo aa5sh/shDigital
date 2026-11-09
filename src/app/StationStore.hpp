@@ -42,6 +42,7 @@ class StationStore final : public QObject {
   Q_INVOKABLE bool saveQso(QVariantMap entry);
   Q_INVOKABLE bool deleteQso(qint64 id);
   Q_INVOKABLE bool exportAdif(const QUrl& file);
+  static QByteArray qsoAdif(const QVariantMap& entry);
   Q_INVOKABLE bool worked(const QString& call, const QString& band, const QString& mode) const;
   bool workedDxcc(int dxcc, const QString& band, const QString& mode) const;
   bool workedOnUtcDate(const QString& call, const QString& band, const QString& mode,

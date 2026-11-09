@@ -228,30 +228,61 @@ bool StationStore::workedOnUtcDate(const QString& call, const QString& band,
   query.addBindValue(end);
   return query.exec() && query.next();
 }
-bool StationStore::exportAdif(const QUrl& url) {
-  QByteArray output("<ADIF_VER:5>3.1.4 <PROGRAMID:9>shDigital <EOH>\n");
+namespace {
+constexpr char adifHeader[] = "\n<ADIF_VER:5>3.1.4 <PROGRAMID:9>shDigital <EOH>\n";
+
+QByteArray adifRecord(const QVariantMap& row) {
+  QByteArray output;
   auto field = [](const char* name, const QString& value) -> QByteArray {
     if (value.isEmpty()) return {};
-    const auto data = value.toUtf8(); return QByteArray("<") + name + ":" + QByteArray::number(data.size()) + ">" + data + " ";
+    // ADI uses ASCII. Keep the original text in the local QSO.
+    QByteArray data;
+    for (const auto character : value.normalized(QString::NormalizationForm_KD)) {
+      if (character.isMark()) continue;
+      const auto code = character.unicode();
+      if ((code >= 32 && code <= 126) || code == '\r' || code == '\n')
+        data += static_cast<char>(code);
+      else
+        data += character.isSpace() ? ' ' : '?';
+    }
+    if (data.isEmpty()) return {};
+    return QByteArray("<") + name + ":" + QByteArray::number(data.size()) + ">" + data + " ";
   };
+  const auto start = QDateTime::fromMSecsSinceEpoch(row.value("started").toLongLong(), QTimeZone::UTC);
+  const auto end = QDateTime::fromMSecsSinceEpoch(row.value("ended").toLongLong(), QTimeZone::UTC);
+  output += field("CALL", row.value("call").toString()) +
+            field("QSO_DATE", start.toString("yyyyMMdd")) + field("TIME_ON", start.toString("HHmmss")) +
+            field("QSO_DATE_OFF", end.toString("yyyyMMdd")) + field("TIME_OFF", end.toString("HHmmss"));
+  const bool ft4 = row.value("mode") == "FT4";
+  output += field("MODE", ft4 ? "MFSK" : row.value("mode").toString());
+  if (ft4) output += field("SUBMODE", "FT4");
+  output += field("FREQ", QString::number(row.value("frequencyHz").toDouble() / 1e6, 'f', 6));
+  for (const auto& [tag, key] : {qMakePair("BAND", "band"), qMakePair("GRIDSQUARE", "grid"),
+                                qMakePair("STATION_CALLSIGN", "stationCall"), qMakePair("MY_GRIDSQUARE", "stationGrid"),
+                                qMakePair("RST_SENT", "reportSent"), qMakePair("RST_RCVD", "reportReceived"),
+                                qMakePair("COUNTRY", "country"), qMakePair("NAME", "name"),
+                                qMakePair("EMAIL", "email"), qMakePair("QTH", "qth")}) {
+    output += field(tag, row.value(key).toString());
+  }
+  output += field("COMMENT", row.value("notes", row.value("comments")).toString());
+  if (row.value("dxcc").toInt() > 0) output += field("DXCC", row.value("dxcc").toString());
+  if (row.value("powerWatts").toDouble() > 0)
+    output += field("TX_PWR", QString::number(row.value("powerWatts").toDouble(), 'f', 1));
+  return output + "<EOR>\n";
+}
+}
+
+QByteArray StationStore::qsoAdif(const QVariantMap& entry) {
+  return adifHeader + adifRecord(entry);
+}
+
+bool StationStore::exportAdif(const QUrl& url) {
+  QByteArray output(adifHeader);
   QSqlQuery query(db_);
   if (!query.exec("SELECT data FROM qsos ORDER BY started,id")) return fail("Cannot read logbook for export");
   while (query.next()) {
     const auto row = QJsonDocument::fromJson(query.value(0).toByteArray()).object().toVariantMap();
-    const auto start = QDateTime::fromMSecsSinceEpoch(row.value("started").toLongLong(), QTimeZone::UTC);
-    const auto end = QDateTime::fromMSecsSinceEpoch(row.value("ended").toLongLong(), QTimeZone::UTC);
-    output += field("CALL", row.value("call").toString()) + field("QSO_DATE", start.toString("yyyyMMdd")) + field("TIME_ON", start.toString("HHmmss")) + field("QSO_DATE_OFF", end.toString("yyyyMMdd")) + field("TIME_OFF", end.toString("HHmmss"));
-    const bool ft4 = row.value("mode") == "FT4";
-    output += field("MODE", ft4 ? "MFSK" : row.value("mode").toString());
-    if (ft4) output += field("SUBMODE", "FT4");
-    output += field("FREQ", QString::number(row.value("frequencyHz").toDouble() / 1e6, 'f', 6)) + field("BAND", row.value("band").toString());
-    for (const auto& mapping : {qMakePair("GRIDSQUARE", "grid"), qMakePair("STATION_CALLSIGN", "stationCall"), qMakePair("MY_GRIDSQUARE", "stationGrid"), qMakePair("RST_SENT", "reportSent"), qMakePair("RST_RCVD", "reportReceived"), qMakePair("COUNTRY", "country"), qMakePair("COMMENT", "notes")}) output += field(mapping.first, row.value(mapping.second).toString());
-    output += field("NAME", row.value("name").toString()) +
-              field("EMAIL", row.value("email").toString()) +
-              field("QTH", row.value("qth").toString());
-    if (row.value("dxcc").toInt() > 0) output += field("DXCC", row.value("dxcc").toString());
-    if (row.value("powerWatts").toDouble() > 0) output += field("TX_PWR", QString::number(row.value("powerWatts").toDouble(), 'f', 1));
-    output += "<EOR>\n";
+    output += adifRecord(row);
   }
   QSaveFile file(url.toLocalFile());
   if (!file.open(QIODevice::WriteOnly) || file.write(output) != output.size() || !file.commit()) return fail("Cannot write ADIF file");

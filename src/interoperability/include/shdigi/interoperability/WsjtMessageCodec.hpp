@@ -79,5 +79,6 @@ struct LoggedQso {
                                 bool isNew = true);
 [[nodiscard]] QByteArray clear(const QString& id);
 [[nodiscard]] QByteArray qsoLogged(const QString& id, const LoggedQso& qso);
+[[nodiscard]] QByteArray loggedAdif(const QString& id, const QByteArray& adif);
 
 }  // namespace shdigi::wsjt

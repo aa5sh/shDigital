@@ -6,6 +6,7 @@
 #include "shdigi/radios/yaesu/FTX1Session.hpp"
 #include "../radios/icom/IC705TestRadio.hpp"
 #include "shdigi/radios/icom/IC705Adapter.hpp"
+#include <QDataStream>
 #include <QDateTime>
 #include <QTimeZone>
 #include <algorithm>
@@ -441,8 +442,29 @@ class DisplayTests : public QObject {
     expected.txPower = "5"; expected.myCall = expected.operatorCall = "AA5SH";
     expected.myGrid = "EM13";
     expected.name = "Jane Doe";
-    expected.comments = "Thanks for the QSO | Email: jane@example.com | QTH: Austin";
+    expected.comments = "Thanks for the QSO";
     QCOMPARE(bytes, shdigi::wsjt::qsoLogged("WSJT-X", expected));
+    QTRY_VERIFY(receiver.hasPendingDatagrams());
+    bytes.resize(receiver.pendingDatagramSize());
+    QCOMPARE(receiver.readDatagram(bytes.data(), bytes.size()), qint64(bytes.size()));
+    QDataStream packet(bytes);
+    packet.setVersion(QDataStream::Qt_5_4);
+    quint32 magic, schema, type;
+    QByteArray id, adif;
+    packet >> magic >> schema >> type >> id >> adif;
+    QCOMPARE(packet.status(), QDataStream::Ok);
+    QVERIFY(packet.atEnd());
+    QCOMPARE(magic, shdigi::wsjt::magic);
+    QCOMPARE(schema, shdigi::wsjt::schema);
+    QCOMPARE(type, 12U);
+    QCOMPARE(id, QByteArray("WSJT-X"));
+    QVERIFY(adif.contains("<EOH>\n"));
+    QVERIFY(adif.endsWith("<EOR>\n"));
+    QVERIFY(adif.contains("<NAME:8>Jane Doe "));
+    QVERIFY(adif.contains("<EMAIL:16>jane@example.com "));
+    QVERIFY(adif.contains("<QTH:6>Austin "));
+    QVERIFY(adif.contains("<GRIDSQUARE:4>FN42 "));
+    QVERIFY(adif.contains("<COMMENT:18>Thanks for the QSO "));
     QVERIFY(controller.saveQsoLog(entry)); // Same event updates the local row only.
     entry = controller.stationStore_.logEntries().first().toMap();
     entry["comments"] = "Edited locally";

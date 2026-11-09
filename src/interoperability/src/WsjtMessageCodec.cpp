@@ -7,7 +7,7 @@
 namespace shdigi::wsjt {
 namespace {
 enum class Type : quint32 {
-  heartbeat = 0, status = 1, decode = 2, clear = 3, qsoLogged = 5
+  heartbeat = 0, status = 1, decode = 2, clear = 3, qsoLogged = 5, loggedAdif = 12
 };
 
 void initialize(QDataStream& stream, const Type type, const QString& id) {
@@ -74,6 +74,14 @@ QByteArray qsoLogged(const QString& id, const LoggedQso& qso) {
          << qso.exchangeReceived.toUtf8() << qso.propagationMode.toUtf8()
          << qso.satellite.toUtf8() << qso.satelliteMode.toUtf8()
          << qso.receiveFrequency.toUtf8();
+  return bytes;
+}
+
+QByteArray loggedAdif(const QString& id, const QByteArray& adif) {
+  QByteArray bytes;
+  QDataStream stream(&bytes, QIODevice::WriteOnly);
+  initialize(stream, Type::loggedAdif, id);
+  stream << adif;
   return bytes;
 }
 

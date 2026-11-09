@@ -233,6 +233,9 @@ class StationServicesTests : public QObject {
       QCOMPARE(store.logEntries().size(), 1);
       QVERIFY(store.worked("K1ABC", "20m", "FT4")); QVERIFY(!store.worked("K1ABC", "20m", "FT8"));
       auto saved = store.logEntries().first().toMap(); saved["notes"] = "edited";
+      saved["name"] = QString::fromUtf8("José Doe");
+      saved["email"] = "jane@example.com";
+      saved["qth"] = "Austin";
       QVERIFY(store.saveQso(saved)); QCOMPARE(store.logEntries().size(), 1);
       QVERIFY(store.exportAdif(QUrl::fromLocalFile(dir.filePath("log.adi"))));
       QFile file(dir.filePath("log.adi")); QVERIFY(file.open(QIODevice::ReadOnly)); const auto adif = file.readAll();
@@ -240,6 +243,11 @@ class StationServicesTests : public QObject {
       QVERIFY(adif.contains("<QSO_DATE:8>20261015")); QVERIFY(adif.contains("<QSO_DATE_OFF:8>20261016"));
       QVERIFY(adif.contains("<FREQ:9>14.081500")); QVERIFY(adif.contains("<RST_RCVD:3>-08"));
       QVERIFY(adif.contains("<COMMENT:6>edited"));
+      QVERIFY(adif.contains("<NAME:8>Jose Doe "));
+      QVERIFY(adif.contains("<EMAIL:16>jane@example.com "));
+      QVERIFY(adif.contains("<QTH:6>Austin "));
+      QCOMPARE(store.logEntries().first().toMap().value("name"), saved.value("name"));
+      QCOMPARE(StationStore::qsoAdif(store.logEntries().first().toMap()), adif);
       auto invalid = entry; invalid["ended"] = 0; QVERIFY(!store.saveQso(invalid));
     }
     StationStore reopened(nullptr, db);

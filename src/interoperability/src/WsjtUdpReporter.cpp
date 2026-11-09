@@ -44,8 +44,9 @@ void UdpReporter::sendDecode(const DecodeMessage& message) {
 
 void UdpReporter::sendClear() { send(clear(id_)); }
 
-void UdpReporter::sendLoggedQso(const LoggedQso& qso) {
+void UdpReporter::sendLoggedQso(const LoggedQso& qso, const QByteArray& adif) {
   send(qsoLogged(id_, qso));
+  send(loggedAdif(id_, adif));
 }
 
 void UdpReporter::send(const QByteArray& datagram) {

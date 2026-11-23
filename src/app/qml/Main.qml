@@ -109,7 +109,18 @@ ApplicationWindow {
         { label: "6m  50.313", mhz: "50.313" },
         { label: "2m  144.174", mhz: "144.174" }
     ]
-    readonly property var decodeModes: ["FT8", "FT4", "CW"]
+    readonly property var decodeModes: ["FT8", "FT4", "CW", "RTTY"]
+    // Common RTTY activity frequencies (dial, USB / DATA).
+    readonly property var rttyFrequencies: [
+        { label: "80m  3.580", mhz: "3.580" },
+        { label: "40m  7.040", mhz: "7.040" },
+        { label: "30m  10.140", mhz: "10.140" },
+        { label: "20m  14.085", mhz: "14.085" },
+        { label: "17m  18.100", mhz: "18.100" },
+        { label: "15m  21.085", mhz: "21.085" },
+        { label: "12m  24.920", mhz: "24.920" },
+        { label: "10m  28.085", mhz: "28.085" }
+    ]
     function decodeModeIndex(mode) { return Math.max(0, decodeModes.indexOf(mode)) }
     // Common CW QRP/activity frequencies.
     readonly property var cwFrequencies: [
@@ -357,8 +368,8 @@ ApplicationWindow {
                 Button { text: "Retry"; visible: cwPanel.cw.canRetry; onClicked: cwPanel.cw.retry() }
                 ToolButton {
                     text: "⧉"
-                    enabled: cwText.length > 0
-                    onClicked: { cwText.selectAll(); cwText.copy(); cwText.deselect() }
+                    enabled: cwView.length > 0
+                    onClicked: cwView.copyAll()
                     ToolTip.visible: hovered
                     ToolTip.text: "Copy all decoded text"
                 }
@@ -371,41 +382,188 @@ ApplicationWindow {
             }
         }
 
-        ScrollView {
-            id: cwScroll
+        DecodedTextView {
+            id: cwView
+            objectName: "cwText"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            TextArea {
-                id: cwText
-                objectName: "cwText"
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.Wrap
-                textFormat: TextEdit.RichText
-                font.family: fixedFontFamily
-                font.pixelSize: 15
-                color: "#f1f5f9"
-                background: Rectangle { color: "#10161e" }
-                placeholderText: appController.connected ? "Listening for CW on " + cwPanel.receiverName + "…" : "Connect to begin"
-                placeholderTextColor: "#657384"
-                Component.onCompleted: {
-                    // Rebuild after the pane is recreated; colours restart neutral.
-                    if (cwPanel.cw.transcript.length)
-                        insert(0, "<span style=\"white-space:pre-wrap\">" + window.htmlEscape(cwPanel.cw.transcript) + "</span>")
+            receiver: cwPanel.cw
+            listeningText: "Listening for CW on " + cwPanel.receiverName + "…"
+        }
+    }
+
+    // Running decoded text, coloured by confidence. Shared by CW and RTTY.
+    component DecodedTextView: ScrollView {
+        id: textView
+        required property var receiver
+        required property string listeningText
+        readonly property int length: area.length
+        function copyAll() { area.selectAll(); area.copy(); area.deselect() }
+        function html(text) {
+            return window.htmlEscape(text).replace(/\n/g, "<br>")
+        }
+        clip: true
+        TextArea {
+            id: area
+            objectName: textView.objectName + "Area"
+            readOnly: true
+            selectByMouse: true
+            wrapMode: TextEdit.Wrap
+            textFormat: TextEdit.RichText
+            font.family: fixedFontFamily
+            font.pixelSize: 15
+            color: "#f1f5f9"
+            background: Rectangle { color: "#10161e" }
+            placeholderText: appController.connected ? textView.listeningText : "Connect to begin"
+            placeholderTextColor: "#657384"
+            Component.onCompleted: {
+                // Rebuild after the pane is recreated; colours restart neutral.
+                if (textView.receiver.transcript.length)
+                    insert(0, "<span style=\"white-space:pre-wrap\">" + textView.html(textView.receiver.transcript) + "</span>")
+            }
+            Connections {
+                target: textView.receiver
+                function onTextDecoded(text, cost) {
+                    const bar = textView.ScrollBar.vertical
+                    const atEnd = bar.position + bar.size >= 0.98
+                    if (area.length > 20000) area.remove(0, area.length - 15000)
+                    area.insert(area.length, "<span style=\"white-space:pre-wrap;color:"
+                                + window.cwTextColor(cost) + "\">" + textView.html(text) + "</span>")
+                    if (atEnd) Qt.callLater(function() { bar.position = 1.0 - bar.size })
                 }
-                Connections {
-                    target: cwPanel.cw
-                    function onTextDecoded(text, cost) {
-                        const atEnd = cwScroll.ScrollBar.vertical.position + cwScroll.ScrollBar.vertical.size >= 0.98
-                        if (cwText.length > 20000) cwText.remove(0, cwText.length - 15000)
-                        cwText.insert(cwText.length, "<span style=\"white-space:pre-wrap;color:"
-                                      + window.cwTextColor(cost) + "\">" + window.htmlEscape(text) + "</span>")
-                        if (atEnd) Qt.callLater(function() { cwScroll.ScrollBar.vertical.position = 1.0 - cwScroll.ScrollBar.vertical.size })
+                function onTextCleared() { area.clear() }
+            }
+        }
+    }
+
+    component RttyToneMarker: Rectangle {
+        required property bool upper
+        required property var rtty
+        required property string prefix
+        readonly property bool mark: upper !== rtty.reverse
+        readonly property double hz: rtty.center + (upper ? 1 : -1) * rtty.shift / 2
+        objectName: prefix + (mark ? "RttyMarkMarker" : "RttySpaceMarker")
+        x: Math.max(0, Math.min(parent.width - width, hz * parent.width / 3000 - width / 2))
+        y: 12
+        width: 2
+        height: parent.height - 12
+        color: mark ? "#ffd166" : "#65c7e8"
+        Label {
+            anchors.bottom: parent.bottom
+            x: -width / 2
+            text: parent.mark ? "M" : "S"
+            color: parent.color
+            font.pixelSize: 9
+            font.bold: true
+            style: Text.Outline
+            styleColor: "#07101c"
+        }
+    }
+
+    component RttyPanel: ColumnLayout {
+        id: rttyPanel
+        required property var rtty
+        required property string receiverName
+        spacing: 0
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: rttyToolbar.implicitHeight + 6
+            color: "#131a22"
+            RowLayout {
+                id: rttyToolbar
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                spacing: 6
+                ComboBox {
+                    objectName: "rttyShift"
+                    Layout.preferredWidth: 88
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Shift between mark and space"
+                    model: rttyPanel.rtty.shiftChoices
+                    currentIndex: rttyPanel.rtty.shiftChoices.indexOf(rttyPanel.rtty.shift)
+                    displayText: rttyPanel.rtty.shift + " Hz"
+                    onActivated: function(index) { rttyPanel.rtty.shift = rttyPanel.rtty.shiftChoices[index] }
+                }
+                ComboBox {
+                    objectName: "rttyBaud"
+                    model: rttyPanel.rtty.baudChoices
+                    currentIndex: {
+                        const choices = rttyPanel.rtty.baudChoices
+                        for (let i = 0; i < choices.length; ++i)
+                            if (Math.abs(choices[i] - rttyPanel.rtty.baud) < 0.01) return i
+                        return -1
                     }
-                    function onTextCleared() { cwText.clear() }
+                    displayText: rttyPanel.rtty.baud + " Bd"
+                    Layout.preferredWidth: 96
+                    onActivated: function(index) { rttyPanel.rtty.baud = rttyPanel.rtty.baudChoices[index] }
+                }
+                Button {
+                    objectName: "rttyReverse"
+                    text: "Rev"
+                    checkable: true
+                    checked: rttyPanel.rtty.reverse
+                    onToggled: rttyPanel.rtty.reverse = checked
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Reverse mark and space (use for LSB, or when text is garbled)"
+                }
+                Button {
+                    text: "AFC"
+                    checkable: true
+                    checked: rttyPanel.rtty.afc
+                    onToggled: rttyPanel.rtty.afc = checked
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Follow slow frequency drift (±25 Hz)"
+                }
+                Rectangle {
+                    // Decision quality: how cleanly mark and space separate.
+                    objectName: "rttyQuality"
+                    Layout.preferredWidth: 46
+                    Layout.preferredHeight: 6
+                    radius: 3
+                    color: "#334150"
+                    Rectangle {
+                        width: parent.width * Math.max(0, Math.min(1, rttyPanel.rtty.quality))
+                        height: parent.height
+                        radius: 3
+                        color: rttyPanel.rtty.quality > 0.6 ? "#66d19e" : rttyPanel.rtty.quality > 0.3 ? "#ffd166" : "#ef6b73"
+                    }
+                    ToolTip.visible: qualityHover.hovered
+                    ToolTip.text: "Signal quality"
+                    HoverHandler { id: qualityHover }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: Math.min(implicitWidth, 80)
+                    text: rttyPanel.rtty.status
+                    color: "#8f9cac"
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+                ToolButton {
+                    text: "⧉"
+                    enabled: rttyView.length > 0
+                    onClicked: rttyView.copyAll()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Copy all decoded text"
+                }
+                ToolButton {
+                    text: "✕"
+                    onClicked: rttyPanel.rtty.clearText()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Clear decoded text"
                 }
             }
+        }
+
+        DecodedTextView {
+            id: rttyView
+            objectName: "rttyText"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            receiver: rttyPanel.rtty
+            listeningText: "Listening for RTTY on " + rttyPanel.receiverName + "… Click a signal's centre on the waterfall to tune."
         }
     }
 
@@ -419,7 +577,10 @@ ApplicationWindow {
         required property var decodeModel
         required property var modeControl
         readonly property bool cwMode: mainReceiver ? appController.mainCwMode : appController.subCwMode
+        readonly property bool rttyMode: mainReceiver ? appController.mainRttyMode : appController.subRttyMode
+        readonly property bool textMode: cwMode || rttyMode
         readonly property var cw: mainReceiver ? appController.mainCw : appController.subCw
+        readonly property var rtty: mainReceiver ? appController.mainRtty : appController.subRtty
 
         padding: 0
         background: Rectangle {
@@ -491,7 +652,10 @@ ApplicationWindow {
                         }
                         Label {
                             property double slotMs: receiverMode.currentText === "FT4" ? 7500 : 15000
-                            text: receiverPane.cwMode
+                            text: receiverPane.rttyMode
+                                  ? "RTTY  " + receiverPane.rtty.center.toFixed(0) + " Hz  "
+                                    + receiverPane.rtty.shift + "/" + receiverPane.rtty.baud
+                                  : receiverPane.cwMode
                                   ? "CW  " + (receiverPane.cw.pitch > 0 ? receiverPane.cw.pitch.toFixed(0) + " Hz  " : "")
                                     + (receiverPane.cw.speed > 0 ? receiverPane.cw.speed.toFixed(0) + " WPM" : "")
                                   : (Math.floor(window.utcNow / slotMs) % 2 === 0 ? "EVEN" : "ODD")
@@ -511,7 +675,8 @@ ApplicationWindow {
                             implicitContentWidthPolicy: ComboBox.WidestText
                             Layout.preferredWidth: Math.max(156, implicitWidth)
                             Layout.minimumWidth: Layout.preferredWidth
-                            model: receiverMode.currentText === "CW" ? window.cwFrequencies
+                            model: receiverMode.currentText === "RTTY" ? window.rttyFrequencies
+                                   : receiverMode.currentText === "CW" ? window.cwFrequencies
                                    : receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
                             textRole: "label"
                             currentIndex: {
@@ -545,10 +710,11 @@ ApplicationWindow {
                             }
                             Connections {
                                 target: appController
-                                // Keep the selector in step when CW is entered or left elsewhere.
-                                function onCwModeChanged() {
+                                // Keep the selector in step when a text mode is entered or left elsewhere.
+                                function onTextModeChanged() {
                                     if (receiverPane.cwMode) receiverMode.currentIndex = 2
-                                    else if (receiverMode.currentIndex === 2) receiverMode.currentIndex = 0
+                                    else if (receiverPane.rttyMode) receiverMode.currentIndex = 3
+                                    else if (receiverMode.currentIndex >= 2) receiverMode.currentIndex = 0
                                 }
                             }
                             Component.onCompleted: {
@@ -582,7 +748,7 @@ ApplicationWindow {
                 Rectangle {
                     property int cursorHz: mainReceiver ? appController.mainRxAudioFrequency : appController.subRxAudioFrequency
                     objectName: mainReceiver ? "mainRxMarker" : "subRxMarker"
-                    visible: !receiverPane.cwMode
+                    visible: !receiverPane.textMode
                     x: Math.max(0, Math.min(parent.width - width, cursorHz * parent.width / 3000 - width / 2))
                     y: 12
                     width: 4
@@ -607,7 +773,7 @@ ApplicationWindow {
                     width: 2
                     height: parent.height - 12
                     color: "#ff565f"
-                    visible: appController.transmitSupported && !receiverPane.cwMode
+                    visible: appController.transmitSupported && !receiverPane.textMode
                     Label {
                         anchors.top: parent.top
                         x: Math.max(-parent.x, Math.min(parent.parent.width - parent.x - width, (parent.width - width) / 2))
@@ -650,6 +816,9 @@ ApplicationWindow {
                         styleColor: "#07101c"
                     }
                 }
+                // RTTY mark (M) and space (S) tones around the tuned centre.
+                RttyToneMarker { upper: true; rtty: receiverPane.rtty; visible: receiverPane.rttyMode; prefix: mainReceiver ? "main" : "sub" }
+                RttyToneMarker { upper: false; rtty: receiverPane.rtty; visible: receiverPane.rttyMode; prefix: mainReceiver ? "main" : "sub" }
                 MouseArea {
                     anchors.left: parent.left
                     anchors.right: parent.right
@@ -661,6 +830,10 @@ ApplicationWindow {
                     cursorShape: Qt.CrossCursor
                     onClicked: function(mouse) {
                         const hz = window.waterfallFrequency(mouse.x, width)
+                        if (receiverPane.rttyMode) {
+                            receiverPane.rtty.tune(hz, mouse.button !== Qt.RightButton)
+                            return
+                        }
                         if (receiverPane.cwMode) {
                             receiverPane.cw.setPitchCenter(mouse.button === Qt.RightButton ? 0 : hz)
                             return
@@ -668,7 +841,9 @@ ApplicationWindow {
                         appController.setWaterfallFrequency(mainReceiver, hz, mouse.button === Qt.RightButton)
                     }
                     ToolTip.visible: containsMouse
-                    ToolTip.text: receiverPane.cwMode
+                    ToolTip.text: receiverPane.rttyMode
+                                  ? "Left-click a signal's centre: tune and snap to it. Right-click: tune exactly here."
+                                  : receiverPane.cwMode
                                   ? (receiverPane.cw.supportsTuning
                                      ? "Left-click: decode CW within ±150 Hz of this pitch. Right-click: search 200–1200 Hz."
                                      : "The neural decoders find the CW tone themselves (DeepCW listens at 400–1200 Hz).")
@@ -746,7 +921,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 23
-                visible: !receiverPane.cwMode
+                visible: !receiverPane.textMode
                 color: "#131a22"
                 RowLayout {
                     anchors.fill: parent
@@ -770,10 +945,18 @@ ApplicationWindow {
                 receiverName: receiverPane.receiverName
             }
 
+            RttyPanel {
+                visible: receiverPane.rttyMode
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                rtty: receiverPane.rtty
+                receiverName: receiverPane.receiverName
+            }
+
             ListView {
                 id: decodeList
                 objectName: receiverPane.mainReceiver ? "mainDecodeList" : "subDecodeList"
-                visible: !receiverPane.cwMode
+                visible: !receiverPane.textMode
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -1376,7 +1559,7 @@ ApplicationWindow {
                 TextField { id: logEmail; placeholderText: "Contact email"; Layout.fillWidth: true }
                 TextField { id: logQth; placeholderText: "Contact town / city"; Layout.fillWidth: true }
                 RowLayout {
-                    ComboBox { id: logMode; model: ["FT8", "FT4", "CW"] }
+                    ComboBox { id: logMode; model: ["FT8", "FT4", "CW", "RTTY"] }
                     TextField { id: logFrequency; placeholderText: "Frequency MHz"; Layout.fillWidth: true }
                     TextField { id: logPower; placeholderText: "Power W"; Layout.preferredWidth: 100 }
                 }

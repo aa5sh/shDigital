@@ -3,6 +3,7 @@
 
 #include "DecodeListModel.hpp"
 #include "CwReceiver.hpp"
+#include "RttyReceiver.hpp"
 #include "CountryDatabase.hpp"
 #include "StationStore.hpp"
 #include "AlertSound.hpp"
@@ -120,8 +121,12 @@ class AppController final : public QObject {
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
   Q_PROPERTY(CwReceiver* mainCw READ mainCw CONSTANT)
   Q_PROPERTY(CwReceiver* subCw READ subCw CONSTANT)
-  Q_PROPERTY(bool mainCwMode READ mainCwMode NOTIFY cwModeChanged)
-  Q_PROPERTY(bool subCwMode READ subCwMode NOTIFY cwModeChanged)
+  Q_PROPERTY(RttyReceiver* mainRtty READ mainRtty CONSTANT)
+  Q_PROPERTY(RttyReceiver* subRtty READ subRtty CONSTANT)
+  Q_PROPERTY(bool mainCwMode READ mainCwMode NOTIFY textModeChanged)
+  Q_PROPERTY(bool subCwMode READ subCwMode NOTIFY textModeChanged)
+  Q_PROPERTY(bool mainRttyMode READ mainRttyMode NOTIFY textModeChanged)
+  Q_PROPERTY(bool subRttyMode READ subRttyMode NOTIFY textModeChanged)
 
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
   Q_PROPERTY(bool supportsSubReceiver READ supportsSubReceiver NOTIFY profileChanged)
@@ -145,8 +150,12 @@ class AppController final : public QObject {
   int subTxAudioFrequency() const { return hound_.active() && !selectedMainReceiver_ ? selectedAudioFrequencyHz_ : subTxAudioHz_; }
   CwReceiver* mainCw() { return &mainCw_; }
   CwReceiver* subCw() { return &subCw_; }
-  bool mainCwMode() const { return mainCwMode_; }
-  bool subCwMode() const { return subCwMode_; }
+  RttyReceiver* mainRtty() { return &mainRtty_; }
+  RttyReceiver* subRtty() { return &subRtty_; }
+  bool mainCwMode() const { return mainTextMode_ == TextMode::cw; }
+  bool subCwMode() const { return subTextMode_ == TextMode::cw; }
+  bool mainRttyMode() const { return mainTextMode_ == TextMode::rtty; }
+  bool subRttyMode() const { return subTextMode_ == TextMode::rtty; }
   int mainRxAudioFrequency() const { return mainRxAudioHz_; }
   int subRxAudioFrequency() const { return subRxAudioHz_; }
   Q_INVOKABLE void setWaterfallFrequency(bool mainReceiver, int hz, bool transmit);
@@ -294,7 +303,7 @@ class AppController final : public QObject {
   Q_INVOKABLE void playAlert();
 
  signals:
-  void cwModeChanged();
+  void textModeChanged();
   void audioFrequencyChanged();
   void profileChanged();
   void logDraftChanged();
@@ -328,11 +337,14 @@ class AppController final : public QObject {
   static std::optional<quint64> defaultDialFrequency(
       quint64 currentHz, shdigi::DigitalMode mode);
   void retuneForDecodeMode(bool mainReceiver);
-  // CW receive replaces FT8/FT4 slot decoding on that receiver.
-  void applyCwMode(bool mainReceiver, bool enabled);
+  // Receive-only text modes replace FT8/FT4 slot decoding on that receiver.
+  enum class TextMode { none, cw, rtty };
+  static TextMode textModeFor(const QString& mode);
+  void applyTextMode(bool mainReceiver, TextMode mode);
+  void setDecodeMode(bool mainReceiver, const QString& mode);
   [[nodiscard]] QString decodeModeName(bool mainReceiver) const;
-  // Non-empty when FT8/FT4 transmit would use a receiver that is in CW mode.
-  [[nodiscard]] QString cwTransmitBlock(bool mainReceiver) const;
+  // Non-empty when FT8/FT4 transmit would use a receiver in a text mode.
+  [[nodiscard]] QString textModeTransmitBlock(bool mainReceiver) const;
   QString meterText(bool mainReceiver) const;
   QString lastRadioOperationStatus_;
   QVariantList meterBars(bool mainReceiver) const;
@@ -341,10 +353,12 @@ class AppController final : public QObject {
   QString mainDecodeTimingDetail_{"Main: no completed decode"};
   QString subDecodeTimingDetail_{"Sub: no completed decode"};
   bool subEnabled_{true};
-  bool mainCwMode_{false};
-  bool subCwMode_{false};
+  TextMode mainTextMode_{TextMode::none};
+  TextMode subTextMode_{TextMode::none};
   CwReceiver mainCw_{QStringLiteral("main")};
   CwReceiver subCw_{QStringLiteral("sub")};
+  RttyReceiver mainRtty_{QStringLiteral("main")};
+  RttyReceiver subRtty_{QStringLiteral("sub")};
   int signalMain_{-1}, signalSub_{-1}, liveAlc_{-1};
   std::optional<double> mainSignalDbAboveS9_, subSignalDbAboveS9_;
   double livePower_{-1}, liveSwr_{-1};

@@ -12,6 +12,10 @@ add_executable(shdigi_cw_tests cw/CwDecoderTests.cpp)
 target_link_libraries(shdigi_cw_tests PRIVATE shdigi_cw)
 add_test(NAME shdigi_cw_tests COMMAND shdigi_cw_tests)
 
+add_executable(shdigi_rtty_tests rtty/RttyDemodulatorTests.cpp)
+target_link_libraries(shdigi_rtty_tests PRIVATE shdigi_rtty)
+add_test(NAME shdigi_rtty_tests COMMAND shdigi_rtty_tests)
+
 add_executable(shdigi_k4_protocol_tests radios/k4/K4ProtocolTests.cpp)
 target_link_libraries(shdigi_k4_protocol_tests PRIVATE shdigi_radio_k4)
 add_test(NAME shdigi_k4_protocol_tests COMMAND shdigi_k4_protocol_tests)
@@ -121,7 +125,9 @@ if(TARGET shdigi_app)
     ../src/app/LotwUsers.cpp ../src/app/LotwUsers.hpp
     ../src/app/AlertSound.cpp ../src/app/AlertSound.hpp
     ../src/app/CwReceiver.cpp ../src/app/CwReceiver.hpp
-    ../src/app/CwModelAssets.cpp ../src/app/CwModelAssets.hpp)
+    ../src/app/CwModelAssets.cpp ../src/app/CwModelAssets.hpp
+    ../src/app/TextModeReceiver.cpp ../src/app/TextModeReceiver.hpp
+    ../src/app/RttyReceiver.cpp ../src/app/RttyReceiver.hpp)
   target_include_directories(shdigi_display_tests PRIVATE ../src/app)
   if(APPLE)
     target_link_libraries(shdigi_display_tests PRIVATE "-framework Security" "-framework CoreFoundation")
@@ -130,7 +136,7 @@ if(TARGET shdigi_app)
   endif()
   target_compile_definitions(shdigi_display_tests PRIVATE
     SHDIGI_MAIN_QML="${PROJECT_SOURCE_DIR}/src/app/qml/Main.qml")
-  target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_cw shdigi_decoder
+  target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_cw shdigi_rtty shdigi_decoder
     shdigi_ftx shdigi_radio_k4_qt shdigi_radio_yaesu shdigi_wsjt_udp Qt6::Core Qt6::Gui
     Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Test Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
   qt_add_resources(shdigi_display_tests country_data_test PREFIX "/countries"

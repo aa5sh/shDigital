@@ -6,16 +6,8 @@
 #include <QSettings>
 
 #include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <optional>
-#include <utility>
 
 namespace {
-
-// Up to eight seconds of audio may wait for a slow inference pass.
-constexpr std::size_t kMaxQueuedSamples = shdigi::cw::kInputSampleRate * 8;
-constexpr int kMaxTranscriptChars = 20'000;
 
 const shdigi::cw::CwBackendInfo* backendInfo(const QString& key) {
   static const auto backends = shdigi::cw::availableBackends();
@@ -24,21 +16,47 @@ const shdigi::cw::CwBackendInfo* backendInfo(const QString& key) {
   return nullptr;
 }
 
+// Adapts a CW backend to the shared text-mode worker.
+class CwEngine final : public TextModeEngine {
+ public:
+  explicit CwEngine(std::unique_ptr<shdigi::cw::ICwDecoderBackend> backend)
+      : backend_(std::move(backend)) {}
+
+  bool prepare(std::string& error) override { return backend_->prepare(error); }
+
+  void process(std::span<const float> samples, std::vector<Text>& out) override {
+    chunks_.clear();
+    backend_->process(samples, chunks_);
+    for (const auto& chunk : chunks_) {
+      // ggmorse emits Latin-1 (it decodes Æ, Ø and Å); the neural models ASCII.
+      out.push_back({QString::fromLatin1(chunk.text.data(), static_cast<qsizetype>(chunk.text.size())),
+                     static_cast<double>(chunk.cost)});
+    }
+  }
+
+  void reset() override { backend_->reset(); }
+
+  [[nodiscard]] Stats stats() const override {
+    return {backend_->estimatedPitchHz(), backend_->estimatedSpeedWpm(), 0.0};
+  }
+
+  shdigi::cw::ICwDecoderBackend& backend() { return *backend_; }
+
+ private:
+  std::unique_ptr<shdigi::cw::ICwDecoderBackend> backend_;
+  std::vector<shdigi::cw::CwTextChunk> chunks_;
+};
+
 }  // namespace
 
 CwReceiver::CwReceiver(QString settingsKey, QObject* parent)
-    : QObject(parent), settingsKey_(std::move(settingsKey)) {
-  QSettings settings;
-  decoder_ = settings.value(QStringLiteral("cw/%1/decoder").arg(settingsKey_),
-                            QStringLiteral("ggmorse")).toString();
+    : TextModeReceiver(false, parent), settingsKey_(std::move(settingsKey)) {
+  decoder_ = QSettings().value(QStringLiteral("cw/%1/decoder").arg(settingsKey_),
+                               QStringLiteral("ggmorse")).toString();
   if (!backendInfo(decoder_)) decoder_ = QStringLiteral("ggmorse");
-  setStatus(tr("Off"));
 }
 
-CwReceiver::~CwReceiver() {
-  // Queued worker results die with this object; the join makes that safe.
-  stop();
-}
+CwReceiver::~CwReceiver() { setActive(false); }
 
 QStringList CwReceiver::decoderKeys() const {
   QStringList keys;
@@ -58,29 +76,20 @@ bool CwReceiver::supportsTuning() const { return decoder_ == QStringLiteral("ggm
 
 void CwReceiver::setDecoder(const QString& key) {
   if (key == decoder_ || !backendInfo(key)) return;
-  const bool wasActive = active_;
-  stop();
+  const bool wasActive = active();
+  setActive(false);
   decoder_ = key;
   QSettings().setValue(QStringLiteral("cw/%1/decoder").arg(settingsKey_), decoder_);
   pitch_ = speed_ = 0;
   emit decoderChanged();
   emit statsChanged();
-  if (wasActive) start();
+  if (wasActive) setActive(true);
 }
 
-void CwReceiver::setActive(const bool active) {
-  if (active == active_) return;
-  if (active) start();
-  else stop();
-}
-
-void CwReceiver::start() {
-  if (active_) return;
-  active_ = true;
-  emit activeChanged();
+void CwReceiver::begin() {
   const auto* info = backendInfo(decoder_);
   if (!info || !info->needsModel) {
-    launchWorker();
+    launchWorker(false);
     return;
   }
   assets_ = std::make_unique<CwModelAssets>(CwModelAssets::directoryFor(decoder_),
@@ -92,153 +101,40 @@ void CwReceiver::start() {
   connect(assets_.get(), &CwModelAssets::failed, this, [this](const QString& reason) {
     setStatus(tr("Model unavailable: %1").arg(reason), true);
   });
-  connect(assets_.get(), &CwModelAssets::ready, this, [this] {
-    if (active_ && !worker_.joinable()) launchWorker();
-  });
+  connect(assets_.get(), &CwModelAssets::ready, this, [this] { launchWorker(true); });
   assets_->ensure();
 }
 
-void CwReceiver::retry() {
-  if (!active_) return;
-  stop();
-  start();
-}
-
-void CwReceiver::stop() {
+void CwReceiver::end() {
   if (assets_) {
     assets_->disconnect(this);
     assets_->cancel();
     assets_.reset();
   }
-  stopping_ = true;
-  ++generation_;
-  wake_.notify_all();
-  if (worker_.joinable()) worker_.join();
-  stopping_ = false;
-  {
-    std::lock_guard lock(mutex_);
-    queue_.clear();
-  }
-  if (!active_) return;
-  active_ = false;
   pitch_ = speed_ = 0;
-  emit activeChanged();
   emit statsChanged();
-  setStatus(tr("Off"));
 }
 
-void CwReceiver::launchWorker() {
+std::unique_ptr<TextModeEngine> CwReceiver::createEngine(QString& error) {
   auto backend = shdigi::cw::createBackend(decoder_.toStdString(),
                                            CwModelAssets::directoryFor(decoder_).toStdString());
   if (!backend) {
-    setStatus(tr("Decoder unavailable"), false);
-    return;
+    error = tr("Decoder unavailable");
+    return nullptr;
   }
-  setStatus(backendInfo(decoder_)->needsModel ? tr("Loading model…") : tr("Listening"));
-  {
-    std::lock_guard lock(mutex_);
-    queue_.clear();
-    resetRequested_ = false;
-    pendingSettings_ = settings_;
-    settingsDirty_ = true;
-  }
-  const quint64 generation = ++generation_;
-  const bool needsModel = backendInfo(decoder_)->needsModel;
-  worker_ = std::thread([this, generation, needsModel, b = std::move(backend)]() mutable {
-    run(generation, needsModel, std::move(b));
-  });
+  backend->applySettings(settings_);
+  return std::make_unique<CwEngine>(std::move(backend));
 }
 
-void CwReceiver::run(const quint64 generation, const bool needsModel,
-                     std::unique_ptr<shdigi::cw::ICwDecoderBackend> backend) {
-  const auto post = [this, generation](auto&& function) {
-    QMetaObject::invokeMethod(this, [this, generation, f = std::forward<decltype(function)>(function)] {
-      if (generation == generation_.load()) f();
-    }, Qt::QueuedConnection);
-  };
-  std::string error;
-  if (!backend->prepare(error)) {
-    post([this, reason = QString::fromStdString(error)] { setStatus(reason, true); });
-    return;
-  }
-  if (needsModel)
-    post([this] { setStatus(tr("Listening")); });
-
-  std::vector<float> samples;
-  std::vector<shdigi::cw::CwTextChunk> chunks;
-  float lastPitch = -1.0f, lastSpeed = -1.0f;
-  while (!stopping_ && generation == generation_.load()) {
-    bool reset = false;
-    std::optional<shdigi::cw::CwDecodeSettings> settings;
-    {
-      std::unique_lock lock(mutex_);
-      wake_.wait_for(lock, std::chrono::milliseconds(200), [this] {
-        return stopping_ || !queue_.empty() || resetRequested_ || settingsDirty_;
-      });
-      samples.swap(queue_);
-      queue_.clear();
-      reset = std::exchange(resetRequested_, false);
-      if (std::exchange(settingsDirty_, false)) settings = pendingSettings_;
-    }
-    if (stopping_) break;
-    if (reset) {
-      backend->reset();
-      post([this] { appendText(QStringLiteral(" "), -1.0); });
-    }
-    if (settings) backend->applySettings(*settings);
-    if (samples.empty()) continue;
-    chunks.clear();
-    backend->process(samples, chunks);
-    samples.clear();
-    for (auto& chunk : chunks) {
-      // ggmorse emits Latin-1 (it decodes Æ, Ø and Å); the neural models ASCII.
-      post([this, text = QString::fromLatin1(chunk.text.data(), static_cast<qsizetype>(chunk.text.size())),
-            cost = static_cast<double>(chunk.cost)] { appendText(text, cost); });
-    }
-    const float pitch = backend->estimatedPitchHz();
-    const float speed = backend->estimatedSpeedWpm();
-    if (std::abs(pitch - lastPitch) >= 1.0f || std::abs(speed - lastSpeed) >= 0.5f) {
-      lastPitch = pitch;
-      lastSpeed = speed;
-      post([this, pitch, speed] {
-        pitch_ = pitch;
-        speed_ = speed;
-        emit statsChanged();
-      });
-    }
-  }
-}
-
-void CwReceiver::feed(const std::vector<float>& samples) {
-  if (!active_ || !worker_.joinable() || samples.empty()) return;
-  {
-    std::lock_guard lock(mutex_);
-    if (queue_.size() + samples.size() > kMaxQueuedSamples) {
-      // The decoder fell behind; start again on fresh audio.
-      queue_.clear();
-      resetRequested_ = true;
-    }
-    queue_.insert(queue_.end(), samples.begin(), samples.end());
-  }
-  wake_.notify_one();
-}
-
-void CwReceiver::resetAudio() {
-  {
-    std::lock_guard lock(mutex_);
-    queue_.clear();
-    resetRequested_ = true;
-  }
-  wake_.notify_one();
+void CwReceiver::applyStats(const TextModeEngine::Stats& stats) {
+  pitch_ = stats.frequencyHz;
+  speed_ = stats.rate;
 }
 
 void CwReceiver::publishSettings() {
-  {
-    std::lock_guard lock(mutex_);
-    pendingSettings_ = settings_;
-    settingsDirty_ = true;
-  }
-  wake_.notify_one();
+  postToEngine([settings = settings_](TextModeEngine& engine) {
+    static_cast<CwEngine&>(engine).backend().applySettings(settings);
+  });
   emit settingsChanged();
 }
 
@@ -263,35 +159,4 @@ void CwReceiver::setPitchCenter(const int hz) {
   // A new tone search replaces a lock on the old tone.
   settings_.lockedPitchHz = -1.0f;
   publishSettings();
-}
-
-void CwReceiver::clearText() {
-  transcript_.clear();
-  emit transcriptChanged();
-  emit textCleared();
-}
-
-void CwReceiver::appendText(const QString& text, const double cost) {
-  if (text.isEmpty()) return;
-  // Collapse decoder line breaks and repeated separators into single spaces.
-  QString clean = text;
-  clean.replace(QLatin1Char('\n'), QLatin1Char(' ')).replace(QLatin1Char('\r'), QLatin1Char(' '));
-  if (clean.trimmed().isEmpty()) {
-    if (transcript_.isEmpty() || transcript_.endsWith(QLatin1Char(' '))) return;
-    clean = QStringLiteral(" ");
-  } else if (transcript_.endsWith(QLatin1Char(' ')) && clean.startsWith(QLatin1Char(' '))) {
-    while (clean.startsWith(QLatin1Char(' '))) clean.remove(0, 1);
-  }
-  transcript_ += clean;
-  if (transcript_.size() > kMaxTranscriptChars)
-    transcript_.remove(0, transcript_.size() - kMaxTranscriptChars);
-  emit transcriptChanged();
-  emit textDecoded(clean, cost);
-}
-
-void CwReceiver::setStatus(const QString& status, const bool canRetry) {
-  if (status == status_ && canRetry == canRetry_) return;
-  status_ = status;
-  canRetry_ = canRetry;
-  emit statusChanged();
 }

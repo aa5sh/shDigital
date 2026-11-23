@@ -6,6 +6,7 @@
 #include "shdigi/radios/yaesu/FTX1Session.hpp"
 #include "../radios/icom/IC705TestRadio.hpp"
 #include "shdigi/radios/icom/IC705Adapter.hpp"
+#include "shdigi/rtty/Baudot.hpp"
 #include <QDataStream>
 #include <QDateTime>
 #include <QTimeZone>
@@ -1314,7 +1315,7 @@ class DisplayTests : public QObject {
     QCOMPARE(controller.decodeModeName(true), QStringLiteral("CW"));
     QCoreApplication::processEvents();
     QVERIFY(!list->isVisible());
-    auto* text = root->findChild<QQuickItem*>("cwText");
+    auto* text = root->findChild<QQuickItem*>("cwTextArea");
     QVERIFY(text && text->isVisible());
 
     // FT8/FT4 transmit from a CW receiver is refused with an explanation.
@@ -1330,9 +1331,11 @@ class DisplayTests : public QObject {
     auto* area = root->findChild<QQuickItem*>("mainWaterfallMouse");
     QVERIFY(area);
     const int rxBefore = controller.mainRxAudioFrequency();
+    QTest::qWait(50);  // let the error banner's layout change settle
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                       area->mapToScene({area->width() * 0.25, area->height() / 2}).toPoint());
-    QVERIFY(qAbs(controller.mainCw()->pitchCenter() - 750) <= 10);
+    QVERIFY2(qAbs(controller.mainCw()->pitchCenter() - 750) <= 10,
+             qPrintable(QString::number(controller.mainCw()->pitchCenter())));
     QCOMPARE(controller.mainRxAudioFrequency(), rxBefore);
     QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
                       area->mapToScene({area->width() * 0.25, area->height() / 2}).toPoint());
@@ -1386,6 +1389,122 @@ class DisplayTests : public QObject {
     controller.setMainDecodeMode("FT8");
     QVERIFY(!controller.mainCwMode());
     QVERIFY(!controller.mainCw()->active());
+    QCoreApplication::processEvents();
+    QVERIFY(list->isVisible());
+    QCOMPARE(qmlWarnings.count(), 0);
+  }
+
+  void rttyReceiveModeTunesAndDecodes() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    auto fake = std::make_unique<HoundTestSession>();
+    auto* session = fake.get();
+    AppController controller(nullptr, settings.filePath("rtty.sqlite"), std::move(fake));
+    controller.decodePollTimer_.stop();
+    controller.handleTelemetry({.mainFrequencyHz = 14'085'000, .subFrequencyHz = 14'074'000,
+                                .mainMode = 6, .subMode = 6, .splitEnabled = false,
+                                .transmitting = false});
+    QQmlApplicationEngine engine;
+    QSignalSpy qmlWarnings(&engine, &QQmlEngine::warnings);
+    engine.rootContext()->setContextProperty("appController", &controller);
+    engine.rootContext()->setContextProperty("fixedFontFamily", "monospace");
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SHDIGI_MAIN_QML)));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto* root = engine.rootObjects().front();
+    auto* window = qobject_cast<QQuickWindow*>(root);
+    QVERIFY(window);
+
+    controller.setMainDecodeMode("RTTY");
+    QVERIFY(controller.mainRttyMode());
+    QVERIFY(!controller.mainCwMode());
+    QVERIFY(controller.mainRtty()->active());
+    QVERIFY(!controller.mainCw()->active());
+    QCOMPARE(controller.decodeModeName(true), QStringLiteral("RTTY"));
+    QTest::qWait(50);
+    auto* text = root->findChild<QQuickItem*>("rttyTextArea");
+    auto* list = root->findChild<QQuickItem*>("mainDecodeList");
+    auto* mark = root->findChild<QQuickItem*>("mainRttyMarkMarker");
+    auto* space = root->findChild<QQuickItem*>("mainRttySpaceMarker");
+    auto* mode = root->findChild<QObject*>("mainDecodeMode");
+    QVERIFY(text);
+    QVERIFY(text->isVisible());
+    QVERIFY(list && !list->isVisible());
+    QVERIFY(mark);
+    QVERIFY(space);
+    QVERIFY(mode);
+    QCOMPARE(mode->property("currentText").toString(), QStringLiteral("RTTY"));
+    QTRY_VERIFY(mark->parentItem() && mark->parentItem()->width() > 0);
+    QVERIFY(mark->x() > space->x());  // normal sense: mark is the higher tone
+    controller.callCq();
+    QVERIFY(!controller.callingCq());
+    QVERIFY(controller.errorText_.contains("RTTY"));
+
+    // 45.45 Bd, 170 Hz shift, centred 40 Hz above where the operator clicks.
+    std::vector<float> audio;
+    double phase = 0.0, carry = 0.0;
+    const auto hold = [&](bool isMark, double bits) {
+      carry += bits * 12'000.0 / 45.45;
+      const auto n = static_cast<int>(carry);
+      carry -= n;
+      for (int i = 0; i < n; ++i) {
+        phase += 2.0 * std::numbers::pi * (isMark ? 1625.0 : 1455.0) / 12'000.0;
+        audio.push_back(0.1f * static_cast<float>(std::sin(phase)));
+      }
+    };
+    hold(true, 45.45 * 2);
+    for (int repeat = 0; repeat < 2; ++repeat)
+      for (const auto code : shdigi::rtty::encodeBaudot("CQ CQ DE AA5SH AA5SH EM13 K\n")) {
+        hold(false, 1);
+        for (int i = 0; i < 5; ++i) hold(((code >> i) & 1) != 0, 1);
+        hold(true, 1.5);
+      }
+    hold(true, 45.45);
+    const auto send = [&](std::size_t from, std::size_t to) {
+      for (std::size_t offset = from; offset < to; offset += 240) {
+        shdigi::RadioPcmFrame frame;
+        frame.sampleRate = 12'000;
+        frame.main.assign(audio.begin() + static_cast<std::ptrdiff_t>(offset),
+                          audio.begin() + static_cast<std::ptrdiff_t>(std::min(offset + 240, to)));
+        frame.sub.assign(frame.main.size(), 0.0f);
+        emit session->receiveAudioFrame(frame);
+        if (offset % 6'000 == 0) QTest::qWait(20);
+      }
+    };
+    send(0, 18'000);  // 1.5 s of idle mark gives the snap search its history
+    QTest::qWait(100);
+    auto* area = root->findChild<QQuickItem*>("mainWaterfallMouse");
+    QVERIFY(area);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      area->mapToScene({area->width() * 1500.0 / 3000.0, area->height() / 2}).toPoint());
+    QTRY_VERIFY2(qAbs(controller.mainRtty()->center() - 1540.0) <= 4.0,
+                 qPrintable(QString::number(controller.mainRtty()->center())));
+    send(18'000, audio.size());
+    QTRY_VERIFY2_WITH_TIMEOUT(controller.mainRtty()->transcript().contains("AA5SH EM13 K\n"),
+                              qPrintable(controller.mainRtty()->transcript()), 10'000);
+    QTRY_VERIFY(text->property("text").toString().contains("AA5SH"));
+    QVERIFY(controller.mainRtty()->quality() > 0.5);
+    QVERIFY(controller.pending_.empty());
+    if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT")) {
+      window->setWidth(1180);
+      QTest::qWait(100);
+      window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + "rtty.png");
+    }
+
+    // Settings persist per receiver and reach the panel.
+    controller.mainRtty()->setReverse(true);
+    QVERIFY(QSettings().value("rtty/main/reverse").toBool());
+    QCoreApplication::processEvents();
+    // Reversed, the upper marker is space and the lower one mark.
+    QVERIFY(root->findChild<QQuickItem*>("mainRttyMarkMarker")->x()
+            < root->findChild<QQuickItem*>("mainRttySpaceMarker")->x());
+
+    // CW and back to FT8: only one decoder runs at a time.
+    controller.setMainDecodeMode("CW");
+    QVERIFY(controller.mainCwMode() && controller.mainCw()->active());
+    QVERIFY(!controller.mainRtty()->active());
+    controller.setMainDecodeMode("FT8");
+    QVERIFY(!controller.mainCw()->active() && !controller.mainRtty()->active());
     QCoreApplication::processEvents();
     QVERIFY(list->isVisible());
     QCOMPARE(qmlWarnings.count(), 0);

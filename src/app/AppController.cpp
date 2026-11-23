@@ -70,8 +70,8 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   subDecodeMode_ = digitalMode(savedSubMode());
   pipeline_->setMainMode(mainDecodeMode_);
   pipeline_->setSubMode(subDecodeMode_);
-  applyCwMode(true, savedMainMode() == QStringLiteral("CW"));
-  applyCwMode(false, savedSubMode() == QStringLiteral("CW"));
+  applyTextMode(true, textModeFor(savedMainMode()));
+  applyTextMode(false, textModeFor(savedSubMode()));
   auto lookup = [this](const QString& call, qint64 utc) { return countries_.lookup(call, utc).value("country").toString(); };
   mainDecodes_.setCountryLookup(lookup);
   subDecodes_.setCountryLookup(lookup);
@@ -242,12 +242,15 @@ void AppController::bindRadioSession() {
     } else {
       updateSpectrum(true, result.mainAudio);
       if (subEnabled_) updateSpectrum(false, result.subAudio);
-      if (result.audioDiscontinuity) {
-        if (mainCwMode_) mainCw_.resetAudio();
-        if (subCwMode_) subCw_.resetAudio();
+      for (const bool main : {true, false}) {
+        const auto mode = main ? mainTextMode_ : subTextMode_;
+        if (mode == TextMode::none || (!main && !subEnabled_)) continue;
+        TextModeReceiver& receiver = mode == TextMode::cw
+            ? static_cast<TextModeReceiver&>(main ? mainCw_ : subCw_)
+            : static_cast<TextModeReceiver&>(main ? mainRtty_ : subRtty_);
+        if (result.audioDiscontinuity) receiver.resetAudio();
+        receiver.feed(main ? result.mainAudio : result.subAudio);
       }
-      if (mainCwMode_) mainCw_.feed(result.mainAudio);
-      if (subCwMode_ && subEnabled_) subCw_.feed(result.subAudio);
       if (result.audioDiscontinuity)
         droppedPackets_ += result.droppedAudioPackets;
       if (result.main.decoderQueueFull || result.sub.decoderQueueFull) {
@@ -691,7 +694,7 @@ void AppController::callCq() {
   if (houndMode_) return;
   noteTxProgress();
   if (callingCq()) { haltTx(); return; }
-  if (const auto block = cwTransmitBlock(true); !block.isEmpty()) {
+  if (const auto block = textModeTransmitBlock(true); !block.isEmpty()) {
     errorText_ = block; emit errorTextChanged(); return;
   }
   haltTx();
@@ -712,7 +715,7 @@ void AppController::toggleAutoReply() {
   const bool wasEnabled = autoReply();
   haltTx();
   if (!wasEnabled) {
-    if (const auto block = cwTransmitBlock(true); !block.isEmpty()) {
+    if (const auto block = textModeTransmitBlock(true); !block.isEmpty()) {
       errorText_ = block; emit errorTextChanged(); return;
     }
   }
@@ -723,7 +726,7 @@ void AppController::toggleAutoReply() {
 
 void AppController::activateDecode(bool mainReceiver, int row) {
   noteTxProgress();
-  if (!cwTransmitBlock(mainReceiver).isEmpty()) return;
+  if (!textModeTransmitBlock(mainReceiver).isEmpty()) return;
   if (houndMode_) { activateHoundDecode(mainReceiver, row); return; }
   if (!(mainReceiver ? mainDecodes_ : subDecodes_).selectionAt(row)) return;
   const auto mode = operatingMode_;
@@ -843,7 +846,7 @@ void AppController::prepareCq() {
 void AppController::startTxWorkflow() {
   noteTxProgress();
   if (!automaticQso() && decodeSelected_) {
-    if (const auto block = cwTransmitBlock(selectedMainReceiver_); !block.isEmpty()) {
+    if (const auto block = textModeTransmitBlock(selectedMainReceiver_); !block.isEmpty()) {
       errorText_ = block; emit errorTextChanged(); return;
     }
   }
@@ -1151,8 +1154,8 @@ void AppController::connectK4(const QString& host, const int port,
   subDecodeMode_ = digitalMode(subMode);
   pipeline_->setMainMode(mainDecodeMode_);
   pipeline_->setSubMode(subDecodeMode_);
-  applyCwMode(true, mainMode == QStringLiteral("CW"));
-  applyCwMode(false, subMode == QStringLiteral("CW"));
+  applyTextMode(true, textModeFor(mainMode));
+  applyTextMode(false, textModeFor(subMode));
   resetSessionData();
   QSettings settings;
   settings.setValue(QStringLiteral("k4/host"), host.trimmed());
@@ -1204,29 +1207,40 @@ std::optional<quint64> AppController::defaultDialFrequency(
   return std::nullopt;
 }
 
-void AppController::applyCwMode(const bool mainReceiver, const bool enabled) {
-  auto& flag = mainReceiver ? mainCwMode_ : subCwMode_;
-  auto& receiver = mainReceiver ? mainCw_ : subCw_;
-  pipeline_->setSlotDecodeEnabled(mainReceiver, !enabled);
-  if (flag == enabled) { receiver.setActive(enabled); return; }
-  flag = enabled;
+AppController::TextMode AppController::textModeFor(const QString& mode) {
+  if (mode.compare(QStringLiteral("CW"), Qt::CaseInsensitive) == 0) return TextMode::cw;
+  if (mode.compare(QStringLiteral("RTTY"), Qt::CaseInsensitive) == 0) return TextMode::rtty;
+  return TextMode::none;
+}
+
+void AppController::applyTextMode(const bool mainReceiver, const TextMode mode) {
+  auto& current = mainReceiver ? mainTextMode_ : subTextMode_;
+  auto& cw = mainReceiver ? mainCw_ : subCw_;
+  auto& rtty = mainReceiver ? mainRtty_ : subRtty_;
+  pipeline_->setSlotDecodeEnabled(mainReceiver, mode == TextMode::none);
+  const bool changed = current != mode;
   // Each CW session starts with a wide automatic tone search.
-  if (enabled) receiver.setPitchCenter(0);
-  receiver.setActive(enabled);
-  emit cwModeChanged();
+  if (changed && mode == TextMode::cw) cw.setPitchCenter(0);
+  current = mode;
+  cw.setActive(mode == TextMode::cw);
+  rtty.setActive(mode == TextMode::rtty);
+  if (changed) emit textModeChanged();
 }
 
 QString AppController::decodeModeName(const bool mainReceiver) const {
-  if (mainReceiver ? mainCwMode_ : subCwMode_) return QStringLiteral("CW");
+  switch (mainReceiver ? mainTextMode_ : subTextMode_) {
+    case TextMode::cw: return QStringLiteral("CW");
+    case TextMode::rtty: return QStringLiteral("RTTY");
+    case TextMode::none: break;
+  }
   return (mainReceiver ? mainDecodeMode_ : subDecodeMode_) == shdigi::DigitalMode::ft4
       ? QStringLiteral("FT4") : QStringLiteral("FT8");
 }
 
-QString AppController::cwTransmitBlock(const bool mainReceiver) const {
-  if (!(mainReceiver ? mainCwMode_ : subCwMode_)) return {};
-  return mainReceiver
-      ? QStringLiteral("Main is in CW receive mode. Switch Main to FT8 or FT4 to transmit.")
-      : QStringLiteral("Sub is in CW receive mode. Switch Sub to FT8 or FT4 to transmit.");
+QString AppController::textModeTransmitBlock(const bool mainReceiver) const {
+  if ((mainReceiver ? mainTextMode_ : subTextMode_) == TextMode::none) return {};
+  return QStringLiteral("%1 is in %2 receive mode. Switch %1 to FT8 or FT4 to transmit.")
+      .arg(mainReceiver ? QStringLiteral("Main") : QStringLiteral("Sub"), decodeModeName(mainReceiver));
 }
 
 void AppController::retuneForDecodeMode(const bool mainReceiver) {
@@ -1237,39 +1251,17 @@ void AppController::retuneForDecodeMode(const bool mainReceiver) {
     tuneReceiver(mainReceiver, QString::number(*hz));
 }
 
-void AppController::setMainDecodeMode(const QString& mode) {
-  const bool cw = mode.compare(QStringLiteral("CW"), Qt::CaseInsensitive) == 0;
-  if (houndMode_ && (mode == "FT4" || cw)) setHoundMode(false);
-  const auto nextMode = digitalMode(mode);
-  if (cw == mainCwMode_ && (cw || nextMode == mainDecodeMode_)) return;
-  if (radioTransmitting_ || txPreviewRunning()) {
-    errorText_ = QStringLiteral("Return to receive before changing mode.");
-    emit errorTextChanged(); return;
-  }
-  if (connected() && radioOperationStatus() == QStringLiteral("RX/TX unknown")) {
-    errorText_ = QStringLiteral("Waiting for a fresh radio RX state before changing mode.");
-    emit errorTextChanged(); return;
-  }
-  ++mainModeGeneration_;
-  if (cw) {
-    // CW receive only: stop any FT8/FT4 automation that would use this receiver.
-    if (callingCq() || autoReply() || automaticQso() || replyListening()) haltTx();
-    if (decodeSelected_ && selectedMainReceiver_ == true) clearSelection();
-    applyCwMode(true, true);
-    return;
-  }
-  applyCwMode(true, false);
-  mainDecodeMode_ = nextMode;
-  pipeline_->setMainMode(mainDecodeMode_);
-  if (decodeSelected_ && selectedMainReceiver_) clearSelection();
-  retuneForDecodeMode(true);
-}
+void AppController::setMainDecodeMode(const QString& mode) { setDecodeMode(true, mode); }
 
-void AppController::setSubDecodeMode(const QString& mode) {
-  const bool cw = mode.compare(QStringLiteral("CW"), Qt::CaseInsensitive) == 0;
-  if (houndMode_ && (mode == "FT4" || cw)) setHoundMode(false);
+void AppController::setSubDecodeMode(const QString& mode) { setDecodeMode(false, mode); }
+
+void AppController::setDecodeMode(const bool mainReceiver, const QString& mode) {
+  const auto textMode = textModeFor(mode);
+  if (houndMode_ && (mode == "FT4" || textMode != TextMode::none)) setHoundMode(false);
   const auto nextMode = digitalMode(mode);
-  if (cw == subCwMode_ && (cw || nextMode == subDecodeMode_)) return;
+  auto& digital = mainReceiver ? mainDecodeMode_ : subDecodeMode_;
+  const auto currentText = mainReceiver ? mainTextMode_ : subTextMode_;
+  if (textMode == currentText && (textMode != TextMode::none || nextMode == digital)) return;
   if (radioTransmitting_ || txPreviewRunning()) {
     errorText_ = QStringLiteral("Return to receive before changing mode.");
     emit errorTextChanged(); return;
@@ -1278,19 +1270,20 @@ void AppController::setSubDecodeMode(const QString& mode) {
     errorText_ = QStringLiteral("Waiting for a fresh radio RX state before changing mode.");
     emit errorTextChanged(); return;
   }
-  ++subModeGeneration_;
-  if (cw) {
-    // CW receive only: stop any FT8/FT4 automation that would use this receiver.
+  ++(mainReceiver ? mainModeGeneration_ : subModeGeneration_);
+  if (textMode != TextMode::none) {
+    // Receive-only text modes: stop FT8/FT4 automation that could use this receiver.
     if (callingCq() || autoReply() || automaticQso() || replyListening()) haltTx();
-    if (decodeSelected_ && selectedMainReceiver_ == false) clearSelection();
-    applyCwMode(false, true);
+    if (decodeSelected_ && selectedMainReceiver_ == mainReceiver) clearSelection();
+    applyTextMode(mainReceiver, textMode);
     return;
   }
-  applyCwMode(false, false);
-  subDecodeMode_ = nextMode;
-  pipeline_->setSubMode(subDecodeMode_);
-  if (decodeSelected_ && !selectedMainReceiver_) clearSelection();
-  retuneForDecodeMode(false);
+  applyTextMode(mainReceiver, TextMode::none);
+  digital = nextMode;
+  if (mainReceiver) pipeline_->setMainMode(digital);
+  else pipeline_->setSubMode(digital);
+  if (decodeSelected_ && selectedMainReceiver_ == mainReceiver) clearSelection();
+  retuneForDecodeMode(mainReceiver);
 }
 
 QString AppController::radioOperationStatus() const {
@@ -3102,9 +3095,9 @@ bool AppController::activateRadioProfile(const QString& id) {
       decodeReceiverId(true), decodeReceiverId(false), mainDecodeMode_, subDecodeMode_);
   subEnabled_ = supportsSubReceiver() && profileLayout().value("subEnabled", true).toBool();
   pipeline_->setSubEnabled(subEnabled_);
-  mainCwMode_ = subCwMode_ = false;  // the new pipeline starts with slot decoding on
-  applyCwMode(true, savedMainMode() == QStringLiteral("CW"));
-  applyCwMode(false, savedSubMode() == QStringLiteral("CW"));
+  mainTextMode_ = subTextMode_ = TextMode::none;  // the new pipeline decodes FT8/FT4
+  applyTextMode(true, textModeFor(savedMainMode()));
+  applyTextMode(false, textModeFor(savedSubMode()));
   loadAudioFrequencies();
   mainDecodes_.clear(); subDecodes_.clear();
   mainSpectrumSamples_.clear(); subSpectrumSamples_.clear();

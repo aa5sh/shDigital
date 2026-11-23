@@ -23,6 +23,16 @@ AetherSDR:
 Text brightness follows decoder confidence. Set the radio to CW mode with a
 narrow filter for best results.
 
+## RTTY receive
+
+The mode selector also offers **RTTY** (receive only). It decodes 45.45, 50
+and 75 baud with 170, 200, 425 or 850 Hz shift, using matched filters with
+automatic threshold correction and a squelch that keeps noise off the screen.
+Left-click a signal's centre on the waterfall to tune and snap to it;
+right-click tunes exactly where you click. **Rev** swaps mark and space (use it
+for LSB, or when text is garbled) and **AFC** follows slow drift. Settings are
+remembered per receiver.
+
 shDigital is licensed GPL-3.0-or-later; see [NOTICE](NOTICE) for the CW
 decoder licenses, including DeepCW's AGPL-3.0 code.
 

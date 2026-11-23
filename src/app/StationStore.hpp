@@ -58,7 +58,8 @@ class StationStore final : public QObject {
  private:
   struct QrzJob { QString key; QString call; };
   bool fail(const QString& message);
-  bool writeProfiles(const QVariantList& profiles);
+  bool writeProfiles(QVariantList profiles);
+  static QString passwordKey(const QString& profileId);
   void queueQrz(const QVariantMap& entry, bool broadcast);
   void requestQrz(bool retry = false);
   void finishQrz(const QString& status);

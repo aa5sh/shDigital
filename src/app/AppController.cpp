@@ -30,6 +30,7 @@
 #include <numbers>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <span>
 #include <utility>
 
@@ -205,6 +206,13 @@ void AppController::bindRadioSession() {
       if (subEnabled_) updateSpectrum(false, result.subAudio);
       if (result.audioDiscontinuity)
         droppedPackets_ += result.droppedAudioPackets;
+      if (result.main.decoderQueueFull || result.sub.decoderQueueFull) {
+        droppedDecodeWindows_ += (result.main.decoderQueueFull ? 1 : 0) +
+                                 (result.sub.decoderQueueFull ? 1 : 0);
+        errorText_ = QStringLiteral("Decoder is falling behind: %1 receive period(s) skipped.")
+                         .arg(droppedDecodeWindows_);
+        emit errorTextChanged();
+      }
       if (result.main.decode)
         pending_.push_back({std::move(*result.main.decode), generation_,
                             mainModeGeneration_, true});
@@ -2168,7 +2176,20 @@ void AppController::pollDecodes() {
       ++iterator;
       continue;
     }
-    auto batch = iterator->future.get();
+    shdigi::DecodeBatch batch;
+    try {
+      batch = iterator->future.get();
+    } catch (const std::exception& error) {
+      iterator = pending_.erase(iterator);
+      errorText_ = QStringLiteral("Decoder error: %1").arg(QString::fromUtf8(error.what()));
+      emit errorTextChanged();
+      continue;
+    } catch (...) {
+      iterator = pending_.erase(iterator);
+      errorText_ = QStringLiteral("Decoder error: unknown failure");
+      emit errorTextChanged();
+      continue;
+    }
     const auto sessionGeneration = iterator->sessionGeneration;
     const auto modeGeneration = iterator->modeGeneration;
     const auto mainReceiver = iterator->mainReceiver;
@@ -2455,6 +2476,7 @@ void AppController::resetSessionData() {
   audioPackets_ = 0;
   droppedPackets_ = 0;
   decodeBatches_ = 0;
+  droppedDecodeWindows_ = 0;
   emit errorTextChanged();
   emit radioStateChanged();
   emit streamHealthChanged();
@@ -2604,7 +2626,7 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   qsoLogDraft_["ended"] = QDateTime::currentMSecsSinceEpoch();
   emit logDraftChanged();
   if (!qsoLogSaved_ && stationStore_.autoLog() &&
-      (messageIndex == 2 || qsoSequencer_.state() == shdigi::QsoSequenceState::complete))
+      qsoSequencer_.state() == shdigi::QsoSequenceState::complete)
     saveQsoLog(qsoLogDraft_);
   emit qsoMessagePlanChanged();
   emit txWorkflowChanged();
@@ -2676,9 +2698,10 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
         emit logDraftChanged();
         emit selectionChanged();
       }
-      // A received R-report confirms both reports; logging does not wait for 73.
+      // A received R-report, or RRR/RR73/73 after our R-report, confirms both
+      // reports; logging does not wait for our own signoff.
       if (!qsoLogSaved_ && stationStore_.autoLog() &&
-          *response == 3) {
+          (*response == 3 || *response == 4)) {
         qsoLogDraft_["ended"] = QDateTime::currentMSecsSinceEpoch();
         saveQsoLog(qsoLogDraft_);
       }

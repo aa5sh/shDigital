@@ -98,6 +98,9 @@ class StationServicesTests : public QObject {
     QCOMPARE(migrated.value("password"), legacy.value("password"));
     QCOMPARE(migrated.value("calibration"), legacy.value("calibration"));
     QVERIFY(!store.saveProfile(migrated).isEmpty());
+    // Saving moves the password out of the settings file into the secret store.
+    QVERIFY(!QSettings().value("radio/profiles").toList().first().toMap().contains("password"));
+    QCOMPARE(store.profiles().first().toMap().value("password"), legacy.value("password"));
     QCOMPARE(store.profiles().first().toMap().value("layout"), legacy.value("layout"));
     const auto id = store.saveProfile({{"name", "USB"}, {"radioType", "Yaesu FTX-1"},
       {"connectionMethod", "Serial CAT + USB audio"}, {"serialPort", "fake"},

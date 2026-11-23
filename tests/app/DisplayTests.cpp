@@ -1183,12 +1183,11 @@ class DisplayTests : public QObject {
     controller.qsoMessageIndex_ = step;
     controller.noteQsoTransmissionStarted(300'000);
     controller.completeQsoTransmission(step, 300'000'000'000LL);
-    if (receivedRoger) {
-      QVERIFY(!controller.qsoLogSaved_);
-      batch.slotStartEpochNanoseconds = 315'000'000'000LL;
-      batch.messages.front().text = "AA5SH K1ABC R-08";
-      controller.processQsoReceiveBatch(batch);
-    }
+    // Sending a report or R-report alone must not log: the QSO is unconfirmed.
+    QVERIFY(!controller.qsoLogSaved_);
+    batch.slotStartEpochNanoseconds = 315'000'000'000LL;
+    batch.messages.front().text = receivedRoger ? "AA5SH K1ABC R-08" : "AA5SH K1ABC RR73";
+    controller.processQsoReceiveBatch(batch);
     QVERIFY(controller.qsoLogSaved_);
     QCOMPARE(controller.stationStore()->logEntries().size(), 1);
     QVERIFY(controller.qsoSequencer_.start("AA5SH", "K1ABC", 3));

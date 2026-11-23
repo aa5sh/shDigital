@@ -13,7 +13,8 @@ qt_add_executable(shdigi_app
   DecodeListModel.hpp
   WaterfallItem.cpp
   WaterfallItem.hpp
-  CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp)
+  CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp
+  SecretStore.cpp SecretStore.hpp)
 qt_add_qml_module(shdigi_app
   URI ShDigi
   VERSION 1.0
@@ -23,6 +24,11 @@ target_link_libraries(shdigi_app PRIVATE
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Quick Qt6::QuickControls2 Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
 if(TARGET shdigi_radio_yaesu)
   target_link_libraries(shdigi_app PRIVATE shdigi_radio_yaesu)
+endif()
+if(APPLE)
+  target_link_libraries(shdigi_app PRIVATE "-framework Security" "-framework CoreFoundation")
+elseif(WIN32)
+  target_link_libraries(shdigi_app PRIVATE Advapi32)
 endif()
 qt_add_resources(shdigi_app country_data PREFIX "/countries" BASE data
   FILES data/cty.csv data/country-files-copyright.txt)

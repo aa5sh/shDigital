@@ -832,7 +832,7 @@ ApplicationWindow {
                     SpinBox { id: profilePort; from: 1; to: 65535; editable: true; value: 9205 }
                 }
                 TextField { id: profileUsername; visible: profileTransport.currentText === "Network"; placeholderText: "Network username (required for IC-705)"; Layout.fillWidth: true }
-                Label { text: "Password (saved locally with this profile)"; visible: profileTransport.currentText === "Network" }
+                Label { text: "Password (saved in the system keychain)"; visible: profileTransport.currentText === "Network" }
                 TextField { id: profilePassword; visible: profileTransport.currentText === "Network"; echoMode: TextInput.Password; Layout.fillWidth: true }
                 Label { text: "FTX-1 USB Audio/CAT · Enhanced CAT-1 · firmware 1.08+"; visible: profileType.currentText === "Yaesu FTX-1" }
                 ComboBox {
@@ -1399,6 +1399,7 @@ ApplicationWindow {
                 ToolTip.visible: decodeTimingHover.hovered
                 ToolTip.text: appController.decodeTimingDetail + "\nCounts: latest decoded period\nRX packets " + appController.audioPackets
                               + " · Dropped " + appController.droppedPackets + " · Batches " + appController.decodeBatches
+                              + " · Skipped decode periods " + appController.droppedDecodeWindows
                 HoverHandler { id: decodeTimingHover }
             }
             Label {

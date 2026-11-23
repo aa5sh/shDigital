@@ -53,6 +53,7 @@ class AppController final : public QObject {
   Q_PROPERTY(QString decodeTiming READ decodeTiming NOTIFY streamHealthChanged)
   Q_PROPERTY(QString decodeTimingDetail READ decodeTimingDetail NOTIFY streamHealthChanged)
   Q_PROPERTY(int decodeBatches READ decodeBatches NOTIFY streamHealthChanged)
+  Q_PROPERTY(int droppedDecodeWindows READ droppedDecodeWindows NOTIFY streamHealthChanged)
   Q_PROPERTY(QString stationCallsign READ stationCallsign NOTIFY stationIdentityChanged)
   Q_PROPERTY(QString stationGrid READ stationGrid NOTIFY stationIdentityChanged)
   Q_PROPERTY(bool decodeSelected READ decodeSelected NOTIFY selectionChanged)
@@ -174,6 +175,7 @@ class AppController final : public QObject {
   [[nodiscard]] int audioPackets() const { return audioPackets_; }
   [[nodiscard]] int droppedPackets() const { return droppedPackets_; }
   [[nodiscard]] int decodeBatches() const { return decodeBatches_; }
+  [[nodiscard]] int droppedDecodeWindows() const { return droppedDecodeWindows_; }
   [[nodiscard]] QString stationCallsign() const { return stationCallsign_; }
   [[nodiscard]] QString stationGrid() const { return stationGrid_; }
   [[nodiscard]] bool decodeSelected() const { return decodeSelected_; }
@@ -380,6 +382,7 @@ class AppController final : public QObject {
   int audioPackets_{};
   int droppedPackets_{};
   int decodeBatches_{};
+  int droppedDecodeWindows_{};
   quint64 generation_{1};
   quint64 mainModeGeneration_{1};
   quint64 subModeGeneration_{1};

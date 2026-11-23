@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "StationStore.hpp"
+#include "SecretStore.hpp"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -26,6 +27,11 @@ StationStore::StationStore(QObject* parent, const QString& databasePath,
                  {"host", settings.value("k4/host")}, {"port", settings.value("k4/port", 9205)},
                  {"password", settings.value("k4/password")}, {"mainMode", "FT8"}, {"subMode", "FT8"}});
   }
+  // Move network passwords from the settings file into the system keychain.
+  bool legacyPassword = QSettings().contains("k4/password");
+  for (const auto& item : QSettings().value("radio/profiles").toList())
+    legacyPassword = legacyPassword || item.toMap().contains("password");
+  if (legacyPassword && writeProfiles(profiles())) QSettings().remove("k4/password");
   connectionName_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
   db_ = QSqlDatabase::addDatabase("QSQLITE", connectionName_);
   const auto path = databasePath.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logbook.sqlite" : databasePath;
@@ -57,8 +63,19 @@ QVariantMap StationStore::migrateProfile(QVariantMap profile) {
 }
 QVariantList StationStore::profiles() const {
   auto list = QSettings().value("radio/profiles").toList();
-  for (auto& item : list) item = migrateProfile(item.toMap());
+  for (auto& item : list) {
+    auto profile = migrateProfile(item.toMap());
+    // Profiles written before keychain storage still carry the password inline.
+    if (!profile.contains("password")) {
+      if (const auto password = SecretStore::read(passwordKey(profile.value("id").toString())))
+        profile["password"] = *password;
+    }
+    item = profile;
+  }
   return list;
+}
+QString StationStore::passwordKey(const QString& profileId) {
+  return QStringLiteral("radio-profile/") + profileId;
 }
 QVariantMap StationStore::activeProfile() const {
   const auto id = QSettings().value("radio/activeProfile").toString();
@@ -66,7 +83,17 @@ QVariantMap StationStore::activeProfile() const {
   for (const auto& item : list) if (item.toMap().value("id").toString() == id) return item.toMap();
   return list.isEmpty() ? QVariantMap{} : list.first().toMap();
 }
-bool StationStore::writeProfiles(const QVariantList& list) {
+bool StationStore::writeProfiles(QVariantList list) {
+  for (auto& item : list) {
+    auto profile = item.toMap();
+    if (!profile.contains("password")) continue;
+    const auto key = passwordKey(profile.value("id").toString());
+    const auto password = profile.take("password").toString();
+    if (password.isEmpty()) static_cast<void>(SecretStore::remove(key));
+    else if (SecretStore::read(key) != password && !SecretStore::write(key, password))
+      return fail("Radio password could not be saved to the system keychain");
+    item = profile;
+  }
   QSettings settings; settings.setValue("radio/profiles", list); settings.sync();
   if (settings.status() != QSettings::NoError) return fail("Radio profiles could not be saved");
   QFile::setPermissions(settings.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
@@ -110,6 +137,7 @@ bool StationStore::deleteProfile(const QString& id) {
   if (list.size() <= 1) return fail("Keep at least one radio profile");
   for (qsizetype i = 0; i < list.size(); ++i) if (list[i].toMap().value("id").toString() == id) {
     list.removeAt(i);
+    static_cast<void>(SecretStore::remove(passwordKey(id)));
     if (activeProfile().value("id").toString() == id) QSettings().setValue("radio/activeProfile", list.first().toMap().value("id"));
     return writeProfiles(list);
   }

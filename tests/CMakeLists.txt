@@ -108,8 +108,14 @@ if(TARGET shdigi_app)
     ../src/app/DecodeListModel.cpp ../src/app/DecodeListModel.hpp
     ../src/app/WaterfallItem.cpp ../src/app/WaterfallItem.hpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
-    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp)
+    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp
+    ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp)
   target_include_directories(shdigi_display_tests PRIVATE ../src/app)
+  if(APPLE)
+    target_link_libraries(shdigi_display_tests PRIVATE "-framework Security" "-framework CoreFoundation")
+  elseif(WIN32)
+    target_link_libraries(shdigi_display_tests PRIVATE Advapi32)
+  endif()
   target_compile_definitions(shdigi_display_tests PRIVATE
     SHDIGI_MAIN_QML="${PROJECT_SOURCE_DIR}/src/app/qml/Main.qml")
   target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_decoder
@@ -122,7 +128,7 @@ if(TARGET shdigi_app)
     -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/shdigi_display_tests.txt,txt")
   set_tests_properties(shdigi_display_tests PROPERTIES
     LABELS realtime
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;SHDIGI_SECRET_STORE=memory")
 endif()
 
 add_executable(shdigi_qso_sequencer_tests core/QsoSequencerTests.cpp)
@@ -132,13 +138,21 @@ add_test(NAME shdigi_qso_sequencer_tests COMMAND shdigi_qso_sequencer_tests)
 if(TARGET shdigi_app)
   add_executable(shdigi_station_services_tests app/StationServicesTests.cpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
-    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp)
+    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp
+    ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp)
   target_include_directories(shdigi_station_services_tests PRIVATE ../src/app)
+  if(APPLE)
+    target_link_libraries(shdigi_station_services_tests PRIVATE "-framework Security" "-framework CoreFoundation")
+  elseif(WIN32)
+    target_link_libraries(shdigi_station_services_tests PRIVATE Advapi32)
+  endif()
   target_link_libraries(shdigi_station_services_tests PRIVATE
     Qt6::Core Qt6::Network Qt6::Sql Qt6::Test ZLIB::ZLIB)
   qt_add_resources(shdigi_station_services_tests country_data_services PREFIX "/countries"
     BASE ../src/app/data FILES ../src/app/data/cty.csv)
   add_test(NAME shdigi_station_services_tests COMMAND shdigi_station_services_tests)
+  set_tests_properties(shdigi_station_services_tests PROPERTIES
+    ENVIRONMENT "SHDIGI_SECRET_STORE=memory")
 endif()
 
 if(TARGET shdigi_radio_yaesu AND TARGET shdigi_decoder)

@@ -168,6 +168,34 @@ bool FTX1Session::sendGuardedControl(std::string_view command) {
   }
   commands_.push_back(cmd.toLatin1()); return true;
 }
+bool FTX1Session::cwKeyerReady() const {
+  return state_ == RadioConnectionState::ready && !txBusy() && rxRestored_ && commands_.size() < 60;
+}
+bool FTX1Session::sendCwText(std::string_view encoded) {
+  if (!cwKeyerReady() || !cwTextAllowed(CwKeyerDialect::yaesuMemory, encoded)) return false;
+  commands_.push_back("KM" + QByteArray::number(kCwMemory) +
+                      QByteArray(encoded.data(), static_cast<qsizetype>(encoded.size())) + ';');
+  commands_.push_back("KY0" + QByteArray::number(kCwMemory) + ';');
+  return true;
+}
+bool FTX1Session::stopCw() {
+  if (state_ != RadioConnectionState::ready) return false;
+  commands_.push_front("KY00;");
+  return true;
+}
+bool FTX1Session::setCwSpeed(int wpm) {
+  if (!cwKeyerReady()) return false;
+  const auto limits = cwKeyerLimits(CwKeyerDialect::yaesuMemory);
+  commands_.push_back(QByteArray("KS") +
+      QByteArray::number(std::clamp(wpm, limits.minWpm, limits.maxWpm)).rightJustified(3, '0') + ';');
+  return true;
+}
+bool FTX1Session::selectCwMode() {
+  if (!cwKeyerReady()) return false;
+  commands_.push_back("MD03;");  // CW-U on the main side
+  commands_.push_back("MD0;");
+  return true;
+}
 void FTX1Session::maybeReady() {
   if (state_ == RadioConnectionState::initializing && readbacks_ == 15 && audioSeen_) {
     deadline_.stop(); state(RadioConnectionState::ready); emit connected();

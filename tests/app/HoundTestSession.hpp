@@ -86,3 +86,21 @@ class HoundTestWaveformSession final
             .feedbackFresh = true};
   }
 };
+// A K4-like session whose CW keyer records what it is asked to send.
+class CwTestSession final : public HoundTestSession, public shdigi::IRadioCwKeyer {
+ public:
+  shdigi::CwKeyerDialect dialect{shdigi::CwKeyerDialect::elecraftK4};
+  QStringList sent;
+  QList<int> speeds;
+  int stops{}, modeSelects{};
+  shdigi::CwKeyerDialect cwDialect() const noexcept override { return dialect; }
+  bool cwKeyerReady() const override { return ready; }
+  bool sendCwText(std::string_view encoded) override {
+    if (!ready || !shdigi::cwTextAllowed(dialect, encoded)) return false;
+    sent << QString::fromLatin1(encoded.data(), static_cast<qsizetype>(encoded.size()));
+    return true;
+  }
+  bool stopCw() override { ++stops; return true; }
+  bool setCwSpeed(int wpm) override { speeds << wpm; return ready; }
+  bool selectCwMode() override { ++modeSelects; return ready; }
+};

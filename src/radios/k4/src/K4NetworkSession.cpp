@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/radios/k4/K4NetworkSession.hpp"
 
+#include <algorithm>
+#include <cstdio>
+
 #include "shdigi/radios/k4/K4SessionProtocol.hpp"
 #include "shdigi/radios/k4/K4RoutePlan.hpp"
 
@@ -115,6 +118,38 @@ bool NetworkSession::sendTransmitAudio(
 }
 
 void NetworkSession::endTransmitAudio() { endBenchAudioStream(); }
+
+// K4 Programmer's Reference: "KY text;" queues up to 60 characters for the
+// CW keyer; "@" terminates any CW message; KSnnn sets 8-100 WPM; MD3 is CW.
+bool NetworkSession::sendCwText(const std::string_view encoded) {
+  if (state_ != State::ready || !cwTextAllowed(CwKeyerDialect::elecraftK4, encoded))
+    return false;
+  sendCat("KY " + std::string(encoded) + ";");
+  return true;
+}
+
+bool NetworkSession::stopCw() {
+  if (state_ != State::ready) return false;
+  sendCat("KY @;");
+  sendCat("RX;");
+  return true;
+}
+
+bool NetworkSession::setCwSpeed(const int wpm) {
+  if (state_ != State::ready) return false;
+  const auto limits = cwKeyerLimits(CwKeyerDialect::elecraftK4);
+  char command[12];
+  std::snprintf(command, sizeof command, "KS%03d;", std::clamp(wpm, limits.minWpm, limits.maxWpm));
+  sendCat(command);
+  return true;
+}
+
+bool NetworkSession::selectCwMode() {
+  if (state_ != State::ready) return false;
+  sendCat("MD3;");
+  sendCat("MD;");
+  return true;
+}
 
 bool NetworkSession::sendRouteCat(const std::string_view command) {
   if (state_ != State::ready || !isRouteOnlyCatCommand(command)) return false;

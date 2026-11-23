@@ -5,6 +5,8 @@
 #include "shdigi/radios/icom/IcomTxAudioStream.hpp"
 
 #include <QDateTime>
+#include <algorithm>
+#include <cmath>
 #include <QElapsedTimer>
 #include <QHostInfo>
 #include <QNetworkDatagram>
@@ -37,7 +39,8 @@ class IC705NetworkSession final : public RadioEventSource,
                                   public IRadioControl,
                                   public IRadioAudioSink,
                                   public IC705TxPreflightSource,
-                                  public IC705WaveformTransport {
+                                  public IC705WaveformTransport,
+                                  public IRadioCwKeyer {
  public:
   explicit IC705NetworkSession(IC705DatagramWriter writer, bool enableTransmit)
       : writer_(std::move(writer)), transmitEnabled_(enableTransmit) {
@@ -241,6 +244,37 @@ class IC705NetworkSession final : public RadioEventSource,
     }
     frame[2] = civAddress_;
     return query(frame);
+  }
+  // Icom CI-V CW keying, as Hamlib drives it: 0x17 sends up to 30 characters
+  // ("^" joins a prosign), 0x17 0xFF stops; 0x14 0x0C sets the keyer speed
+  // (0-255 for 6-48 WPM); mode 0x06 03 is CW. The radio transmits the text
+  // only with break-in (semi or full) on. Key commands are never cached, so
+  // a late UDP retransmit cannot send the text again.
+  CwKeyerDialect cwDialect() const noexcept override { return CwKeyerDialect::icomCiv; }
+  bool cwKeyerReady() const override {
+    return transmitEnabled_ && state_ == RadioConnectionState::ready && channels_[1].ready && !txBusy();
+  }
+  bool sendCwText(std::string_view encoded) override {
+    if (!cwKeyerReady() || !cwTextAllowed(CwKeyerDialect::icomCiv, encoded)) return false;
+    return query(CivCodec::buildFrame(civAddress_, 0x17, Bytes(encoded.begin(), encoded.end())), false);
+  }
+  bool stopCw() override {
+    if (state_ != RadioConnectionState::ready || !channels_[1].ready) return false;
+    return query(CivCodec::buildFrame(civAddress_, 0x17, Bytes{0xff}), false);
+  }
+  bool setCwSpeed(int wpm) override {
+    if (!cwKeyerReady()) return false;
+    const auto limits = cwKeyerLimits(CwKeyerDialect::icomCiv);
+    const int clamped = std::clamp(wpm, limits.minWpm, limits.maxWpm);
+    const int level = static_cast<int>(std::lround((clamped - 6) * 255.0 / 42.0));
+    const auto bcd = [](int value) { return static_cast<std::uint8_t>(((value / 10) << 4) | (value % 10)); };
+    return query(CivCodec::buildFrame(civAddress_, 0x14,
+                                      Bytes{0x0c, bcd(level / 100), bcd(level % 100)}), false);
+  }
+  bool selectCwMode() override {
+    if (!cwKeyerReady()) return false;
+    return query(CivCodec::buildFrame(civAddress_, 0x06, Bytes{0x03, 0x01})) &&
+        query(CivCodec::modeQuery(civAddress_));
   }
   bool prepareTransmitEnvironment(TransmitEnvironment) override { return false; }
   bool beginTransmitAudio(TransmitEnvironment) override { return false; }

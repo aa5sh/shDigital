@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "AppController.hpp"
 
+#include "shdigi/core/CwKeying.hpp"
+#include "shdigi/core/MacroExpander.hpp"
+
 #include "shdigi/radios/k4/K4Adapter.hpp"
 #include "shdigi/radios/k4/K4SessionFactory.hpp"
 #include "shdigi/radios/icom/IC705Adapter.hpp"
@@ -207,11 +210,22 @@ AppController::AppController(QObject* parent, const QString& databasePath,
           this, &AppController::txWorkflowChanged);
   connect(&decodePollTimer_, &QTimer::timeout, this, &AppController::pollDecodes);
   decodePollTimer_.start();
+  for (const auto signal : {&AppController::connectionStateChanged, &AppController::radioStateChanged,
+                            &AppController::textModeChanged, &AppController::txWorkflowChanged,
+                            &AppController::qsoMessagePlanChanged})
+    connect(this, signal, this, &AppController::cwTxChanged);
+  connect(&cwTx_, &CwTransmitter::sendingChanged, this, &AppController::cwTxChanged);
+  connect(&cwTx_, &CwTransmitter::failed, this, [this](const QString& reason) {
+    errorText_ = reason;
+    emit errorTextChanged();
+  });
 
   bindRadioSession();
 }
 
 void AppController::bindRadioSession() {
+  cwTx_.setKeyer(dynamic_cast<shdigi::IRadioCwKeyer*>(radioSession_.get()));
+  emit cwTxChanged();
   connect(radioSession_.get(), &shdigi::RadioEventSource::connectionStateChanged, this,
           [this](const auto state) {
     connectionState_ = stateName(state);
@@ -1243,6 +1257,133 @@ QString AppController::textModeTransmitBlock(const bool mainReceiver) const {
       .arg(mainReceiver ? QStringLiteral("Main") : QStringLiteral("Sub"), decodeModeName(mainReceiver));
 }
 
+QString AppController::cwTransmitStatus() const {
+  if (!connected()) return QStringLiteral("Connect to the radio to send CW.");
+  auto* keyer = cwTx_.keyer();
+  if (!keyer) return QStringLiteral("This radio connection cannot send CW.");
+  if (mainTextMode_ != TextMode::cw) return QStringLiteral("Switch Main to CW to send.");
+  if (waveformTransmission_ || txPreviewRunning() || automaticQso() ||
+      operatingMode_ != OperatingMode::off)
+    return QStringLiteral("Stop FT8/FT4 transmit before sending CW.");
+  if (!radioInCwMode()) return QStringLiteral("Set the radio to CW to send.");
+  if (splitKnown_ && splitEnabled_) return QStringLiteral("Turn split off: CW is sent on VFO A.");
+  if (!keyer->cwKeyerReady()) return QStringLiteral("The radio's CW keyer is busy.");
+  return {};
+}
+
+bool AppController::sendCwText(const QString& text) {
+  if (const auto block = cwTransmitStatus(); !block.isEmpty()) {
+    errorText_ = block;
+    emit errorTextChanged();
+    return false;
+  }
+  const auto normalized = QString::fromStdString(shdigi::normalizeCwText(text.toStdString()));
+  if (normalized.isEmpty()) return false;
+  QString error;
+  if (!cwTx_.send(normalized, keyboard_.cwSpeed(), error)) {
+    errorText_ = error;
+    emit errorTextChanged();
+    return false;
+  }
+  noteTxProgress();
+  mainCw_.appendTransmitted(normalized);
+  if (!errorText_.isEmpty()) {
+    errorText_.clear();
+    emit errorTextChanged();
+  }
+  return true;
+}
+
+bool AppController::sendCwMacro(const int index) {
+  const auto macro = keyboard_.macroText(QStringLiteral("CW"), index);
+  if (macro.trimmed().isEmpty()) {
+    errorText_ = QStringLiteral("F%1 has no text. Edit the macros to define it.").arg(index + 1);
+    emit errorTextChanged();
+    return false;
+  }
+  const auto expansion = shdigi::expandMacro(macro.toStdString(),
+                                             keyboard_.context(stationCallsign_, stationGrid_));
+  if (!expansion.ok()) {
+    static const QHash<QString, QString> names{
+        {"MYCALL", "your callsign (Settings)"}, {"MYGRID", "your grid (Settings)"},
+        {"MYNAME", "your name (macro editor)"}, {"CALL", "Call"}, {"NAME", "Name"},
+        {"RST", "Sent RST"}, {"RSTR", "Rcvd RST"}, {"EXCH", "Exch"}};
+    QStringList parts;
+    for (const auto& token : expansion.missing)
+      parts << names.value(QString::fromStdString(token), QString::fromStdString(token));
+    errorText_ = !expansion.unknown.empty()
+        ? QStringLiteral("F%1 uses an unknown token {%2}.").arg(index + 1)
+              .arg(QString::fromStdString(expansion.unknown.front()))
+        : QStringLiteral("Fill in %1 before sending F%2.").arg(parts.join(", ")).arg(index + 1);
+    emit errorTextChanged();
+    return false;
+  }
+  if (!sendCwText(QString::fromStdString(expansion.text))) return false;
+  if (macro.contains(QStringLiteral("{NR}"), Qt::CaseInsensitive) ||
+      macro.contains(QStringLiteral("{CUTNR}"), Qt::CaseInsensitive))
+    keyboard_.noteSerialSent();
+  if (expansion.logQso) logKeyboardQso(QStringLiteral("CW"));
+  return true;
+}
+
+void AppController::stopCw() { cwTx_.stop(); }
+
+void AppController::setRadioCwMode() {
+  auto* keyer = cwTx_.keyer();
+  if (!connected() || !keyer) {
+    errorText_ = QStringLiteral("Connect to a radio with a CW keyer first.");
+  } else if (radioTransmitting_ || waveformTransmission_ || txPreviewRunning()) {
+    errorText_ = QStringLiteral("Return to receive before changing mode.");
+  } else if (!keyer->selectCwMode()) {
+    errorText_ = QStringLiteral("The radio did not accept the change to CW.");
+  } else {
+    errorText_.clear();
+  }
+  emit errorTextChanged();
+}
+
+bool AppController::logKeyboardQso(const QString& mode) {
+  const auto call = keyboard_.call();
+  if (!KeyboardOperator::looksLikeCallsign(call)) {
+    errorText_ = QStringLiteral("Enter the other station's call before logging.");
+    emit errorTextChanged();
+    return false;
+  }
+  const bool rtty = mode == QStringLiteral("RTTY");
+  // Log the receiver running this mode; Main when both or neither do.
+  const auto wanted = rtty ? TextMode::rtty : TextMode::cw;
+  const bool onMain = mainTextMode_ == wanted || subTextMode_ != wanted;
+  const quint64 dial = onMain ? mainFrequencyHz_ : subFrequencyHz_;
+  if (dial == 0) {
+    errorText_ = QStringLiteral("The radio frequency is not known yet; log from the logbook instead.");
+    emit errorTextChanged();
+    return false;
+  }
+  // RTTY tones are audio offsets from the dial; CW mode reports the carrier.
+  const auto frequency = rtty
+      ? dial + static_cast<quint64>(std::llround((onMain ? mainRtty_ : subRtty_).center()))
+      : dial;
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  QVariantMap entry{{"call", call}, {"mode", rtty ? "RTTY" : "CW"},
+                    {"frequencyHz", static_cast<qulonglong>(frequency)},
+                    {"started", keyboard_.qsoStartedMs() ? keyboard_.qsoStartedMs() : now},
+                    {"ended", now}, {"reportSent", keyboard_.reportSent()},
+                    {"reportReceived", keyboard_.reportReceived()},
+                    {"stationCall", stationCallsign_}, {"stationGrid", stationGrid_}};
+  if (!keyboard_.name().isEmpty()) entry["name"] = keyboard_.name();
+  if (keyboard_.serialSent()) entry["serialSent"] = QString::fromStdString(shdigi::formatSerial(keyboard_.serial()));
+  if (const auto exchange = keyboard_.exchange(); !exchange.isEmpty()) {
+    static const QRegularExpression digits(QStringLiteral("^[0-9]+$"));
+    entry[digits.match(exchange).hasMatch() ? "serialReceived" : "exchangeReceived"] = exchange;
+  }
+  if (!saveQsoLog(entry)) return false;
+  keyboard_.completeQso();
+  errorText_ = QStringLiteral("Logged %1 on %2 %3.").arg(call, rtty ? "RTTY" : "CW",
+      QString::number(frequency / 1e6, 'f', 4));
+  emit errorTextChanged();
+  return true;
+}
+
 void AppController::retuneForDecodeMode(const bool mainReceiver) {
   if (!connected()) return;
   const auto currentHz = mainReceiver ? mainFrequencyHz_ : subFrequencyHz_;
@@ -1916,6 +2057,7 @@ void AppController::toggleTxSafetyArm() {
 }
 
 void AppController::haltTx() {
+  cwTx_.stop();
   if (waveformTransmission_) cancelTxPreview();
   stopAutomaticOperation();
   emit qsoMessagePlanChanged();

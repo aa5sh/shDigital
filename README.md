@@ -23,6 +23,30 @@ AetherSDR:
 Text brightness follows decoder confidence. Set the radio to CW mode with a
 narrow filter for best results.
 
+## CW transmit, macros and logging
+
+With Main in CW mode, the CW panel sends through the radio's own keyer: the
+K4 `KY` command, Icom CI-V `0x17` on the IC-705, or keyer memory 5 on the
+FTX-1 (written with `KM`, played with `KY`; this overwrites that memory). Put
+the radio in CW mode (**Set radio to CW** does it) with break-in on; split must
+be off because CW is sent on VFO A. Long text is paced to the radio in
+keyer-sized chunks. **Stop**, Esc and **HALT TX** stop sending.
+
+- **Contact row**: Call (double-click a callsign in the decoded text to fill
+  it in), Name, Sent/Rcvd RST, Exch, and **Nr**, the next serial number. **Log**
+  saves the QSO (sent to qLog over UDP like FT8 contacts, with STX/SRX), then
+  advances the serial and clears the contact. ↺ resets the serial to 001.
+- **Macros** F1–F8 (buttons or function keys) are editable for CW and RTTY
+  with **Edit…**. Tokens: `{MYCALL}` `{MYGRID}` `{MYNAME}` `{CALL}` `{NAME}`
+  `{RST}` `{RSTR}` `{EXCH}` `{NR}` `{CUTNR}` (cut numbers: 0→T, 9→N) and
+  `{LOG}` (log after sending). Prosigns: `<AR>` `<SK>` `<BT>` `<KN>` `<AS>`.
+  A macro that needs an empty field is not sent; the status line says which.
+- **Type-ahead**: type and press Enter; text queues behind anything sending.
+  Sent text appears in red in the CW window.
+
+RTTY macros can be edited and RTTY contacts logged now; RTTY transmit is the
+next step.
+
 ## RTTY receive
 
 The mode selector also offers **RTTY** (receive only). It decodes 45.45, 50

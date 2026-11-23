@@ -17,7 +17,8 @@ qt_add_executable(shdigi_app
   SecretStore.cpp SecretStore.hpp OperatingAids.cpp OperatingAids.hpp
   LotwUsers.cpp LotwUsers.hpp AlertSound.cpp AlertSound.hpp
   CwReceiver.cpp CwReceiver.hpp CwModelAssets.cpp CwModelAssets.hpp
-  TextModeReceiver.cpp TextModeReceiver.hpp RttyReceiver.cpp RttyReceiver.hpp)
+  TextModeReceiver.cpp TextModeReceiver.hpp RttyReceiver.cpp RttyReceiver.hpp
+  CwTransmitter.cpp CwTransmitter.hpp KeyboardOperator.cpp KeyboardOperator.hpp)
 target_compile_definitions(shdigi_app PRIVATE SHDIGI_VERSION="${PROJECT_VERSION}")
 qt_add_qml_module(shdigi_app
   URI ShDigi

@@ -171,8 +171,9 @@ bool StationStore::saveQso(QVariantMap entry) {
   if (!QRegularExpression("^[A-Z0-9]+(?:/[A-Z0-9]+)*$").match(entry.value("call").toString()).hasMatch() ||
       !entry.value("call").toString().contains(QRegularExpression("[A-Z]")) ||
       !entry.value("call").toString().contains(QRegularExpression("[0-9]")) ||
-      started <= 0 || ended < started || !frequency || (entry.value("mode") != "FT8" && entry.value("mode") != "FT4"))
-    return fail("Check callsign, UTC start/end, frequency, and FT8/FT4 mode before saving");
+      started <= 0 || ended < started || !frequency ||
+      !QStringList{"FT8", "FT4", "CW", "RTTY"}.contains(entry.value("mode").toString()))
+    return fail("Check callsign, UTC start/end, frequency, and mode (FT8, FT4, CW, RTTY) before saving");
   entry["ended"] = ended;
   entry["band"] = bandForFrequency(frequency);
   auto key = entry.value("eventKey").toString();
@@ -324,7 +325,9 @@ QByteArray adifRecord(const QVariantMap& row) {
                                 qMakePair("NAME", "name"), qMakePair("EMAIL", "email"),
                                 qMakePair("WEB", "web"), qMakePair("QSL_VIA", "qslVia"),
                                 qMakePair("QTH", "qth"), qMakePair("ADDRESS", "address"),
-                                qMakePair("STATE", "state"), qMakePair("IOTA", "iota")}) {
+                                qMakePair("STATE", "state"), qMakePair("IOTA", "iota"),
+                                qMakePair("STX", "serialSent"), qMakePair("SRX", "serialReceived"),
+                                qMakePair("SRX_STRING", "exchangeReceived")}) {
     output += field(tag, row.value(key).toString());
   }
   // ADIF defines CNTY as "ST,County" for US entities (USA, Alaska, Hawaii).

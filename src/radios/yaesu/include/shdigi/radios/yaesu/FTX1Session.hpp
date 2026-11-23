@@ -47,7 +47,8 @@ class FTX1Endpoints : public QObject {
 };
 std::unique_ptr<FTX1Endpoints> createFTX1UsbEndpoints();
 
-class FTX1Session final : public RadioEventSource, public IRadioControl, public IRadioWaveformTransport {
+class FTX1Session final : public RadioEventSource, public IRadioControl, public IRadioWaveformTransport,
+                          public IRadioCwKeyer {
   Q_OBJECT
  public:
   // Returns {UTC ns, steady-clock ns}; injectable for clock-jump tests.
@@ -72,6 +73,15 @@ class FTX1Session final : public RadioEventSource, public IRadioControl, public 
   std::string transmitError() const override { return txError_; }
   std::string transmitReadiness(const TxSafetySnapshot&) const override;
   std::int64_t preparationLeadNanoseconds() const override { return 1500000000LL; }
+  // CW through keyer memory 5 (the FTX-1 has no free-text keying command):
+  // "KM5text;" writes up to 50 characters, "KY05;" plays them, "KY00;" stops.
+  CwKeyerDialect cwDialect() const noexcept override { return CwKeyerDialect::yaesuMemory; }
+  bool cwKeyerReady() const override;
+  bool sendCwText(std::string_view encoded) override;
+  bool stopCw() override;
+  bool setCwSpeed(int wpm) override;
+  bool selectCwMode() override;
+  static constexpr int kCwMemory = 5;
   // Also driven by the precise Qt timer; fake clocks can advance without sleeps.
   void serviceTransmit();
   void serviceCat();

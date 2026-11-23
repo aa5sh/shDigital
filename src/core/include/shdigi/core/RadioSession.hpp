@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "shdigi/core/CwKeying.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -93,6 +95,22 @@ class IRadioControl {
   [[nodiscard]] virtual bool sendGuardedControl(std::string_view command) = 0;
   [[nodiscard]] virtual bool prepareTransmitEnvironment(
       TransmitEnvironment environment) = 0;
+};
+
+// Sends CW text through the radio's own keyer: K4 "KY", Icom CI-V 0x17, or
+// FTX-1 keyer memory. Text must already be encoded for cwDialect() and fit
+// its chunk limit; implementations validate it and send nothing else.
+class IRadioCwKeyer {
+ public:
+  virtual ~IRadioCwKeyer() = default;
+  [[nodiscard]] virtual CwKeyerDialect cwDialect() const noexcept = 0;
+  [[nodiscard]] virtual bool cwKeyerReady() const = 0;
+  [[nodiscard]] virtual bool sendCwText(std::string_view encoded) = 0;
+  // Stop sending and drop any text the radio still holds.
+  virtual bool stopCw() = 0;
+  [[nodiscard]] virtual bool setCwSpeed(int wpm) = 0;
+  // Put the main receiver (VFO A) in CW and read the mode back.
+  [[nodiscard]] virtual bool selectCwMode() = 0;
 };
 
 class IRadioAudioSink {

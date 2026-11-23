@@ -60,6 +60,8 @@ class TextModeReceiver : public QObject {
   // A stream discontinuity: drop queued audio and the decoder's state.
   void resetAudio();
 
+  // Shows text we transmitted in the transcript (cost -2: drawn as TX).
+  void appendTransmitted(const QString& text);
   Q_INVOKABLE void clearText();
   Q_INVOKABLE void retry();
 

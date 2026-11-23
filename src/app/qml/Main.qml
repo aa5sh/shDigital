@@ -137,6 +137,7 @@ ApplicationWindow {
     ]
     // Decoder text brightness by confidence: lower cost is better.
     function cwTextColor(cost) {
+        if (cost <= -2) return "#ff8a8f"  // our own transmitted text
         if (cost < 0) return "#e6edf3"
         if (cost < 0.25) return "#f1f5f9"
         if (cost < 0.5) return "#c7d3df"
@@ -312,6 +313,8 @@ ApplicationWindow {
         id: cwPanel
         required property var cw
         required property string receiverName
+        // CW is sent on VFO A, so only the Main pane has the transmit controls.
+        property bool transmitControls: false
         spacing: 0
 
         Rectangle {
@@ -389,6 +392,223 @@ ApplicationWindow {
             Layout.fillHeight: true
             receiver: cwPanel.cw
             listeningText: "Listening for CW on " + cwPanel.receiverName + "…"
+            onWordPicked: function(word) { appController.keyboard.captureCall(word) }
+        }
+
+        KeyboardQsoBar { mode: "CW"; Layout.fillWidth: true }
+        MacroBar { mode: "CW"; visible: cwPanel.transmitControls; Layout.fillWidth: true }
+        CwSendBar { visible: cwPanel.transmitControls; Layout.fillWidth: true }
+
+        Repeater {
+            // F1-F8 send the CW macros; Esc stops. Active while this panel shows.
+            model: cwPanel.transmitControls && cwPanel.visible ? 8 : 0
+            delegate: Item {
+                required property int index
+                Shortcut {
+                    sequence: "F" + (index + 1)
+                    context: Qt.ApplicationShortcut
+                    onActivated: appController.sendCwMacro(index)
+                }
+            }
+        }
+        Shortcut {
+            sequence: "Esc"
+            enabled: cwPanel.transmitControls && cwPanel.visible && appController.cwTransmitting
+            context: Qt.ApplicationShortcut
+            onActivated: appController.stopCw()
+        }
+    }
+
+    // The contact being worked in a keyboard mode, and logging it.
+    component KeyboardQsoBar: Rectangle {
+        id: qsoBar
+        required property string mode
+        readonly property var keyboard: appController.keyboard
+        implicitHeight: qsoFlow.implicitHeight + 8
+        color: "#131a22"
+        Flow {
+            id: qsoFlow
+            x: 6
+            y: 4
+            width: parent.width - 12
+            spacing: 6
+            TextField {
+                objectName: "keyboardCall"
+                width: 104
+                placeholderText: "Call"
+                text: qsoBar.keyboard.call
+                font.family: fixedFontFamily
+                font.capitalization: Font.AllUppercase
+                onTextEdited: qsoBar.keyboard.call = text
+                ToolTip.visible: hovered
+                ToolTip.text: "Their call ({CALL}). Double-click a call in the decoded text to fill it in."
+            }
+            TextField {
+                width: 80
+                placeholderText: "Name"
+                text: qsoBar.keyboard.name
+                onTextEdited: qsoBar.keyboard.name = text
+                ToolTip.visible: hovered
+                ToolTip.text: "Their name ({NAME})"
+            }
+            TextField {
+                width: 52
+                placeholderText: "Sent"
+                text: qsoBar.keyboard.reportSent
+                onTextEdited: qsoBar.keyboard.reportSent = text
+                ToolTip.visible: hovered
+                ToolTip.text: "Report sent ({RST})"
+            }
+            TextField {
+                width: 52
+                placeholderText: "Rcvd"
+                text: qsoBar.keyboard.reportReceived
+                onTextEdited: qsoBar.keyboard.reportReceived = text
+                ToolTip.visible: hovered
+                ToolTip.text: "Report received ({RSTR})"
+            }
+            TextField {
+                width: 64
+                placeholderText: "Exch"
+                text: qsoBar.keyboard.exchange
+                onTextEdited: qsoBar.keyboard.exchange = text
+                ToolTip.visible: hovered
+                ToolTip.text: "Exchange received ({EXCH}): a number is logged as SRX"
+            }
+            Row {
+                spacing: 2
+                Label { text: "Nr"; color: "#8f9cac"; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                SpinBox {
+                    objectName: "keyboardSerial"
+                    width: 92
+                    from: 1; to: 99999
+                    editable: true
+                    value: qsoBar.keyboard.serial
+                    onValueModified: qsoBar.keyboard.serial = value
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Next serial number ({NR}, {CUTNR}); goes up by one when a QSO is logged"
+                }
+                ToolButton {
+                    text: "↺"
+                    onClicked: qsoBar.keyboard.resetSerial()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Reset the serial number to 001"
+                }
+            }
+            Button {
+                objectName: "keyboardLog"
+                text: "Log"
+                enabled: qsoBar.keyboard.call.length >= 3
+                onClicked: appController.logKeyboardQso(qsoBar.mode)
+                ToolTip.visible: hovered
+                ToolTip.text: "Log this " + qsoBar.mode + " QSO, then clear the contact and advance the serial number"
+            }
+            ToolButton {
+                text: "✕"
+                onClicked: qsoBar.keyboard.clearQso()
+                ToolTip.visible: hovered
+                ToolTip.text: "Clear the contact without logging"
+            }
+        }
+    }
+
+    // F1-F8 macro buttons for one keyboard mode.
+    component MacroBar: Rectangle {
+        id: macroBar
+        required property string mode
+        readonly property bool canSend: mode === "CW" && appController.cwTransmitStatus.length === 0
+        readonly property var macros: mode === "CW" ? appController.keyboard.cwMacros : appController.keyboard.rttyMacros
+        implicitHeight: macroFlow.implicitHeight + 8
+        color: "#131a22"
+        Flow {
+            id: macroFlow
+            x: 6
+            y: 4
+            width: parent.width - 12
+            spacing: 4
+            Repeater {
+                model: macroBar.macros
+                delegate: Button {
+                    required property int index
+                    required property var modelData
+                    objectName: macroBar.mode.toLowerCase() + "Macro" + (index + 1)
+                    width: 92
+                    text: "F" + (index + 1) + " " + (modelData.label || "—")
+                    enabled: macroBar.canSend && modelData.text.length > 0
+                    onClicked: appController.sendCwMacro(index)
+                    ToolTip.visible: hovered
+                    ToolTip.text: (modelData.text || "Empty: use Edit to define it")
+                                  + (macroBar.mode === "RTTY" ? "\n(RTTY transmit is not available yet)" : "")
+                }
+            }
+            Button {
+                text: "Edit…"
+                onClicked: macroEditor.openFor(macroBar.mode)
+            }
+        }
+    }
+
+    // CW type-ahead, speed, stop, and why sending is not possible right now.
+    component CwSendBar: Rectangle {
+        implicitHeight: sendColumn.implicitHeight + 8
+        color: "#131a22"
+        ColumnLayout {
+            id: sendColumn
+            x: 6
+            y: 4
+            width: parent.width - 12
+            spacing: 4
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                TextField {
+                    id: typeAhead
+                    objectName: "cwTypeAhead"
+                    Layout.fillWidth: true
+                    placeholderText: "Type CW and press Enter to send  ·  <AR> <SK> <BT> <KN> for prosigns"
+                    font.family: fixedFontFamily
+                    font.capitalization: Font.AllUppercase
+                    enabled: appController.cwTransmitStatus.length === 0
+                    onAccepted: if (appController.sendCwText(text)) clear()
+                }
+                SpinBox {
+                    objectName: "cwSpeed"
+                    from: 5; to: 60
+                    editable: true
+                    value: appController.keyboard.cwSpeed
+                    onValueModified: appController.keyboard.cwSpeed = value
+                    textFromValue: function(value) { return value + " WPM" }
+                    valueFromText: function(text) { return parseInt(text) }
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Keyer speed for text sent from here"
+                }
+                Button {
+                    objectName: "cwStop"
+                    text: "Stop"
+                    enabled: appController.cwTransmitting
+                    onClicked: appController.stopCw()
+                    palette.button: appController.cwTransmitting ? "#a23c43" : "#2a3440"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Stop sending (Esc). HALT TX also stops CW."
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: appController.cwTransmitStatus.length > 0 || appController.cwTransmitting
+                Label {
+                    Layout.fillWidth: true
+                    text: appController.cwTransmitting ? "Sending…" : appController.cwTransmitStatus
+                    color: appController.cwTransmitting ? "#ff8a8f" : "#ffd166"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+                Button {
+                    objectName: "setRadioCw"
+                    text: "Set radio to CW"
+                    visible: appController.connected && appController.cwKeyerAvailable && !appController.radioInCwMode
+                    onClicked: appController.setRadioCwMode()
+                }
+            }
         }
     }
 
@@ -397,6 +617,7 @@ ApplicationWindow {
         id: textView
         required property var receiver
         required property string listeningText
+        signal wordPicked(string word)
         readonly property int length: area.length
         function copyAll() { area.selectAll(); area.copy(); area.deselect() }
         function html(text) {
@@ -416,6 +637,15 @@ ApplicationWindow {
             background: Rectangle { color: "#10161e" }
             placeholderText: appController.connected ? textView.listeningText : "Connect to begin"
             placeholderTextColor: "#657384"
+            TapHandler {
+                // Double-click a word (a callsign) to pick it.
+                onDoubleTapped: function(eventPoint) {
+                    area.cursorPosition = area.positionAt(eventPoint.position.x, eventPoint.position.y)
+                    area.selectWord()
+                    const word = area.selectedText.trim()
+                    if (word.length) textView.wordPicked(word)
+                }
+            }
             Component.onCompleted: {
                 // Rebuild after the pane is recreated; colours restart neutral.
                 if (textView.receiver.transcript.length)
@@ -564,7 +794,11 @@ ApplicationWindow {
             Layout.fillHeight: true
             receiver: rttyPanel.rtty
             listeningText: "Listening for RTTY on " + rttyPanel.receiverName + "… Click a signal's centre on the waterfall to tune."
+            onWordPicked: function(word) { appController.keyboard.captureCall(word) }
         }
+
+        KeyboardQsoBar { mode: "RTTY"; Layout.fillWidth: true }
+        MacroBar { mode: "RTTY"; Layout.fillWidth: true }
     }
 
     component ReceiverPane: Frame {
@@ -719,7 +953,8 @@ ApplicationWindow {
                             }
                             Component.onCompleted: {
                                 modeControl.control = receiverMode
-                                currentIndex = window.decodeModeIndex(mainReceiver ? appController.savedMainMode : appController.savedSubMode)
+                                currentIndex = receiverPane.cwMode ? 2 : receiverPane.rttyMode ? 3
+                                    : window.decodeModeIndex(mainReceiver ? appController.savedMainMode : appController.savedSubMode)
                             }
                         }
                     }
@@ -943,6 +1178,7 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 cw: receiverPane.cw
                 receiverName: receiverPane.receiverName
+                transmitControls: receiverPane.mainReceiver
             }
 
             RttyPanel {
@@ -1080,6 +1316,87 @@ ApplicationWindow {
     Connections {
         target: appController
         function onProfileChanged() { window.restoreProfile() }
+    }
+
+    Dialog {
+        id: macroEditor
+        objectName: "macroEditor"
+        property string mode: "CW"
+        property var rows: []
+        function openFor(mode) {
+            macroEditor.mode = mode
+            load()
+            open()
+        }
+        function load() {
+            const source = mode === "CW" ? appController.keyboard.cwMacros : appController.keyboard.rttyMacros
+            rows = source.map(function(m) { return { label: m.label, text: m.text } })
+            myName.text = appController.keyboard.myName
+        }
+        title: mode + " macros"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(window.width - 40, 760)
+        standardButtons: Dialog.Save | Dialog.Cancel
+        onAccepted: {
+            appController.keyboard.myName = myName.text
+            appController.keyboard.saveMacros(mode, rows)
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 6
+            TabBar {
+                Layout.fillWidth: true
+                currentIndex: macroEditor.mode === "RTTY" ? 1 : 0
+                TabButton { text: "CW"; onClicked: { macroEditor.mode = "CW"; macroEditor.load() } }
+                TabButton { text: "RTTY"; onClicked: { macroEditor.mode = "RTTY"; macroEditor.load() } }
+            }
+            Repeater {
+                model: macroEditor.rows.length
+                delegate: RowLayout {
+                    required property int index
+                    Layout.fillWidth: true
+                    Label { text: "F" + (index + 1); Layout.preferredWidth: 26 }
+                    TextField {
+                        Layout.preferredWidth: 110
+                        placeholderText: "Label"
+                        maximumLength: 12
+                        text: macroEditor.rows[index].label
+                        onTextEdited: macroEditor.rows[index].label = text
+                    }
+                    TextField {
+                        objectName: "macroText" + (index + 1)
+                        Layout.fillWidth: true
+                        placeholderText: "Text, e.g. {CALL} DE {MYCALL} K"
+                        font.family: fixedFontFamily
+                        text: macroEditor.rows[index].text
+                        onTextEdited: macroEditor.rows[index].text = text
+                    }
+                }
+            }
+            RowLayout {
+                Label { text: "My name ({MYNAME})" }
+                TextField { id: myName; Layout.preferredWidth: 160 }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Restore defaults"
+                    onClicked: {
+                        macroEditor.rows = appController.keyboard.defaultMacros(macroEditor.mode)
+                            .map(function(m) { return { label: m.label, text: m.text } })
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: "#aeb9c6"
+                font.pixelSize: 11
+                text: "Tokens: " + appController.keyboard.tokens.join("  ")
+                      + "\n{CALL} {NAME} {RSTR} {EXCH} come from the contact fields; {MYCALL} and {MYGRID} from Settings."
+                      + " {NR} is the serial number and {CUTNR} the same with cut numbers (0→T, 9→N)."
+                      + " {LOG} logs the QSO after sending. CW prosigns: <AR> <SK> <BT> <KN> <AS>."
+            }
+        }
     }
 
     Dialog {

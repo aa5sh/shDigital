@@ -4,6 +4,8 @@
 #include "DecodeListModel.hpp"
 #include "CwReceiver.hpp"
 #include "RttyReceiver.hpp"
+#include "CwTransmitter.hpp"
+#include "KeyboardOperator.hpp"
 #include "CountryDatabase.hpp"
 #include "StationStore.hpp"
 #include "AlertSound.hpp"
@@ -126,6 +128,11 @@ class AppController final : public QObject {
   Q_PROPERTY(bool mainCwMode READ mainCwMode NOTIFY textModeChanged)
   Q_PROPERTY(bool subCwMode READ subCwMode NOTIFY textModeChanged)
   Q_PROPERTY(bool mainRttyMode READ mainRttyMode NOTIFY textModeChanged)
+  Q_PROPERTY(KeyboardOperator* keyboard READ keyboard CONSTANT)
+  Q_PROPERTY(bool cwTransmitting READ cwTransmitting NOTIFY cwTxChanged)
+  Q_PROPERTY(QString cwTransmitStatus READ cwTransmitStatus NOTIFY cwTxChanged)
+  Q_PROPERTY(bool radioInCwMode READ radioInCwMode NOTIFY cwTxChanged)
+  Q_PROPERTY(bool cwKeyerAvailable READ cwKeyerAvailable NOTIFY cwTxChanged)
   Q_PROPERTY(bool subRttyMode READ subRttyMode NOTIFY textModeChanged)
 
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
@@ -151,6 +158,19 @@ class AppController final : public QObject {
   CwReceiver* mainCw() { return &mainCw_; }
   CwReceiver* subCw() { return &subCw_; }
   RttyReceiver* mainRtty() { return &mainRtty_; }
+  KeyboardOperator* keyboard() { return &keyboard_; }
+  bool cwTransmitting() const { return cwTx_.sending(); }
+  // Empty when CW can be sent now; otherwise why not.
+  QString cwTransmitStatus() const;
+  bool radioInCwMode() const { return mainModeValue_ == 3 || mainModeValue_ == 7; }
+  bool cwKeyerAvailable() const { return cwTx_.keyer() != nullptr; }
+  // CW keyboard operation on Main (VFO A).
+  Q_INVOKABLE bool sendCwText(const QString& text);
+  Q_INVOKABLE bool sendCwMacro(int index);
+  Q_INVOKABLE void stopCw();
+  Q_INVOKABLE void setRadioCwMode();
+  // Logs the keyboard-mode contact ("CW" or "RTTY"); then the next serial.
+  Q_INVOKABLE bool logKeyboardQso(const QString& mode);
   RttyReceiver* subRtty() { return &subRtty_; }
   bool mainCwMode() const { return mainTextMode_ == TextMode::cw; }
   bool subCwMode() const { return subTextMode_ == TextMode::cw; }
@@ -304,6 +324,7 @@ class AppController final : public QObject {
 
  signals:
   void textModeChanged();
+  void cwTxChanged();
   void audioFrequencyChanged();
   void profileChanged();
   void logDraftChanged();
@@ -358,6 +379,8 @@ class AppController final : public QObject {
   CwReceiver mainCw_{QStringLiteral("main")};
   CwReceiver subCw_{QStringLiteral("sub")};
   RttyReceiver mainRtty_{QStringLiteral("main")};
+  KeyboardOperator keyboard_;
+  CwTransmitter cwTx_;
   RttyReceiver subRtty_{QStringLiteral("sub")};
   int signalMain_{-1}, signalSub_{-1}, liveAlc_{-1};
   std::optional<double> mainSignalDbAboveS9_, subSignalDbAboveS9_;

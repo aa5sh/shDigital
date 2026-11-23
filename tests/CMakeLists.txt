@@ -12,6 +12,10 @@ add_executable(shdigi_cw_tests cw/CwDecoderTests.cpp)
 target_link_libraries(shdigi_cw_tests PRIVATE shdigi_cw)
 add_test(NAME shdigi_cw_tests COMMAND shdigi_cw_tests)
 
+add_executable(shdigi_keyboard_tests core/KeyboardTests.cpp)
+target_link_libraries(shdigi_keyboard_tests PRIVATE shdigi_core)
+add_test(NAME shdigi_keyboard_tests COMMAND shdigi_keyboard_tests)
+
 add_executable(shdigi_rtty_tests rtty/RttyDemodulatorTests.cpp)
 target_link_libraries(shdigi_rtty_tests PRIVATE shdigi_rtty)
 add_test(NAME shdigi_rtty_tests COMMAND shdigi_rtty_tests)
@@ -127,7 +131,9 @@ if(TARGET shdigi_app)
     ../src/app/CwReceiver.cpp ../src/app/CwReceiver.hpp
     ../src/app/CwModelAssets.cpp ../src/app/CwModelAssets.hpp
     ../src/app/TextModeReceiver.cpp ../src/app/TextModeReceiver.hpp
-    ../src/app/RttyReceiver.cpp ../src/app/RttyReceiver.hpp)
+    ../src/app/RttyReceiver.cpp ../src/app/RttyReceiver.hpp
+    ../src/app/CwTransmitter.cpp ../src/app/CwTransmitter.hpp
+    ../src/app/KeyboardOperator.cpp ../src/app/KeyboardOperator.hpp)
   target_include_directories(shdigi_display_tests PRIVATE ../src/app)
   if(APPLE)
     target_link_libraries(shdigi_display_tests PRIVATE "-framework Security" "-framework CoreFoundation")

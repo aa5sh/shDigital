@@ -176,6 +176,15 @@ void TextModeReceiver::resetAudio() {
   wake_.notify_one();
 }
 
+void TextModeReceiver::appendTransmitted(const QString& text) {
+  if (text.trimmed().isEmpty()) return;
+  // On its own words: separate from any partly received text.
+  if (!transcript_.isEmpty() && !transcript_.endsWith(QLatin1Char(' ')) &&
+      !transcript_.endsWith(QLatin1Char('\n')))
+    appendText(QStringLiteral(" "), -1.0);
+  appendText(text.trimmed() + QLatin1Char(' '), -2.0);
+}
+
 void TextModeReceiver::clearText() {
   transcript_.clear();
   emit transcriptChanged();

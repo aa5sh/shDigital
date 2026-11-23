@@ -25,6 +25,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <functional>
 #include <future>
 #include <QUuid>
 #include <qqml.h>
@@ -1391,6 +1392,152 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.mainCw()->active());
     QCoreApplication::processEvents();
     QVERIFY(list->isVisible());
+    QCOMPARE(qmlWarnings.count(), 0);
+  }
+
+  void cwTransmitMacrosKeyerAndLogging() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    auto fake = std::make_unique<CwTestSession>();
+    auto* session = fake.get();
+    AppController controller(nullptr, settings.filePath("cwtx.sqlite"), std::move(fake));
+    controller.decodePollTimer_.stop();
+    controller.setStationIdentity("AA5SH", "EM13");
+    const auto telemetry = [&](int mode, bool split = false) {
+      controller.handleTelemetry({.mainFrequencyHz = 7'030'000, .subFrequencyHz = 7'074'000,
+                                  .mainMode = mode, .subMode = 6, .splitEnabled = split,
+                                  .transmitting = false});
+    };
+    telemetry(6);
+    QVERIFY(controller.cwKeyerAvailable());
+    QVERIFY(controller.cwTransmitStatus().contains("Switch Main to CW"));
+    controller.setMainDecodeMode("CW");
+    QVERIFY(controller.cwTransmitStatus().contains("Set the radio to CW"));
+    QVERIFY(!controller.sendCwText("TEST"));
+    QVERIFY(session->sent.isEmpty());
+    controller.setRadioCwMode();
+    QCOMPARE(session->modeSelects, 1);
+    telemetry(3);
+    QVERIFY2(controller.cwTransmitStatus().isEmpty(), qPrintable(controller.cwTransmitStatus()));
+
+    // A reply needs a captured call; capture accepts calls only.
+    auto* keyboard = controller.keyboard();
+    QVERIFY(!controller.sendCwMacro(1));
+    QVERIFY(controller.errorText_.contains("Call"));
+    QVERIFY(!keyboard->captureCall("599"));
+    QVERIFY(!keyboard->captureCall("EM13"));
+    QVERIFY(keyboard->captureCall("k1abc,"));
+    QCOMPARE(keyboard->call(), QStringLiteral("K1ABC"));
+    QVERIFY(controller.sendCwMacro(1));
+    QCOMPARE(session->sent, QStringList{"K1ABC DE AA5SH AA5SH K"});
+    QCOMPARE(session->speeds, QList<int>{22});
+    QVERIFY(controller.cwTransmitting());
+    QVERIFY(controller.mainCw()->transcript().contains("K1ABC DE AA5SH AA5SH K"));
+
+    // HALT TX stops the keyer.
+    controller.haltTx();
+    QCOMPARE(session->stops, 1);
+    QVERIFY(!controller.cwTransmitting());
+
+    // Typed text over the Icom 30-character limit is paced chunk by chunk.
+    session->dialect = shdigi::CwKeyerDialect::icomCiv;
+    session->sent.clear();
+    keyboard->setCwSpeed(48);
+    QVERIFY(controller.sendCwText("cq cq cq de aa5sh aa5sh aa5sh pse k <kn>"));
+    QCOMPARE(session->sent.size(), 1);
+    QVERIFY(session->sent[0].size() <= 30);
+    QTRY_COMPARE_WITH_TIMEOUT(session->sent.size(), 2, 10'000);
+    QCOMPARE(session->sent.join(" "), QStringLiteral("CQ CQ CQ DE AA5SH AA5SH AA5SH PSE K ^KN"));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.cwTransmitting(), 10'000);
+    session->dialect = shdigi::CwKeyerDialect::elecraftK4;
+
+    // Split would send on VFO B, FT8 automation owns the transmitter.
+    telemetry(3, true);
+    QVERIFY(controller.cwTransmitStatus().contains("split"));
+    telemetry(3, false);
+
+    // Contest exchange with cut numbers, then {LOG}: logged as CW with STX,
+    // the serial advances and the contact clears.
+    keyboard->setSerial(9);
+    keyboard->setExchange("123");
+    keyboard->setReportReceived("599");
+    QVERIFY(controller.sendCwMacro(3));
+    QCOMPARE(session->sent.last(), QStringLiteral("K1ABC 5NN TTN"));
+    QVERIFY(controller.sendCwMacro(4));
+    // Queued behind the exchange: the K4 gets it a second before that ends.
+    QCOMPARE(session->sent.last(), QStringLiteral("K1ABC 5NN TTN"));
+    QTRY_COMPARE_WITH_TIMEOUT(session->sent.last(), QStringLiteral("TU K1ABC 73 DE AA5SH *"), 10'000);
+    QCOMPARE(keyboard->serial(), 10);
+    QVERIFY(keyboard->call().isEmpty());
+    const auto log = controller.stationStore_.logEntries();
+    QCOMPARE(log.size(), 1);
+    const auto qso = log.front().toMap();
+    QCOMPARE(qso.value("call").toString(), QStringLiteral("K1ABC"));
+    QCOMPARE(qso.value("mode").toString(), QStringLiteral("CW"));
+    QCOMPARE(qso.value("frequencyHz").toULongLong(), 7'030'000ULL);
+    QCOMPARE(qso.value("serialSent").toString(), QStringLiteral("009"));
+    QCOMPARE(qso.value("serialReceived").toString(), QStringLiteral("123"));
+    const auto adif = StationStore::qsoAdif(qso);
+    QVERIFY(adif.contains("<MODE:2>CW"));
+    QVERIFY(adif.contains("<STX:3>009"));
+    QVERIFY(adif.contains("<SRX:3>123"));
+    QVERIFY(adif.contains("<RST_RCVD:3>599"));
+
+    // RTTY contacts log at the dial plus the tuned centre.
+    controller.setMainDecodeMode("RTTY");
+    keyboard->setCall("W1AW");
+    QVERIFY(controller.logKeyboardQso("RTTY"));
+    const auto rtty = controller.stationStore_.logEntries().front().toMap();
+    QCOMPARE(rtty.value("mode").toString(), QStringLiteral("RTTY"));
+    QCOMPARE(rtty.value("frequencyHz").toULongLong(), 7'031'500ULL);
+    QCOMPARE(keyboard->serial(), 11);
+
+    // The macro buttons, F-keys and Esc in the Main CW panel.
+    controller.setMainDecodeMode("CW");
+    keyboard->setCall("K1ABC");
+    QQmlApplicationEngine engine;
+    QSignalSpy qmlWarnings(&engine, &QQmlEngine::warnings);
+    engine.rootContext()->setContextProperty("appController", &controller);
+    engine.rootContext()->setContextProperty("fixedFontFamily", "monospace");
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SHDIGI_MAIN_QML)));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto* root = engine.rootObjects().front();
+    auto* window = qobject_cast<QQuickWindow*>(root);
+    QVERIFY(window);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    // Repeater delegates are only in the visual item tree.
+    const std::function<QQuickItem*(QQuickItem*, const QString&)> visibleItem =
+        [&](QQuickItem* item, const QString& name) -> QQuickItem* {
+      if (!item || !item->isVisible()) return nullptr;
+      if (item->objectName() == name) return item;
+      for (auto* child : item->childItems())
+        if (auto* found = visibleItem(child, name)) return found;
+      return nullptr;
+    };
+    QTest::qWait(50);
+    auto* f1 = visibleItem(window->contentItem(), "cwMacro1");
+    QCOMPARE(root->findChild<QObject*>("mainDecodeMode")->property("currentText").toString(), QStringLiteral("CW"));
+    auto* callField = visibleItem(window->contentItem(), "keyboardCall");
+    QVERIFY(f1 && callField && f1->isVisible());
+    QTRY_VERIFY(f1->isEnabled());
+    QCOMPARE(callField->property("text").toString(), QStringLiteral("K1ABC"));
+    controller.stopCw();  // the TU macro may still be keying
+    session->sent.clear();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      f1->mapToScene({f1->width() / 2, f1->height() / 2}).toPoint());
+    QCOMPARE(session->sent, QStringList{"CQ CQ CQ DE AA5SH AA5SH K"});
+    QTest::keyClick(window, Qt::Key_F7);  // queued behind F1 (type-ahead)
+    QTRY_COMPARE_WITH_TIMEOUT(session->sent.last(), QStringLiteral("AA5SH"), 10'000);
+    const int stops = session->stops;
+    QTest::keyClick(window, Qt::Key_Escape);
+    QCOMPARE(session->stops, stops + 1);
+    if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT")) {
+      window->setWidth(1180);
+      QTest::qWait(100);
+      window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + "cwtx.png");
+    }
     QCOMPARE(qmlWarnings.count(), 0);
   }
 

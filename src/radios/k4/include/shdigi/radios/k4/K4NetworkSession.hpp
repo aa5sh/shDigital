@@ -16,7 +16,7 @@
 namespace shdigi::k4 {
 
 class NetworkSession final : public RadioEventSource, public IRadioControl,
-                             public IRadioAudioSink {
+                             public IRadioAudioSink, public IRadioCwKeyer {
   Q_OBJECT
 
  public:
@@ -41,6 +41,14 @@ class NetworkSession final : public RadioEventSource, public IRadioControl,
       TransmitEnvironment environment,
       std::span<const std::uint8_t> packet) override;
   void endTransmitAudio() override;
+  [[nodiscard]] CwKeyerDialect cwDialect() const noexcept override {
+    return CwKeyerDialect::elecraftK4;
+  }
+  [[nodiscard]] bool cwKeyerReady() const override { return state_ == State::ready; }
+  [[nodiscard]] bool sendCwText(std::string_view encoded) override;
+  bool stopCw() override;
+  [[nodiscard]] bool setCwSpeed(int wpm) override;
+  [[nodiscard]] bool selectCwMode() override;
 
   [[nodiscard]] State state() const noexcept { return state_; }
   [[nodiscard]] static QByteArray authenticationHash(const QString& password);

@@ -172,8 +172,8 @@ bool StationStore::saveQso(QVariantMap entry) {
       !entry.value("call").toString().contains(QRegularExpression("[A-Z]")) ||
       !entry.value("call").toString().contains(QRegularExpression("[0-9]")) ||
       started <= 0 || ended < started || !frequency ||
-      !QStringList{"FT8", "FT4", "CW", "RTTY"}.contains(entry.value("mode").toString()))
-    return fail("Check callsign, UTC start/end, frequency, and mode (FT8, FT4, CW, RTTY) before saving");
+      !QStringList{"FT8", "FT4", "FT2", "CW", "RTTY"}.contains(entry.value("mode").toString()))
+    return fail("Check callsign, UTC start/end, frequency, and mode (FT8, FT4, FT2, CW, RTTY) before saving");
   entry["ended"] = ended;
   entry["band"] = bandForFrequency(frequency);
   auto key = entry.value("eventKey").toString();
@@ -314,9 +314,11 @@ QByteArray adifRecord(const QVariantMap& row) {
   output += field("CALL", row.value("call").toString()) +
             field("QSO_DATE", start.toString("yyyyMMdd")) + field("TIME_ON", start.toString("HHmmss")) +
             field("QSO_DATE_OFF", end.toString("yyyyMMdd")) + field("TIME_OFF", end.toString("HHmmss"));
-  const bool ft4 = row.value("mode") == "FT4";
-  output += field("MODE", ft4 ? "MFSK" : row.value("mode").toString());
-  if (ft4) output += field("SUBMODE", "FT4");
+  // FT4 and FT2 are MFSK submodes in ADIF (FT2 since ADIF 3.1.7).
+  const auto mode = row.value("mode").toString();
+  const bool mfsk = mode == "FT4" || mode == "FT2";
+  output += field("MODE", mfsk ? "MFSK" : mode);
+  if (mfsk) output += field("SUBMODE", mode);
   output += field("FREQ", QString::number(row.value("frequencyHz").toDouble() / 1e6, 'f', 6));
   for (const auto& [tag, key] : {qMakePair("BAND", "band"), qMakePair("GRIDSQUARE", "grid"),
                                 qMakePair("STATION_CALLSIGN", "stationCall"), qMakePair("MY_GRIDSQUARE", "stationGrid"),

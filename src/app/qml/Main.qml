@@ -109,7 +109,7 @@ ApplicationWindow {
         { label: "6m  50.313", mhz: "50.313" },
         { label: "2m  144.174", mhz: "144.174" }
     ]
-    readonly property var decodeModes: ["FT8", "FT4", "CW", "RTTY"]
+    readonly property var decodeModes: ["FT8", "FT4", "FT2", "CW", "RTTY"]
     // Common RTTY activity frequencies (dial, USB / DATA).
     readonly property var rttyFrequencies: [
         { label: "80m  3.580", mhz: "3.580" },
@@ -157,6 +157,21 @@ ApplicationWindow {
     function htmlEscape(text) {
         return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     }
+    // FT2 dial frequencies follow Decodium's defaults.
+    readonly property var ft2Frequencies: [
+        { label: "160m  1.843", mhz: "1.843" },
+        { label: "80m  3.578", mhz: "3.578" },
+        { label: "60m  5.360", mhz: "5.360" },
+        { label: "40m  7.062", mhz: "7.062" },
+        { label: "30m  10.144", mhz: "10.144" },
+        { label: "20m  14.084", mhz: "14.084" },
+        { label: "17m  18.108", mhz: "18.108" },
+        { label: "15m  21.144", mhz: "21.144" },
+        { label: "12m  24.923", mhz: "24.923" },
+        { label: "10m  28.184", mhz: "28.184" },
+        { label: "6m  50.316", mhz: "50.316" },
+        { label: "2m  144.177", mhz: "144.177" }
+    ]
     readonly property var ft4Frequencies: [
         { label: "160m  1.840", mhz: "1.840" },
         { label: "80m  3.575", mhz: "3.575" },
@@ -983,7 +998,7 @@ ApplicationWindow {
                             }
                         }
                         Label {
-                            property double slotMs: receiverMode.currentText === "FT4" ? 7500 : 15000
+                            property double slotMs: receiverMode.currentText === "FT4" ? 7500 : receiverMode.currentText === "FT2" ? 3750 : 15000
                             text: receiverPane.rttyMode
                                   ? "RTTY  " + receiverPane.rtty.center.toFixed(0) + " Hz  "
                                     + receiverPane.rtty.shift + "/" + receiverPane.rtty.baud
@@ -1009,7 +1024,8 @@ ApplicationWindow {
                             Layout.minimumWidth: Layout.preferredWidth
                             model: receiverMode.currentText === "RTTY" ? window.rttyFrequencies
                                    : receiverMode.currentText === "CW" ? window.cwFrequencies
-                                   : receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
+                                   : receiverMode.currentText === "FT4" ? window.ft4Frequencies
+                                   : receiverMode.currentText === "FT2" ? window.ft2Frequencies : window.ft8Frequencies
                             textRole: "label"
                             currentIndex: {
                                 const mhz = parseFloat(dialFrequency)
@@ -1044,14 +1060,16 @@ ApplicationWindow {
                                 target: appController
                                 // Keep the selector in step when a text mode is entered or left elsewhere.
                                 function onTextModeChanged() {
-                                    if (receiverPane.cwMode) receiverMode.currentIndex = 2
-                                    else if (receiverPane.rttyMode) receiverMode.currentIndex = 3
-                                    else if (receiverMode.currentIndex >= 2) receiverMode.currentIndex = 0
+                                    if (receiverPane.cwMode) receiverMode.currentIndex = window.decodeModeIndex("CW")
+                                    else if (receiverPane.rttyMode) receiverMode.currentIndex = window.decodeModeIndex("RTTY")
+                                    else if (receiverMode.currentText === "CW" || receiverMode.currentText === "RTTY")
+                                        receiverMode.currentIndex = 0
                                 }
                             }
                             Component.onCompleted: {
                                 modeControl.control = receiverMode
-                                currentIndex = receiverPane.cwMode ? 2 : receiverPane.rttyMode ? 3
+                                currentIndex = receiverPane.cwMode ? window.decodeModeIndex("CW")
+                                    : receiverPane.rttyMode ? window.decodeModeIndex("RTTY")
                                     : window.decodeModeIndex(mainReceiver ? appController.savedMainMode : appController.savedSubMode)
                             }
                         }
@@ -1979,7 +1997,7 @@ ApplicationWindow {
                 TextField { id: logEmail; placeholderText: "Contact email"; Layout.fillWidth: true }
                 TextField { id: logQth; placeholderText: "Contact town / city"; Layout.fillWidth: true }
                 RowLayout {
-                    ComboBox { id: logMode; model: ["FT8", "FT4", "CW", "RTTY"] }
+                    ComboBox { id: logMode; model: ["FT8", "FT4", "FT2", "CW", "RTTY"] }
                     TextField { id: logFrequency; placeholderText: "Frequency MHz"; Layout.fillWidth: true }
                     TextField { id: logPower; placeholderText: "Power W"; Layout.preferredWidth: 100 }
                 }
@@ -2160,7 +2178,7 @@ ApplicationWindow {
                         Menu {
                             title: "Operating mode"
                             MenuItem {
-                                text: "Normal FT8 / FT4"
+                                text: "Normal FT8 / FT4 / FT2"
                                 checkable: true
                                 checked: !appController.houndMode
                                 onTriggered: appController.setHoundMode(false)

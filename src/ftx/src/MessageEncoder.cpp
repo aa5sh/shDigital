@@ -309,8 +309,8 @@ EncodedMessage encodeMessage(const DigitalMode mode,
   }
   if (!packStandard77(result.normalizedMessage, packed, result.error)) return result;
   result.tones = makeTones(mode, codeword(std::move(packed),
-                                          mode == DigitalMode::ft4));
-  if (result.tones.size() != (mode == DigitalMode::ft4 ? 103U : 79U)) {
+                                          isFt4Family(mode)));
+  if (result.tones.size() != (isFt4Family(mode) ? 103U : 79U)) {
     result.tones.clear();
     result.error = "Native tone generation failed.";
   }

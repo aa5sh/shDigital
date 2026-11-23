@@ -11,6 +11,7 @@ namespace {
 
 int nativeMode(const DigitalMode mode) {
   return mode == DigitalMode::ft4 ? SHDIGI_DECODER_MODE_FT4
+       : mode == DigitalMode::ft2 ? SHDIGI_DECODER_MODE_FT2
                                   : SHDIGI_DECODER_MODE_FT8;
 }
 

@@ -1,10 +1,21 @@
 # shDigital
 
-shDigital is a Qt 6 desktop application for FT8/FT4 operation with Elecraft K4
+shDigital is a Qt 6 desktop application for FT8/FT4/FT2 operation with Elecraft K4
 radios and Icom IC-705 network receive and shared automatic QSO sequencing. It
 includes native decoding, dual-receiver audio handling, logging, country lookup,
 and WSJT-X UDP reporting. See [IC-705 hardware testing](docs/IC705_RECEIVE_TEST.md)
 for the transmit test procedure. RF power is selected on the radio by the operator.
+
+## FT2
+
+Either receiver's mode selector offers **FT2**, the fast mode from IU8LMC's
+Decodium (ADIF submode `FT2`). It is FT4 at twice the symbol rate: the same
+77-bit messages, LDPC code and sync, sent as 4-GFSK at 41.67 baud (167 Hz wide)
+in 2.52 s, with 3.75 s even/odd slots. shDigital uses slotted timing, like
+Decodium 3 and WS (WSJT-X Improved) 3.1; Decodium 4's experimental
+asynchronous transmit is not supported. Choosing FT2 moves the dial to
+Decodium's default frequency on the current band (for example 14.084, 7.062 and
+3.578 MHz). Fox/Hound stays FT8-only.
 
 ## CW receive
 

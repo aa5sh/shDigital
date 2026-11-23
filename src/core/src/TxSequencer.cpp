@@ -6,11 +6,11 @@
 
 namespace shdigi {
 namespace {
-constexpr std::int64_t kFt8Slot = 15'000'000'000LL;
-constexpr std::int64_t kFt4Slot = 7'500'000'000LL;
-// Durations include WSJT-X audio lead silence (+500 ms FT8, +300 ms FT4).
+// Durations include WSJT-X audio lead silence (+500 ms FT8, +300 ms FT4
+// and FT2).
 constexpr std::int64_t kFt8Duration = 13'140'000'000LL;
 constexpr std::int64_t kFt4Duration = 5'340'000'000LL;
+constexpr std::int64_t kFt2Duration = 2'820'000'000LL;
 
 std::int64_t nextSlot(const std::int64_t now, const std::int64_t duration,
                       const std::optional<int> requiredParity) {
@@ -38,9 +38,9 @@ bool DryRunTxSequencer::arm(const std::int64_t now,
       state_ == TxSequenceState::active || message.empty() ||
       (requiredSlotParity && *requiredSlotParity != 0 &&
        *requiredSlotParity != 1)) return false;
-  const auto slot = route.mode == DigitalMode::ft4 ? kFt4Slot : kFt8Slot;
-  const auto duration = route.mode == DigitalMode::ft4
-      ? kFt4Duration : kFt8Duration;
+  const auto slot = slotNanoseconds(route.mode);
+  const auto duration = route.mode == DigitalMode::ft4 ? kFt4Duration
+      : route.mode == DigitalMode::ft2 ? kFt2Duration : kFt8Duration;
   const auto currentSlot = floorToSlot(now, slot);
   const auto currentIndex = currentSlot / slot;
   const bool currentParityMatches = requiredSlotParity &&

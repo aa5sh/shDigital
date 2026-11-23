@@ -86,11 +86,11 @@ AppController::AppController(QObject* parent, const QString& databasePath,
     DecodeListModel::WorkedStatus status;
     call.remove('<'); call.remove('>');
     if (call.isEmpty() || call == "..." || band.isEmpty()) return status;
-    const auto modeName = mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8");
+    const auto name = modeName(mode);
     const auto dxcc = countries_.lookup(call, utc).value("dxcc").toInt();
-    status.today = stationStore_.workedOnUtcDate(call, band, modeName, QDateTime::currentDateTimeUtc().date());
-    status.newCall = !stationStore_.worked(call, band, modeName);
-    status.newDxcc = dxcc > 0 && !stationStore_.workedDxcc(dxcc, band, modeName);
+    status.today = stationStore_.workedOnUtcDate(call, band, name, QDateTime::currentDateTimeUtc().date());
+    status.newCall = !stationStore_.worked(call, band, name);
+    status.newDxcc = dxcc > 0 && !stationStore_.workedDxcc(dxcc, band, name);
     return status;
   };
   mainDecodes_.setWorkedLookup(workedLookup);
@@ -107,7 +107,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   mainDecodes_.setGridResolver(gridResolver);
   subDecodes_.setGridResolver(gridResolver);
   auto newGrid = [this](const QString& grid, const QString& band, shdigi::DigitalMode mode) {
-    return !stationStore_.workedGrid(grid, band, mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8"));
+    return !stationStore_.workedGrid(grid, band, modeName(mode));
   };
   mainDecodes_.setNewGridLookup(newGrid);
   subDecodes_.setNewGridLookup(newGrid);
@@ -353,8 +353,7 @@ QString AppController::txPreviewStatus() const {
   if (state == State::cancelled) return QStringLiteral("Dry run cancelled — no RF");
   if (state == State::complete) return QStringLiteral("Dry run complete — no RF");
   const auto& plan = *txPreview_.plan();
-  const auto slotDuration = plan.route.mode == shdigi::DigitalMode::ft4
-      ? 7'500'000'000LL : 15'000'000'000LL;
+  const auto slotDuration = shdigi::slotNanoseconds(plan.route.mode);
   const auto slotIndex = plan.slotStartEpochNanoseconds / slotDuration;
   const auto parity = ((slotIndex % 2) + 2) % 2 == 0
       ? QStringLiteral("even") : QStringLiteral("odd");
@@ -856,7 +855,7 @@ void AppController::prepareCq() {
   selectedDialFrequencyHz_ = mainFrequencyHz_;
   selectedAudioFrequencyHz_ = mainTxAudioHz_;
   selectedAudioFrequency_ = QStringLiteral("%1 Hz").arg(mainTxAudioHz_);
-  const qint64 duration = mainDecodeMode_ == shdigi::DigitalMode::ft4 ? 7'500'000'000LL : 15'000'000'000LL;
+  const qint64 duration = shdigi::slotNanoseconds(mainDecodeMode_);
   const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
   // Transmit on even periods, using the shared partial-slot planner.
   selectedRxSlotEpochNanoseconds_ = ((now / duration) / 2 * 2 - 1) * duration;
@@ -1127,9 +1126,20 @@ bool AppController::connected() const {
   return radioControl_->connectionState() == shdigi::RadioConnectionState::ready;
 }
 
+QString AppController::modeName(const shdigi::DigitalMode mode) {
+  switch (mode) {
+    case shdigi::DigitalMode::ft4: return QStringLiteral("FT4");
+    case shdigi::DigitalMode::ft2: return QStringLiteral("FT2");
+    case shdigi::DigitalMode::rtty: return QStringLiteral("RTTY");
+    case shdigi::DigitalMode::ft8: break;
+  }
+  return QStringLiteral("FT8");
+}
+
 shdigi::DigitalMode AppController::digitalMode(const QString& mode) {
-  return mode.compare(QStringLiteral("FT4"), Qt::CaseInsensitive) == 0
-      ? shdigi::DigitalMode::ft4 : shdigi::DigitalMode::ft8;
+  if (mode.compare(QStringLiteral("FT4"), Qt::CaseInsensitive) == 0) return shdigi::DigitalMode::ft4;
+  if (mode.compare(QStringLiteral("FT2"), Qt::CaseInsensitive) == 0) return shdigi::DigitalMode::ft2;
+  return shdigi::DigitalMode::ft8;
 }
 
 QString AppController::stateName(const shdigi::RadioConnectionState state) {
@@ -1215,23 +1225,25 @@ void AppController::disconnectK4() {
 std::optional<quint64> AppController::defaultDialFrequency(
     const quint64 currentHz, const shdigi::DigitalMode mode) {
   // Match actual band limits rather than jumping to the nearest band.
-  struct Band { quint64 low, high, ft8, ft4; };
+  // FT2 frequencies follow Decodium's defaults.
+  struct Band { quint64 low, high, ft8, ft4, ft2; };
   static constexpr Band bands[] = {
-      {1'800'000, 2'000'000, 1'840'000, 1'840'000},
-      {3'500'000, 4'000'000, 3'573'000, 3'575'000},
-      {5'250'000, 5'450'000, 5'357'000, 0},
-      {7'000'000, 7'300'000, 7'074'000, 7'047'500},
-      {10'100'000, 10'150'000, 10'136'000, 10'140'000},
-      {14'000'000, 14'350'000, 14'074'000, 14'080'000},
-      {18'068'000, 18'168'000, 18'100'000, 18'104'000},
-      {21'000'000, 21'450'000, 21'074'000, 21'140'000},
-      {24'890'000, 24'990'000, 24'915'000, 24'919'000},
-      {28'000'000, 29'700'000, 28'074'000, 28'180'000},
-      {50'000'000, 54'000'000, 50'313'000, 50'318'000},
-      {144'000'000, 148'000'000, 144'174'000, 144'170'000}};
+      {1'800'000, 2'000'000, 1'840'000, 1'840'000, 1'843'000},
+      {3'500'000, 4'000'000, 3'573'000, 3'575'000, 3'578'000},
+      {5'250'000, 5'450'000, 5'357'000, 0, 5'360'000},
+      {7'000'000, 7'300'000, 7'074'000, 7'047'500, 7'062'000},
+      {10'100'000, 10'150'000, 10'136'000, 10'140'000, 10'144'000},
+      {14'000'000, 14'350'000, 14'074'000, 14'080'000, 14'084'000},
+      {18'068'000, 18'168'000, 18'100'000, 18'104'000, 18'108'000},
+      {21'000'000, 21'450'000, 21'074'000, 21'140'000, 21'144'000},
+      {24'890'000, 24'990'000, 24'915'000, 24'919'000, 24'923'000},
+      {28'000'000, 29'700'000, 28'074'000, 28'180'000, 28'184'000},
+      {50'000'000, 54'000'000, 50'313'000, 50'318'000, 50'316'000},
+      {144'000'000, 148'000'000, 144'174'000, 144'170'000, 144'177'000}};
   for (const auto& band : bands) {
     if (currentHz < band.low || currentHz > band.high) continue;
-    const auto hz = mode == shdigi::DigitalMode::ft4 ? band.ft4 : band.ft8;
+    const auto hz = mode == shdigi::DigitalMode::ft4 ? band.ft4
+                  : mode == shdigi::DigitalMode::ft2 ? band.ft2 : band.ft8;
     if (hz) return hz;
     break;
   }
@@ -1279,8 +1291,7 @@ QString AppController::decodeModeName(const bool mainReceiver) const {
     case TextMode::rtty: return QStringLiteral("RTTY");
     case TextMode::none: break;
   }
-  return (mainReceiver ? mainDecodeMode_ : subDecodeMode_) == shdigi::DigitalMode::ft4
-      ? QStringLiteral("FT4") : QStringLiteral("FT8");
+  return modeName(mainReceiver ? mainDecodeMode_ : subDecodeMode_);
 }
 
 QString AppController::textModeTransmitBlock(const bool mainReceiver) const {
@@ -1670,7 +1681,7 @@ void AppController::setSubDecodeMode(const QString& mode) { setDecodeMode(false,
 
 void AppController::setDecodeMode(const bool mainReceiver, const QString& mode) {
   const auto textMode = textModeFor(mode);
-  if (houndMode_ && (mode == "FT4" || textMode != TextMode::none)) setHoundMode(false);
+  if (houndMode_ && (mode == "FT4" || mode == "FT2" || textMode != TextMode::none)) setHoundMode(false);
   const auto nextMode = digitalMode(mode);
   auto& digital = mainReceiver ? mainDecodeMode_ : subDecodeMode_;
   const auto currentText = mainReceiver ? mainTextMode_ : subTextMode_;
@@ -1870,7 +1881,7 @@ void AppController::selectStation(bool mainReceiver, const DecodeListModel::Sele
   qsoLogDraft_ = {{"eventKey", QUuid::createUuid().toString(QUuid::WithoutBraces)},
       {"call", selectedTarget_}, {"grid", QString::fromStdString(selected->message.grid)},
       {"stationCall", stationCallsign_}, {"stationGrid", stationGrid_},
-      {"mode", (mainReceiver ? mainDecodeMode_ : subDecodeMode_) == shdigi::DigitalMode::ft4 ? "FT4" : "FT8"},
+      {"mode", modeName(mainReceiver ? mainDecodeMode_ : subDecodeMode_)},
       {"frequencyHz", static_cast<qulonglong>(selectedDialFrequencyHz_ + selectedAudioFrequencyHz_)},
       {"dialFrequencyHz", static_cast<qulonglong>(selectedDialFrequencyHz_)},
       {"audioFrequencyHz", selectedAudioFrequencyHz_}, {"started", 0}, {"ended", 0},
@@ -2012,14 +2023,14 @@ void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
         safety.route.audioFrequencyHz, std::min(0.95, shdigi::txAudioGain(txAudioLevelPercent_)));
     if (waveform.samples.empty()) {
       errorText_ = QStringLiteral("Radio waveform rejected: %1, %2 Hz, audio %3%, %4 tones.")
-          .arg(safety.route.mode == shdigi::DigitalMode::ft4 ? "FT4" : "FT8")
+          .arg(modeName(safety.route.mode))
           .arg(safety.route.audioFrequencyHz).arg(txAudioLevelPercent_).arg(encoded.tones.size());
       emit errorTextChanged(); return;
     }
-    waveform.samples.insert(waveform.samples.begin(), safety.route.mode == shdigi::DigitalMode::ft4 ? 3600 : 6000, 0.0F);
+    waveform.samples.insert(waveform.samples.begin(), shdigi::isFt4Family(safety.route.mode) ? 3600 : 6000, 0.0F);
     samples = std::move(waveform.samples);
   }
-  const qint64 duration = safety.route.mode == shdigi::DigitalMode::ft4 ? 7'500'000'000LL : 15'000'000'000LL;
+  const qint64 duration = shdigi::slotNanoseconds(safety.route.mode);
   const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
   const auto parity = houndMode_ ? 1 : 1 - (selectedRxSlotEpochNanoseconds_ / duration) % 2;
   WaveformTransmission transmission;
@@ -2269,8 +2280,7 @@ void AppController::startTxPreview() {
     return;
   }
   txPreview_.reset();
-  const auto slotDuration = route.mode == shdigi::DigitalMode::ft4
-      ? 7'500'000'000LL : 15'000'000'000LL;
+  const auto slotDuration = shdigi::slotNanoseconds(route.mode);
   const auto rxSlotIndex = selectedRxSlotEpochNanoseconds_ / slotDuration;
   const int oppositeParity = static_cast<int>(1 - ((rxSlotIndex % 2 + 2) % 2));
   if (!txPreview_.arm(QDateTime::currentMSecsSinceEpoch() * 1'000'000LL,
@@ -2283,7 +2293,7 @@ void AppController::startTxPreview() {
   // WSJT-X Modulator: FT8 starts at +500 ms; FT4 at +300 ms.
   // Keep silence in the slot timeline so late starts trim the correct samples.
   waveform.samples.insert(waveform.samples.begin(),
-      route.mode == shdigi::DigitalMode::ft4 ? 3'600 : 6'000, 0.0F);
+      shdigi::isFt4Family(route.mode) ? 3'600 : 6'000, 0.0F);
   txPreviewWaveform_ = std::move(waveform.samples);
   const auto& plan = *txPreview_.plan();
   const auto firstSample = static_cast<std::size_t>(
@@ -2784,7 +2794,7 @@ void AppController::pollDecodes() {
             .arg(batch.decodeMilliseconds / 1000.0, 0, 'f', 1);
     (mainReceiver ? mainDecodeTimingDetail_ : subDecodeTimingDetail_) =
         QStringLiteral("%1 %2: queued %3 ms; decoding %4 ms; %5 candidates; %6 messages")
-            .arg(mainReceiver ? "Main" : "Sub", batch.mode == shdigi::DigitalMode::ft4 ? "FT4" : "FT8")
+            .arg(mainReceiver ? "Main" : "Sub", modeName(batch.mode))
             .arg(batch.queuedMilliseconds, 0, 'f', 0).arg(batch.decodeMilliseconds, 0, 'f', 0)
             .arg(batch.candidatesExamined).arg(batch.messages.size());
     const auto batchDial = capturedDial ? capturedDial
@@ -2802,14 +2812,12 @@ void AppController::pollDecodes() {
     reportSpots(batch, batchDial);
     const auto decodeTime = QDateTime::fromMSecsSinceEpoch(
         batch.slotStartEpochNanoseconds / 1'000'000LL, QTimeZone::UTC).time();
-    const auto mode = batch.mode == shdigi::DigitalMode::ft4
-        ? QStringLiteral("FT4") : QStringLiteral("FT8");
+    const auto mode = modeName(batch.mode);
     const auto isMainReceiver = batch.receiver == decodeReceiverId(true);
     const auto activeMode = decodeSelected_
         ? (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_)
         : mainDecodeMode_;
-    const auto statusMode = activeMode == shdigi::DigitalMode::ft4
-        ? QStringLiteral("FT4") : QStringLiteral("FT8");
+    const auto statusMode = modeName(activeMode);
     // Match the original shDigital/WSJT-X behavior: Status describes the one
     // active transmit dial. Decode messages only carry their audio offset.
     const auto dialFrequencyHz = decodeSelected_ ? selectedDialFrequencyHz_
@@ -2830,8 +2838,8 @@ void AppController::pollDecodes() {
         .txFrequencyHz = txFrequencyHz,
         .deCall = stationCallsign_,
         .deGrid = stationGrid_,
-        .fastMode = activeMode == shdigi::DigitalMode::ft4,
-        .transmitReceivePeriod = activeMode == shdigi::DigitalMode::ft4 ? 7U : 15U,
+        .fastMode = shdigi::isFt4Family(activeMode),
+        .transmitReceivePeriod = static_cast<quint32>(shdigi::slotMilliseconds(activeMode) / 1000),
         .configurationName = QStringLiteral("Default"),
         .txMessage = selectedQsoMessage()});
     for (const auto& message : batch.messages) {
@@ -3217,8 +3225,7 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   pipeline_->reset();
   if (autoReply() && qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
       !autoReplyProgressDeadline_) {
-    const qint64 period = (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_) ==
-        shdigi::DigitalMode::ft4 ? 7500 : 15000;
+    const qint64 period = shdigi::slotMilliseconds(selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_);
     // Allow three full periods after TX ends; retries do not extend the wait.
     autoReplyProgressDeadline_ = slotStart / 1'000'000LL + 4 * period;
   }
@@ -3234,8 +3241,7 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   emit txWorkflowChanged();
   if (qsoSequencer_.state() == shdigi::QsoSequenceState::complete && callingCq()) {
     const qint64 duration = selectedMainReceiver_ ?
-        (mainDecodeMode_ == shdigi::DigitalMode::ft4 ? 7500 : 15000) :
-        (subDecodeMode_ == shdigi::DigitalMode::ft4 ? 7500 : 15000);
+        shdigi::slotMilliseconds(mainDecodeMode_) : shdigi::slotMilliseconds(subDecodeMode_);
     // Wait for the next receive period's decode, so stations calling in it
     // are answered; fall back to CQ if that decode never arrives.
     cqResumeAfterSlot_ = slotStart + duration * 1'000'000LL;
@@ -3259,8 +3265,7 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
     return;
   }
   if (!qsoSequencer_.listening() || txPreviewRunning()) return;
-  const auto slotDuration = batch.mode == shdigi::DigitalMode::ft4
-      ? 7'500'000'000LL : 15'000'000'000LL;
+  const auto slotDuration = shdigi::slotNanoseconds(batch.mode);
   if (!qsoSequencer_.beginReceivePeriod(batch.slotStartEpochNanoseconds, slotDuration)) return;
   // Evaluate competing activity before any reply, independent of decode order.
   bool busyInBatch = false;
@@ -3306,7 +3311,7 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
         qsoLogSaved_ = false;
         qsoLogDraft_ = {{"eventKey", QUuid::createUuid().toString(QUuid::WithoutBraces)},
             {"call", selectedTarget_}, {"stationCall", stationCallsign_}, {"stationGrid", stationGrid_},
-            {"mode", batch.mode == shdigi::DigitalMode::ft4 ? "FT4" : "FT8"},
+            {"mode", modeName(batch.mode)},
             {"frequencyHz", static_cast<qulonglong>(selectedDialFrequencyHz_ + selectedAudioFrequencyHz_)},
             {"dialFrequencyHz", static_cast<qulonglong>(selectedDialFrequencyHz_)},
             {"audioFrequencyHz", selectedAudioFrequencyHz_}, {"started", 0}, {"ended", 0},
@@ -3345,7 +3350,7 @@ bool AppController::targetBusy(bool mainReceiver, const QString& target,
                                const shdigi::DecodeBatch* batch) const {
   const auto& model = mainReceiver ? mainDecodes_ : subDecodes_;
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
-  const qint64 period = (mainReceiver ? mainDecodeMode_ : subDecodeMode_) == shdigi::DigitalMode::ft4 ? 7500 : 15000;
+  const qint64 period = shdigi::slotMilliseconds(mainReceiver ? mainDecodeMode_ : subDecodeMode_);
   qint64 latest = -1;
   bool busy = false;
   const auto inspect = [&](qint64 slot, const shdigi::DecodedMessage& message) {
@@ -3369,13 +3374,13 @@ void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
   if (!autoReply() || automaticQso() || requestedTxDeadline_ || txPreviewRunning() ||
       !connected() || !batch.succeeded() || batch.receiver != decodeReceiverId(true) ||
       batch.mode != mainDecodeMode_) return;
-  const qint64 duration = batch.mode == shdigi::DigitalMode::ft4 ? 7'500'000'000LL : 15'000'000'000LL;
+  const qint64 duration = shdigi::slotNanoseconds(batch.mode);
   const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
   if (batch.slotStartEpochNanoseconds > now || now - batch.slotStartEpochNanoseconds > 2 * duration ||
       batch.slotStartEpochNanoseconds <= qsoSequencer_.lastTransmitSlot()) return;
   const auto utcDate = QDateTime::currentDateTimeUtc().date();
   const auto band = StationStore::bandForFrequency(mainFrequencyHz_);
-  const auto mode = batch.mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8");
+  const auto mode = modeName(batch.mode);
   const shdigi::DecodedMessage* strongest = nullptr;
   for (const auto& message : batch.messages) {
     const auto text = QString::fromStdString(message.text).trimmed().toUpper();
@@ -3590,8 +3595,8 @@ void AppController::saveLayout(const QVariantMap& layout) {
   auto mergedLayout = profileLayout();
   for (auto it = layout.cbegin(); it != layout.cend(); ++it) mergedLayout[it.key()] = it.value();
   profile["layout"] = mergedLayout;
-  profile["mainMode"] = mainDecodeMode_ == shdigi::DigitalMode::ft4 ? "FT4" : "FT8";
-  profile["subMode"] = subDecodeMode_ == shdigi::DigitalMode::ft4 ? "FT4" : "FT8";
+  profile["mainMode"] = modeName(mainDecodeMode_);
+  profile["subMode"] = modeName(subDecodeMode_);
   stationStore_.saveProfile(profile);
 }
 void AppController::captureQsoReply(const QString& message) {
@@ -3907,7 +3912,7 @@ void AppController::reportSpots(const shdigi::DecodeBatch& batch, std::uint64_t 
     pskReporter_.addSpot({.call = call,
         .frequencyHz = dialFrequencyHz + static_cast<quint64>(std::max(0L, std::lround(message.frequencyHz))),
         .snrDb = static_cast<int>(std::lround(message.estimatedSnrDb)),
-        .mode = batch.mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8"),
+        .mode = modeName(batch.mode),
         .locator = aids::validGrid(grid) ? grid : QString{},
         .utcSeconds = static_cast<quint32>(batch.slotStartEpochNanoseconds / 1'000'000'000LL)}, now);
   }
@@ -3916,9 +3921,9 @@ void AppController::reportSpots(const shdigi::DecodeBatch& batch, std::uint64_t 
 void AppController::observeCallers(const shdigi::DecodeBatch& batch) {
   if (!batch.succeeded() || batch.receiver != decodeReceiverId(true) || batch.mode != mainDecodeMode_) return;
   const auto slotMs = batch.slotStartEpochNanoseconds / 1'000'000LL;
-  const qint64 periodMs = batch.mode == shdigi::DigitalMode::ft4 ? 7500 : 15000;
+  const qint64 periodMs = shdigi::slotMilliseconds(batch.mode);
   const auto band = StationStore::bandForFrequency(mainFrequencyHz_);
-  const auto mode = batch.mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8");
+  const auto mode = modeName(batch.mode);
   const auto today = QDateTime::currentDateTimeUtc().date();
   bool changed = false;
   for (const auto& message : batch.messages) {
@@ -3982,7 +3987,7 @@ void AppController::resumeCqOrWorkCaller() {
   if (txPreviewRunning() || !connected()) return;  // Retried on the next poll.
   cqResumeAtMilliseconds_ = 0;
   cqResumeAfterSlot_ = 0;
-  const qint64 periodMs = mainDecodeMode_ == shdigi::DigitalMode::ft4 ? 7500 : 15000;
+  const qint64 periodMs = shdigi::slotMilliseconds(mainDecodeMode_);
   if (const auto caller = callerQueue_.best(callerPolicy_, QDateTime::currentMSecsSinceEpoch() - 3 * periodMs)) {
     workCaller(*caller);
     return;
@@ -4013,8 +4018,7 @@ QString AppController::selectedWorkedNote() const {
     return {};
   const auto band = StationStore::bandForFrequency(selectedDialFrequencyHz_);
   if (band.isEmpty()) return {};
-  const auto mode = (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_) == shdigi::DigitalMode::ft4
-      ? QStringLiteral("FT4") : QStringLiteral("FT8");
+  const auto mode = modeName(selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_);
   if (stationStore_.workedOnUtcDate(selectedTarget_, band, mode, QDateTime::currentDateTimeUtc().date()))
     return QStringLiteral("Worked today on %1 %2").arg(band, mode);
   if (stationStore_.worked(selectedTarget_, band, mode))

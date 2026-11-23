@@ -14,14 +14,16 @@
 
 namespace {
 shdigi::DigitalMode modeFromEnvironment(const char* name) {
-  return qEnvironmentVariable(name).trimmed().compare(
-             QStringLiteral("FT4"), Qt::CaseInsensitive) == 0
-      ? shdigi::DigitalMode::ft4 : shdigi::DigitalMode::ft8;
+  const auto value = qEnvironmentVariable(name).trimmed().toUpper();
+  return value == QStringLiteral("FT4") ? shdigi::DigitalMode::ft4
+       : value == QStringLiteral("FT2") ? shdigi::DigitalMode::ft2
+                                        : shdigi::DigitalMode::ft8;
 }
 
 QString modeName(const shdigi::DigitalMode mode) {
   return mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4")
-                                           : QStringLiteral("FT8");
+       : mode == shdigi::DigitalMode::ft2 ? QStringLiteral("FT2")
+                                          : QStringLiteral("FT8");
 }
 }  // namespace
 
@@ -47,7 +49,7 @@ int main(int argc, char* argv[]) {
   if (host.isEmpty() || password.isEmpty()) {
     error << "Set SHDIGI_K4_HOST and SHDIGI_K4_PASSWORD. Optional: "
              "SHDIGI_K4_PORT, SHDIGI_K4_SECONDS (20-60), "
-             "SHDIGI_K4_MAIN_MODE and SHDIGI_K4_SUB_MODE (FT8 or FT4).\n";
+             "SHDIGI_K4_MAIN_MODE and SHDIGI_K4_SUB_MODE (FT8, FT4 or FT2).\n";
     return 2;
   }
   qputenv("SHDIGI_K4_PASSWORD", QByteArray());

@@ -10,7 +10,23 @@
 namespace shdigi {
 
 // rtty: keyboard AFSK, not slotted; transmissions may run up to 60 s.
-enum class DigitalMode { ft8, ft4, rtty };
+// ft2: FT4 at twice the symbol rate (3.75 s slots, 2.52 s transmissions).
+enum class DigitalMode { ft8, ft4, rtty, ft2 };
+
+// FT4 and FT2 share 4-GFSK, the 103-symbol frame, sync and scrambling.
+[[nodiscard]] constexpr bool isFt4Family(DigitalMode mode) {
+  return mode == DigitalMode::ft4 || mode == DigitalMode::ft2;
+}
+
+// T/R period of a slotted mode (FT8's for RTTY, which is not slotted).
+[[nodiscard]] constexpr std::int64_t slotNanoseconds(DigitalMode mode) {
+  return mode == DigitalMode::ft4 ? 7'500'000'000LL
+       : mode == DigitalMode::ft2 ? 3'750'000'000LL
+                                  : 15'000'000'000LL;
+}
+[[nodiscard]] constexpr std::int64_t slotMilliseconds(DigitalMode mode) {
+  return slotNanoseconds(mode) / 1'000'000LL;
+}
 
 // Longest single transmission a radio transport may stream for the mode.
 [[nodiscard]] constexpr std::int64_t maximumTransmitNanoseconds(DigitalMode mode) {

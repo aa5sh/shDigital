@@ -447,6 +447,7 @@ class AppController final : public QObject {
   };
 
   static shdigi::DigitalMode digitalMode(const QString& mode);
+  static QString modeName(shdigi::DigitalMode mode);
   static QString stateName(shdigi::RadioConnectionState state);
   static QString formatFrequency(const QString& digits);
   void handleTelemetry(const shdigi::RadioTelemetryUpdate& update);

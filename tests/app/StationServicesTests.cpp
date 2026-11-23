@@ -257,6 +257,11 @@ class StationServicesTests : public QObject {
     QCOMPARE(reopened.logEntries().size(), 1);
     QVERIFY(reopened.deleteQso(reopened.logEntries().first().toMap().value("id").toLongLong()));
     QCOMPARE(reopened.logEntries().size(), 0);
+    // FT2 is an MFSK submode (ADIF 3.1.7).
+    auto ft2 = entry; ft2["mode"] = "FT2";
+    QVERIFY(reopened.saveQso(ft2));
+    QVERIFY(StationStore::qsoAdif(reopened.logEntries().first().toMap()).contains("<SUBMODE:3>FT2"));
+    QVERIFY(StationStore::qsoAdif(reopened.logEntries().first().toMap()).contains("<MODE:4>MFSK"));
   }
 
   void qrzEnrichesSavedQsoBeforeBroadcast() {

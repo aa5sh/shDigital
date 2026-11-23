@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/ftx/WaveformGenerator.hpp"
+#include "shdigi/ftx/MessageEncoder.hpp"
+#include "shdigi/decoder/NativeDecoder.hpp"
 
 #include "ShDigiDecoderCore.h"
 
@@ -8,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <random>
 #include <string_view>
 #include <vector>
 
@@ -73,9 +76,52 @@ void verifyFt4() {
               std::equal(expected.begin(), expected.end(), recovered.begin() + 1),
           "FT4 transmit/receive round trip must preserve all 103 payload tones");
 }
+
+// FT2 is FT4 at 288 samples per symbol. Encode two messages, place them in a
+// 3.75 s window with the 0.3 s transmit lead (one 40 ms late), add noise,
+// and decode the window.
+void verifyFt2() {
+  const auto first = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft2, "CQ AA5SH EM12");
+  const auto second = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft2, "K1ABC AA5SH -07");
+  require(first.error.empty() && first.tones.size() == 103 && second.tones.size() == 103,
+          "FT2 messages must encode to 103 tones");
+  const auto a = shdigi::ftx::generateWaveform(shdigi::DigitalMode::ft2, first.tones, 1000.0, 0.4);
+  const auto b = shdigi::ftx::generateWaveform(shdigi::DigitalMode::ft2, second.tones, 1812.5, 0.4);
+  require(a.mode == shdigi::DigitalMode::ft2 && a.samples.size() == 30'240,
+          "FT2 waveform must be 105 symbols of 288 samples (2.52 s)");
+  std::vector<float> window(45'000, 0.0F);
+  std::mt19937 random(7);
+  std::normal_distribution<float> noise(0.0F, 0.25F);
+  for (auto& sample : window) sample = noise(random);
+  for (std::size_t i = 0; i < a.samples.size(); ++i) window[3'600 + i] += a.samples[i];
+  for (std::size_t i = 0; i < b.samples.size(); ++i) window[4'080 + i] += b.samples[i];
+  const shdigi::NativeDecoder decoder;
+  const auto batch = decoder.decode({.receiver = "main", .mode = shdigi::DigitalMode::ft2,
+                                     .samples = window});
+  require(batch.succeeded(), "FT2 window must decode without error");
+  const auto found = [&](const std::string_view text, const float hz) {
+    return std::ranges::any_of(batch.messages, [&](const auto& message) {
+      return message.text == text && std::abs(message.frequencyHz - hz) < 10.0F;
+    });
+  };
+  // Decodes report the centre frequency, 1.5 tones (62.5 Hz) above the base,
+  // and DT relative to 0.5 s, so the 0.3 s transmit lead reads as -0.2 s.
+  constexpr float centre = 1.5F * 12000.0F / 288.0F;
+  require(found("CQ AA5SH EM12", 1000.0F + centre), "FT2 CQ must decode at its frequency");
+  require(found("K1ABC AA5SH -07", 1812.5F + centre), "FT2 report must decode at its frequency");
+  require(std::ranges::all_of(batch.messages, [](const auto& message) {
+            return std::abs(message.deltaTimeSeconds + 0.2F) < 0.05F ||
+                   std::abs(message.deltaTimeSeconds + 0.16F) < 0.05F;
+          }), "FT2 DT must reflect each signal's start");
+  // The same audio is not FT4: the symbol rate differs.
+  const auto ft4 = decoder.decode({.receiver = "main", .mode = shdigi::DigitalMode::ft4,
+                                   .samples = std::vector<float>(window.begin(), window.end())});
+  require(ft4.messages.empty(), "FT2 audio must not decode as FT4");
+}
 }  // namespace
 
 int main() {
+  verifyFt2();
   verifyFt8();
   verifyFt4();
   require(shdigi::ftx::generateWaveform(

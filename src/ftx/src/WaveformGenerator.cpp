@@ -61,9 +61,10 @@ Waveform ft8Waveform(const std::span<const std::uint8_t> tones,
   return result;
 }
 
-Waveform ft4Waveform(const std::span<const std::uint8_t> tones,
+// FT4 (576 samples per symbol) and FT2 (288): same frame and shaping.
+Waveform ft4Waveform(const DigitalMode mode, const std::span<const std::uint8_t> tones,
                      const double baseFrequency, const double amplitude) {
-  constexpr std::size_t symbolSamples = 576;
+  const std::size_t symbolSamples = mode == DigitalMode::ft2 ? 288 : 576;
   constexpr std::size_t dataSymbols = 103;
   constexpr std::size_t totalSymbols = dataSymbols + 2;
   if (tones.size() != dataSymbols ||
@@ -76,7 +77,7 @@ Waveform ft4Waveform(const std::span<const std::uint8_t> tones,
     for (std::size_t index = 0; index < pulse.size(); ++index)
       delta[symbol * symbolSamples + index] +=
           peak * pulse[index] * tones[symbol];
-  Waveform result{.mode = DigitalMode::ft4,
+  Waveform result{.mode = mode,
                   .samples = std::vector<float>(totalSymbols * symbolSamples)};
   const double carrier = twoPi * baseFrequency / sampleRate;
   double phase = 0.0;
@@ -102,8 +103,8 @@ Waveform generateWaveform(const DigitalMode mode,
                           const double amplitude) {
   if (baseFrequencyHz < 200.0 || baseFrequencyHz > 2950.0 ||
       amplitude <= 0.0 || amplitude > 0.95) return {};
-  return mode == DigitalMode::ft4
-      ? ft4Waveform(tones, baseFrequencyHz, amplitude)
+  return isFt4Family(mode)
+      ? ft4Waveform(mode, tones, baseFrequencyHz, amplitude)
       : ft8Waveform(tones, baseFrequencyHz, amplitude);
 }
 

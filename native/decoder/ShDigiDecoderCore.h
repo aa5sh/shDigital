@@ -25,6 +25,8 @@ extern "C" {
 #define SHDIGI_DECODER_ABI_VERSION 1u
 
 typedef enum ShDigiDecoderMode {
+  /* FT2: FT4 at twice the symbol rate (288 samples per symbol). */
+  SHDIGI_DECODER_MODE_FT2 = 2,
   SHDIGI_DECODER_MODE_FT4 = 4,
   SHDIGI_DECODER_MODE_FT8 = 8
 } ShDigiDecoderMode;

@@ -26,6 +26,14 @@ PcmWindowAccumulator::PcmWindowAccumulator(ReceiverId receiver,
 
 PcmWindowAccumulator::ModeTiming PcmWindowAccumulator::timing(
     const DigitalMode mode) {
+  // FT2: 3.75 s slots; the 2.52 s frame (after 0.3 s lead) ends by 2.82 s,
+  // so decode at 3.0 s to leave time to answer in the next slot.
+  if (mode == DigitalMode::ft2) {
+    return {.slotNanoseconds = 3'750'000'000,
+            .windowSamples = 45'000,
+            .minimumCapturedSamples = 30'240,
+            .earlyReadySamples = 36'000};
+  }
   if (mode == DigitalMode::ft4) {
     return {.slotNanoseconds = 7'500'000'000,
             .windowSamples = 90'000,

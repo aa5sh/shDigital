@@ -93,10 +93,12 @@ static int shdigi_mode_definition(
     definition->frame_symbol_count = 79u;
     return 1;
   }
-  if (mode == SHDIGI_DECODER_MODE_FT4) {
-    definition->symbol_samples = 576u;
+  if (mode == SHDIGI_DECODER_MODE_FT4 || mode == SHDIGI_DECODER_MODE_FT2) {
+    /* FT2 keeps FT4's frame, sync, LDPC and scrambling; only the symbol
+       length (and so the tone spacing) halves. */
+    definition->symbol_samples = mode == SHDIGI_DECODER_MODE_FT2 ? 288u : 576u;
     definition->tone_count = 4u;
-    definition->tone_spacing_hz = 12000.0f / 576.0f;
+    definition->tone_spacing_hz = 12000.0f / (float)definition->symbol_samples;
     definition->sync_positions = k_ft4_sync_positions;
     definition->sync_tones = k_ft4_sync_tones;
     definition->sync_symbol_count = 16u;
@@ -133,7 +135,7 @@ static int shdigi_is_data_symbol(
   if (shdigi_is_sync_symbol(definition, symbol_index)) {
     return 0;
   }
-  if (definition->mode == SHDIGI_DECODER_MODE_FT4 &&
+  if (definition->mode != SHDIGI_DECODER_MODE_FT8 &&
       (symbol_index == 0u ||
        symbol_index + 1u == definition->frame_symbol_count)) {
     return 0;
@@ -1871,7 +1873,7 @@ static int32_t shdigi_decoder_search_f32_internal(
        peaks cannot hide later candidates that refine well.  FT4 refinement is
        shorter and needs the wider pool to avoid threshold-dependent results. */
     const uint32_t refinement_factor =
-        definition.mode == SHDIGI_DECODER_MODE_FT4 ? 4u : 2u;
+        definition.mode != SHDIGI_DECODER_MODE_FT8 ? 4u : 2u;
     const uint32_t bounded_refinement_candidate_limit =
         refinement_candidate_limit > 0u &&
                 refinement_candidate_limit < output_limit
@@ -4142,7 +4144,8 @@ int32_t shdigi_decoder_unpack_message(
   if (message_bits == NULL || message_bit_count != 91u) {
     return result->status;
   }
-  if (mode != SHDIGI_DECODER_MODE_FT8 && mode != SHDIGI_DECODER_MODE_FT4) {
+  if (mode != SHDIGI_DECODER_MODE_FT8 && mode != SHDIGI_DECODER_MODE_FT4 &&
+      mode != SHDIGI_DECODER_MODE_FT2) {
     result->status = SHDIGI_DECODER_UNSUPPORTED_MODE;
     return result->status;
   }
@@ -4153,11 +4156,11 @@ int32_t shdigi_decoder_unpack_message(
   }
   for (index = 0u; index < 77u; ++index) {
     payload[index] = message_bits[index];
-    if (mode == SHDIGI_DECODER_MODE_FT4) {
+    if (mode != SHDIGI_DECODER_MODE_FT8) {
       payload[index] ^= ft4_whitening[index];
     }
   }
-  if (mode == SHDIGI_DECODER_MODE_FT4) {
+  if (mode != SHDIGI_DECODER_MODE_FT8) {
     result->flags |= SHDIGI_MESSAGE_FT4_DESCRAMBLED;
   }
   c28a = shdigi_payload_uint(payload, 0u, 28u);

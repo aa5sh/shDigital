@@ -86,7 +86,7 @@ if(TARGET shdigi_decoder)
 
   add_executable(shdigi_ftx_waveform_tests ftx/WaveformGeneratorTests.cpp)
   target_link_libraries(shdigi_ftx_waveform_tests PRIVATE
-    shdigi_ftx ShDigiDecoderCore)
+    shdigi_ftx shdigi_decoder ShDigiDecoderCore)
   add_test(NAME shdigi_ftx_waveform_tests COMMAND shdigi_ftx_waveform_tests)
 
   add_executable(shdigi_decoder_wrapper_tests decoder/DecoderWrapperTests.cpp)

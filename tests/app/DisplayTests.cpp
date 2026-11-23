@@ -992,6 +992,10 @@ class DisplayTests : public QObject {
     QVERIFY(!AppController::defaultDialFrequency(0, DigitalMode::ft4));
     QVERIFY(!AppController::defaultDialFrequency(8'000'000, DigitalMode::ft4));
     QVERIFY(!AppController::defaultDialFrequency(5'357'000, DigitalMode::ft4));
+    QCOMPARE(AppController::defaultDialFrequency(14'074'000, DigitalMode::ft2).value(), 14'084'000ULL);
+    QCOMPARE(AppController::defaultDialFrequency(7'074'000, DigitalMode::ft2).value(), 7'062'000ULL);
+    QCOMPARE(AppController::digitalMode(QStringLiteral("FT2")), DigitalMode::ft2);
+    QCOMPARE(AppController::modeName(DigitalMode::ft2), QStringLiteral("FT2"));
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());

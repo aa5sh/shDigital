@@ -67,6 +67,21 @@ int main() {
   require(sequencer.nanosecondsUntilTransition(7'600'000'000LL) ==
               5'240'000'000LL,
           "FT4 dry-run duration must include the WSJT-X 300 ms start delay");
+  // FT2: 3.75 s slots, 0.3 s lead plus 2.52 s of signal.
+  auto ft2Route = previewRoute;
+  ft2Route.mode = shdigi::DigitalMode::ft2;
+  sequencer.reset();
+  require(sequencer.arm(4'000'000'000LL, ft2Route, "K1ABC AA5SH -09", 0) &&
+              sequencer.plan()->slotStartEpochNanoseconds == 7'500'000'000LL &&
+              sequencer.plan()->transmitDurationNanoseconds == 2'820'000'000LL,
+          "FT2 must wait for the next even 3.75 s slot and last 2.82 s");
+  require(shdigi::slotNanoseconds(shdigi::DigitalMode::ft2) == 3'750'000'000LL &&
+              shdigi::isFt4Family(shdigi::DigitalMode::ft2) &&
+              !shdigi::isFt4Family(shdigi::DigitalMode::ft8),
+          "FT2 is an FT4-family mode with 3.75 s slots");
+  require(shdigi::amateurEmissionAllowed(14'084'000, 1'500, shdigi::DigitalMode::ft2) &&
+              !shdigi::amateurEmissionAllowed(14'348'000, 1'900, shdigi::DigitalMode::ft2),
+          "the 167 Hz FT2 emission must stay inside the band");
   sequencer.reset();
   require(sequencer.arm(46'000'000'000LL, previewRoute,
                         "K1ABC AA5SH -09", 1),

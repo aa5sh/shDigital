@@ -46,9 +46,12 @@ RadioControlPlan AdapterDescriptor::tuneReceiver(
   const auto command = frequencyCommand(vfo, frequencyHz);
   if (command.empty())
     return {.error = "Invalid K4 receiver or frequency"};
-  return {.commands = {command, vfo == 'A' ? "MD6;" : "MD$6;"},
+  // MD6 restores the last DATA sub-mode (FSK D after RTTY); FT8/FT4 need
+  // DATA A, so select it explicitly (DT0, valid once in DATA).
+  return {.commands = {command, vfo == 'A' ? "MD6;" : "MD$6;", vfo == 'A' ? "DT0;" : "DT$0;"},
           .confirmationQueries = {vfo == 'A' ? "FA;" : "FB;",
-                                  vfo == 'A' ? "MD;" : "MD$;"}};
+                                  vfo == 'A' ? "MD;" : "MD$;",
+                                  vfo == 'A' ? "DT;" : "DT$;"}};
 }
 
 const AdapterDescriptor& adapterDescriptor() {

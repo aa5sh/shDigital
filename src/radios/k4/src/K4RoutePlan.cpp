@@ -46,7 +46,9 @@ RoutePlan buildRoutePlan(const RouteSnapshot& snapshot,
       plan.restoreCommands.push_back(frequencyCommand('A', snapshot.mainFrequencyHz));
     }
     if (snapshot.mainMode != 6) {
+      // DATA A: MD6 alone restores the last sub-mode, e.g. FSK D.
       plan.prepareCommands.push_back("MD6;");
+      plan.prepareCommands.push_back("DT0;");
       plan.restoreCommands.push_back("MD" + std::to_string(snapshot.mainMode) + ";");
     }
     if (snapshot.split) {
@@ -61,6 +63,7 @@ RoutePlan buildRoutePlan(const RouteSnapshot& snapshot,
     }
     if (snapshot.subMode != 6) {
       plan.prepareCommands.push_back("MD$6;");
+      plan.prepareCommands.push_back("DT$0;");
       plan.restoreCommands.push_back("MD$" + std::to_string(snapshot.subMode) + ";");
     }
     if (!snapshot.split) {
@@ -73,9 +76,11 @@ RoutePlan buildRoutePlan(const RouteSnapshot& snapshot,
 }
 
 bool isRouteOnlyCatCommand(const std::string_view command) {
+  // DT0/DT$0 select DATA A only; no other data sub-mode is allowed here.
   if (command == "FA;" || command == "FB;" || command == "MD;" ||
       command == "MD$;" || command == "FT;" || command == "FT0;" ||
-      command == "FT1;") return true;
+      command == "FT1;" || command == "DT;" || command == "DT$;" ||
+      command == "DT0;" || command == "DT$0;") return true;
   const bool terminated = !command.empty() && command.back() == ';';
   if (!terminated) return false;
   if ((command.starts_with("FA") || command.starts_with("FB")) &&

@@ -60,7 +60,7 @@ int main() {
   const auto routePlan = adapter.buildRoutePlan(snapshot, subRoute);
   require(routePlan.succeeded() &&
               routePlan.prepareCommands == std::vector<std::string>{
-                  "FB00014080000;", "MD$6;", "FT1;"} &&
+                  "FB00014080000;", "MD$6;", "DT$0;", "FT1;"} &&
               routePlan.confirmationQueries == std::vector<std::string>{
                   "FB;", "MD$;", "FT;"},
           "Sub route preparation must tune B, select DATA, and enable split");
@@ -88,15 +88,17 @@ int main() {
   const auto tuneSub = adapter.tuneReceiver("sub", 7'074'000);
   require(tuneMain.succeeded() &&
               tuneMain.commands ==
-                  std::vector<std::string>{"FA00014074000;", "MD6;"} &&
+                  std::vector<std::string>{"FA00014074000;", "MD6;", "DT0;"} &&
               tuneMain.confirmationQueries ==
-                  std::vector<std::string>{"FA;", "MD;"} &&
+                  std::vector<std::string>{"FA;", "MD;", "DT;"} &&
               tuneSub.succeeded() &&
               tuneSub.commands ==
-                  std::vector<std::string>{"FB00007074000;", "MD$6;"} &&
+                  std::vector<std::string>{"FB00007074000;", "MD$6;", "DT$0;"} &&
               !adapter.tuneReceiver("missing", 14'074'000).succeeded(),
           "adapter receiver tuning must hide K4 VFO command details");
   require(shdigi::k4::isRouteOnlyCatCommand("FB00014080000;") &&
+              shdigi::k4::isRouteOnlyCatCommand("DT0;") &&
+              !shdigi::k4::isRouteOnlyCatCommand("DT2;") &&
               !shdigi::k4::isRouteOnlyCatCommand("TQ1;") &&
               !shdigi::k4::isRouteOnlyCatCommand("TX;"),
           "route CAT allowlist must reject every PTT spelling");

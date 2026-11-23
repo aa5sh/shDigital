@@ -397,7 +397,7 @@ ApplicationWindow {
 
         KeyboardQsoBar { mode: "CW"; Layout.fillWidth: true }
         MacroBar { mode: "CW"; visible: cwPanel.transmitControls; Layout.fillWidth: true }
-        CwSendBar { visible: cwPanel.transmitControls; Layout.fillWidth: true }
+        KeyboardSendBar { mode: "CW"; visible: cwPanel.transmitControls; Layout.fillWidth: true }
 
         Repeater {
             // F1-F8 send the CW macros; Esc stops. Active while this panel shows.
@@ -516,7 +516,8 @@ ApplicationWindow {
     component MacroBar: Rectangle {
         id: macroBar
         required property string mode
-        readonly property bool canSend: mode === "CW" && appController.cwTransmitStatus.length === 0
+        readonly property bool canSend: (mode === "CW" ? appController.cwTransmitStatus
+                                                       : appController.rttyTransmitStatus).length === 0
         readonly property var macros: mode === "CW" ? appController.keyboard.cwMacros : appController.keyboard.rttyMacros
         implicitHeight: macroFlow.implicitHeight + 8
         color: "#131a22"
@@ -535,10 +536,10 @@ ApplicationWindow {
                     width: 92
                     text: "F" + (index + 1) + " " + (modelData.label || "—")
                     enabled: macroBar.canSend && modelData.text.length > 0
-                    onClicked: appController.sendCwMacro(index)
+                    onClicked: macroBar.mode === "CW" ? appController.sendCwMacro(index)
+                                                      : appController.sendRttyMacro(index)
                     ToolTip.visible: hovered
-                    ToolTip.text: (modelData.text || "Empty: use Edit to define it")
-                                  + (macroBar.mode === "RTTY" ? "\n(RTTY transmit is not available yet)" : "")
+                    ToolTip.text: modelData.text || "Empty: use Edit to define it"
                 }
             }
             Button {
@@ -548,8 +549,14 @@ ApplicationWindow {
         }
     }
 
-    // CW type-ahead, speed, stop, and why sending is not possible right now.
-    component CwSendBar: Rectangle {
+    // Type-ahead, CW speed, stop, and why sending is not possible right now.
+    component KeyboardSendBar: Rectangle {
+        id: sendBar
+        required property string mode
+        readonly property bool cw: mode === "CW"
+        readonly property string status: cw ? appController.cwTransmitStatus : appController.rttyTransmitStatus
+        readonly property bool sending: cw ? appController.cwTransmitting : appController.rttyTransmitting
+        readonly property string prefix: mode.toLowerCase()
         implicitHeight: sendColumn.implicitHeight + 8
         color: "#131a22"
         ColumnLayout {
@@ -563,16 +570,19 @@ ApplicationWindow {
                 spacing: 6
                 TextField {
                     id: typeAhead
-                    objectName: "cwTypeAhead"
+                    objectName: sendBar.prefix + "TypeAhead"
                     Layout.fillWidth: true
-                    placeholderText: "Type CW and press Enter to send  ·  <AR> <SK> <BT> <KN> for prosigns"
+                    placeholderText: sendBar.cw
+                        ? "Type CW and press Enter to send  ·  <AR> <SK> <BT> <KN> for prosigns"
+                        : "Type RTTY and press Enter to send"
                     font.family: fixedFontFamily
                     font.capitalization: Font.AllUppercase
-                    enabled: appController.cwTransmitStatus.length === 0
-                    onAccepted: if (appController.sendCwText(text)) clear()
+                    enabled: sendBar.status.length === 0
+                    onAccepted: if (sendBar.cw ? appController.sendCwText(text) : appController.sendRttyText(text)) clear()
                 }
                 SpinBox {
                     objectName: "cwSpeed"
+                    visible: sendBar.cw
                     from: 5; to: 60
                     editable: true
                     value: appController.keyboard.cwSpeed
@@ -583,30 +593,32 @@ ApplicationWindow {
                     ToolTip.text: "Keyer speed for text sent from here"
                 }
                 Button {
-                    objectName: "cwStop"
+                    objectName: sendBar.prefix + "Stop"
                     text: "Stop"
-                    enabled: appController.cwTransmitting
-                    onClicked: appController.stopCw()
-                    palette.button: appController.cwTransmitting ? "#a23c43" : "#2a3440"
+                    enabled: sendBar.sending
+                    onClicked: sendBar.cw ? appController.stopCw() : appController.stopRtty()
+                    palette.button: sendBar.sending ? "#a23c43" : "#2a3440"
                     ToolTip.visible: hovered
-                    ToolTip.text: "Stop sending (Esc). HALT TX also stops CW."
+                    ToolTip.text: "Stop sending (Esc). HALT TX also stops " + sendBar.mode + "."
                 }
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: appController.cwTransmitStatus.length > 0 || appController.cwTransmitting
+                visible: sendBar.status.length > 0 || sendBar.sending
                 Label {
                     Layout.fillWidth: true
-                    text: appController.cwTransmitting ? "Sending…" : appController.cwTransmitStatus
-                    color: appController.cwTransmitting ? "#ff8a8f" : "#ffd166"
+                    text: sendBar.sending ? "Sending…" : sendBar.status
+                    color: sendBar.sending ? "#ff8a8f" : "#ffd166"
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
                 }
                 Button {
-                    objectName: "setRadioCw"
-                    text: "Set radio to CW"
-                    visible: appController.connected && appController.cwKeyerAvailable && !appController.radioInCwMode
-                    onClicked: appController.setRadioCwMode()
+                    objectName: sendBar.cw ? "setRadioCw" : "setRadioRtty"
+                    text: sendBar.cw ? "Set radio to CW" : "Set radio to " + appController.rttyRadioModeLabel
+                    visible: appController.connected && (sendBar.cw
+                        ? appController.cwKeyerAvailable && !appController.radioInCwMode
+                        : appController.rttyTransmitAvailable && !appController.radioInRttyTxMode)
+                    onClicked: sendBar.cw ? appController.setRadioCwMode() : appController.setRadioRttyMode()
                 }
             }
         }
@@ -694,6 +706,8 @@ ApplicationWindow {
         id: rttyPanel
         required property var rtty
         required property string receiverName
+        // RTTY is sent on VFO A, so only the Main pane has the transmit controls.
+        property bool transmitControls: false
         spacing: 0
 
         Rectangle {
@@ -764,12 +778,18 @@ ApplicationWindow {
                     HoverHandler { id: qualityHover }
                 }
                 Label {
+                    objectName: "rttyStatus"
                     Layout.fillWidth: true
                     Layout.minimumWidth: Math.min(implicitWidth, 80)
-                    text: rttyPanel.rtty.status
+                    // The radio's own RTTY tones, when it is in its RTTY mode.
+                    text: rttyPanel.rtty.status + (appController.radioToneNote.length > 0
+                          ? "  ·  " + appController.radioToneNote : "")
                     color: "#8f9cac"
                     font.pixelSize: 11
                     elide: Text.ElideRight
+                    ToolTip.visible: rttyStatusHover.hovered && truncated
+                    ToolTip.text: text
+                    HoverHandler { id: rttyStatusHover }
                 }
                 ToolButton {
                     text: "⧉"
@@ -798,7 +818,27 @@ ApplicationWindow {
         }
 
         KeyboardQsoBar { mode: "RTTY"; Layout.fillWidth: true }
-        MacroBar { mode: "RTTY"; Layout.fillWidth: true }
+        MacroBar { mode: "RTTY"; visible: rttyPanel.transmitControls; Layout.fillWidth: true }
+        KeyboardSendBar { mode: "RTTY"; visible: rttyPanel.transmitControls; Layout.fillWidth: true }
+
+        Repeater {
+            // F1-F8 send the RTTY macros; Esc stops. Active while this panel shows.
+            model: rttyPanel.transmitControls && rttyPanel.visible ? 8 : 0
+            delegate: Item {
+                required property int index
+                Shortcut {
+                    sequence: "F" + (index + 1)
+                    context: Qt.ApplicationShortcut
+                    onActivated: appController.sendRttyMacro(index)
+                }
+            }
+        }
+        Shortcut {
+            sequence: "Esc"
+            enabled: rttyPanel.transmitControls && rttyPanel.visible && appController.rttyTransmitting
+            context: Qt.ApplicationShortcut
+            onActivated: appController.stopRtty()
+        }
     }
 
     component ReceiverPane: Frame {
@@ -1187,6 +1227,7 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 rtty: receiverPane.rtty
                 receiverName: receiverPane.receiverName
+                transmitControls: receiverPane.mainReceiver
             }
 
             ListView {

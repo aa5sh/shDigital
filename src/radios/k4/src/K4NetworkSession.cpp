@@ -51,6 +51,7 @@ NetworkSession::NetworkSession(QObject* parent) : RadioEventSource(parent) {
     for (const auto command : {"FA;", "FB;", "MD;", "MD$;", "FT;",
                                "TQ;", "PCX;", "TS;", "SM;", "SM$;"})
       sendCat(command);
+    if (telemetryTicks_++ % 5 == 0) pollTextModeSettings();
   });
   connect(&retryTimer_, &QTimer::timeout, this, [this] {
     if (userDisconnect_) return;
@@ -149,6 +150,77 @@ bool NetworkSession::selectCwMode() {
   sendCat("MD3;");
   sendCat("MD;");
   return true;
+}
+
+// K4 Programmer's Reference / Operating Manual: KY also sends text in FSK D
+// through the K4's own encoder; "|" (EOT) ends the transmission instead of
+// the usual 4 s of idle. MD6 is DATA; DT2 its FSK D sub-mode, DT0 DATA A;
+// DR0/DR1 select 45/75 baud for AFSK/FSK.
+bool NetworkSession::sendRttyText(const std::string_view text) {
+  if (state_ != State::ready || !k4::rttyTextAllowed(text)) return false;
+  sendCat("KY " + std::string(text) + ";");
+  return true;
+}
+
+bool NetworkSession::stopRtty() {
+  if (state_ != State::ready) return false;
+  sendCat("RX;");
+  return true;
+}
+
+bool NetworkSession::endRttyTransmit() {
+  if (state_ != State::ready) return false;
+  sendCat("RX;");
+  return true;
+}
+
+bool NetworkSession::setRttyBaud(const double baud) {
+  if (state_ != State::ready) return false;
+  if (std::abs(baud - 45.45) < 0.1) sendCat("DR0;");
+  else if (std::abs(baud - 75.0) < 0.1) sendCat("DR1;");
+  else return false;
+  return true;
+}
+
+bool NetworkSession::selectRttyMode(const bool fsk) {
+  if (state_ != State::ready) return false;
+  if (fsk) {
+    sendCat("MD6;");
+    sendCat("DT2;");
+  } else {
+    sendCat("DT0;");
+  }
+  sendCat("MD;");
+  sendCat("DT;");
+  return true;
+}
+
+void NetworkSession::pollTextModeSettings() {
+  sendCat("CW;");
+  sendCat("DT;");
+  sendCat("ME0085;");
+  if (!markDefinitionRequested_) {
+    markDefinitionRequested_ = true;
+    sendCat("MEDF0085;");
+  }
+}
+
+void NetworkSession::publishRttyTones() {
+  RadioTelemetryUpdate update;
+  const bool dataMode = mainMode_ && (*mainMode_ == 6 || *mainMode_ == 9);
+  const bool rtty = dataMode && dataSubMode_ && (*dataSubMode_ == 1 || *dataSubMode_ == 2);
+  update.rttyRadioMode = rtty;
+  if (dataSubMode_) update.mainDataSubMode = *dataSubMode_;
+  if (markMenuValue_) {
+    if (const auto mark = k4::markToneFromMenu(*markMenuValue_, markTones_)) {
+      update.rttyMarkHz = *mark;
+      update.rttyShiftHz = 170;
+      // Operating Manual: space is 170 Hz higher in pitch (LSB is normal);
+      // DATA REV is taken to swap them.
+      update.rttySpaceAboveMark = !mainMode_ || *mainMode_ != 9;
+    }
+  }
+  emit telemetryUpdated(update);
 }
 
 bool NetworkSession::sendRouteCat(const std::string_view command) {
@@ -392,6 +464,9 @@ void NetworkSession::processPayload(const Bytes& payload) {
     setState(State::initializing);
     sendInitialization();
     keepaliveTimer_.start();
+    telemetryTicks_ = 0;
+    mainMode_.reset(); dataSubMode_.reset(); markMenuValue_.reset();
+    markTones_.clear(); markDefinitionRequested_ = false;
     safetyTelemetryTimer_.start();
     setState(State::ready);
     emit ready();
@@ -481,8 +556,35 @@ void NetworkSession::publishTelemetry(const QString& response) {
     bool ok = false;
     const auto mode = value.toInt(&ok);
     if (!ok) return;
-    if (command == QStringLiteral("MD")) update.mainMode = mode;
-    else update.subMode = mode;
+    if (command == QStringLiteral("MD")) {
+      update.mainMode = mode;
+      if (mainMode_ != mode) { mainMode_ = mode; publishRttyTones(); }
+    } else {
+      update.subMode = mode;
+    }
+  } else if (command == QStringLiteral("CW")) {
+    bool ok = false;
+    const auto tens = value.toInt(&ok);
+    if (!ok || tens < 25 || tens > 95) return;
+    update.cwPitchHz = tens * 10;
+  } else if (command == QStringLiteral("DT")) {
+    bool ok = false;
+    const auto sub = value.toInt(&ok);
+    if (!ok || sub < 0 || sub > 3) return;
+    dataSubMode_ = sub;
+    publishRttyTones();
+    return;
+  } else if (command == QStringLiteral("ME0085")) {
+    bool ok = false;
+    const auto number = value.startsWith(QLatin1Char('.')) ? value.mid(1).toInt(&ok) : value.toInt(&ok);
+    if (!ok) return;
+    markMenuValue_ = number;
+    publishRttyTones();
+    return;
+  } else if (command == QStringLiteral("MEDF0085")) {
+    markTones_ = k4::tonesFromMenuDefinition(value.toStdString());
+    publishRttyTones();
+    return;
   } else if (command == QStringLiteral("FT")) {
     update.splitEnabled = value == QStringLiteral("1");
   } else if (command == QStringLiteral("TQ") || command == QStringLiteral("TQX")) {

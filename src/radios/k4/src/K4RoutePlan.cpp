@@ -2,6 +2,9 @@
 #include "shdigi/radios/k4/K4RoutePlan.hpp"
 
 #include <array>
+#include <optional>
+#include <string_view>
+#include <vector>
 #include <cstdio>
 
 namespace shdigi::k4 {
@@ -83,6 +86,42 @@ bool isRouteOnlyCatCommand(const std::string_view command) {
   if (command.starts_with("MD") && command.size() == 4)
     return command[2] >= '0' && command[2] <= '9';
   return false;
+}
+
+// KY in FSK D (Programmer's Reference): no prosign or control characters;
+// "|" (EOT) only at the end.
+bool rttyTextAllowed(const std::string_view text) {
+  if (text.empty() || text.size() > 60) return false;
+  static constexpr std::string_view extra = " .,/?-':$&#\");";
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    const bool alnum = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    if (c == '|' && i + 1 == text.size()) continue;
+    if (!alnum && extra.find(c) == std::string_view::npos) return false;
+  }
+  return true;
+}
+
+std::vector<int> tonesFromMenuDefinition(const std::string_view definition) {
+  // The definition's format is not documented; take the audio tones it lists.
+  std::vector<int> tones;
+  std::size_t i = 0;
+  while (i < definition.size()) {
+    if (definition[i] < '0' || definition[i] > '9') { ++i; continue; }
+    std::size_t j = i;
+    int value = 0;
+    while (j < definition.size() && definition[j] >= '0' && definition[j] <= '9' && j - i < 6)
+      value = value * 10 + (definition[j++] - '0');
+    if (value >= 300 && value <= 3000) tones.push_back(value);
+    i = j;
+  }
+  return tones;
+}
+
+std::optional<int> markToneFromMenu(const int value, const std::vector<int>& tones) {
+  if (value >= 300 && value <= 3000) return value;
+  if (tones.size() == 8 && value >= 0 && value < 8) return tones[static_cast<std::size_t>(value)];
+  return std::nullopt;
 }
 
 }  // namespace shdigi::k4

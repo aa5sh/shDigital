@@ -3,6 +3,7 @@
 
 #include "shdigi/core/CwKeying.hpp"
 #include "shdigi/core/MacroExpander.hpp"
+#include "shdigi/rtty/RttyModulator.hpp"
 
 #include "shdigi/radios/k4/K4Adapter.hpp"
 #include "shdigi/radios/k4/K4SessionFactory.hpp"
@@ -219,12 +220,27 @@ AppController::AppController(QObject* parent, const QString& databasePath,
     errorText_ = reason;
     emit errorTextChanged();
   });
+  for (const auto signal : {&AppController::connectionStateChanged, &AppController::radioStateChanged,
+                            &AppController::textModeChanged, &AppController::txWorkflowChanged,
+                            &AppController::qsoMessagePlanChanged, &AppController::cwTxChanged})
+    connect(this, signal, this, &AppController::rttyTxChanged);
+  connect(&rttyKeyerTx_, &RttyKeyerTransmitter::sendingChanged, this, &AppController::rttyTxChanged);
+  connect(&rttyKeyerTx_, &RttyKeyerTransmitter::failed, this, [this](const QString& reason) {
+    errorText_ = reason;
+    emit errorTextChanged();
+  });
 
   bindRadioSession();
 }
 
 void AppController::bindRadioSession() {
   cwTx_.setKeyer(dynamic_cast<shdigi::IRadioCwKeyer*>(radioSession_.get()));
+  rttyKeyerTx_.setKeyer(dynamic_cast<shdigi::IRadioRttyKeyer*>(radioSession_.get()));
+  rttyAfskQueue_.clear();
+  k4FskSelected_ = false;
+  radioCwPitchHz_.reset(); radioRttyMarkHz_.reset(); radioRttyShiftHz_.reset();
+  k4DataSubMode_.reset(); radioRttyMode_.reset(); radioRttySpaceAboveMark_.reset();
+  appliedRttyTones_.clear(); radioToneNote_.clear();
   emit cwTxChanged();
   connect(radioSession_.get(), &shdigi::RadioEventSource::connectionStateChanged, this,
           [this](const auto state) {
@@ -1233,11 +1249,23 @@ void AppController::applyTextMode(const bool mainReceiver, const TextMode mode) 
   auto& rtty = mainReceiver ? mainRtty_ : subRtty_;
   pipeline_->setSlotDecodeEnabled(mainReceiver, mode == TextMode::none);
   const bool changed = current != mode;
-  // Each CW session starts with a wide automatic tone search.
-  if (changed && mode == TextMode::cw) cw.setPitchCenter(0);
+  // Each CW session starts at the radio's CW pitch when it reports one,
+  // otherwise with a wide automatic tone search.
+  if (changed && mode == TextMode::cw)
+    cw.setPitchCenter(radioCwPitchHz_.value_or(0));
+  const bool leftRtty = changed && mainReceiver && current == TextMode::rtty;
   current = mode;
   cw.setActive(mode == TextMode::cw);
   rtty.setActive(mode == TextMode::rtty);
+  if (changed && mainReceiver && mode == TextMode::rtty) applyRadioRttyTones(true);
+  if (leftRtty) {
+    rttyAfskQueue_.clear();
+    rttyKeyerTx_.stop();
+    // Put the K4 back to DATA A for FT8 if this app chose FSK D.
+    if (k4FskSelected_ && rttyKeyerTx_.keyer() && connected())
+      static_cast<void>(rttyKeyerTx_.keyer()->selectRttyMode(false));
+    k4FskSelected_ = false;
+  }
   if (changed) emit textModeChanged();
 }
 
@@ -1294,8 +1322,12 @@ bool AppController::sendCwText(const QString& text) {
   return true;
 }
 
-bool AppController::sendCwMacro(const int index) {
-  const auto macro = keyboard_.macroText(QStringLiteral("CW"), index);
+bool AppController::sendCwMacro(const int index) { return sendKeyboardMacro(QStringLiteral("CW"), index); }
+
+bool AppController::sendRttyMacro(const int index) { return sendKeyboardMacro(QStringLiteral("RTTY"), index); }
+
+bool AppController::sendKeyboardMacro(const QString& mode, const int index) {
+  const auto macro = keyboard_.macroText(mode, index);
   if (macro.trimmed().isEmpty()) {
     errorText_ = QStringLiteral("F%1 has no text. Edit the macros to define it.").arg(index + 1);
     emit errorTextChanged();
@@ -1318,11 +1350,12 @@ bool AppController::sendCwMacro(const int index) {
     emit errorTextChanged();
     return false;
   }
-  if (!sendCwText(QString::fromStdString(expansion.text))) return false;
+  const auto text = QString::fromStdString(expansion.text);
+  if (!(mode == QStringLiteral("RTTY") ? sendRttyText(text) : sendCwText(text))) return false;
   if (macro.contains(QStringLiteral("{NR}"), Qt::CaseInsensitive) ||
       macro.contains(QStringLiteral("{CUTNR}"), Qt::CaseInsensitive))
     keyboard_.noteSerialSent();
-  if (expansion.logQso) logKeyboardQso(QStringLiteral("CW"));
+  if (expansion.logQso) logKeyboardQso(mode);
   return true;
 }
 
@@ -1342,6 +1375,220 @@ void AppController::setRadioCwMode() {
   emit errorTextChanged();
 }
 
+bool AppController::rttyTransmitting() const {
+  return rttyKeyerTx_.sending() || (waveformTransmission_ && waveformTransmission_->keyboard) ||
+      !rttyAfskQueue_.isEmpty();
+}
+
+bool AppController::rttyTransmitAvailable() const {
+  // The K4's own encoder, or AFSK through a radio's waveform transport.
+  const auto* tx = dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get());
+  return rttyKeyerTx_.keyer() != nullptr || (tx && tx->waveformTransmitAvailable());
+}
+
+QString AppController::rttyRadioModeLabel() const {
+  if (rttyKeyerTx_.keyer()) return QStringLiteral("DATA / FSK D");
+  if (radioAdapter_->id() == "icom.ic705") return QStringLiteral("USB-D");
+  return QStringLiteral("DATA-U");
+}
+
+bool AppController::radioInRttyTxMode() const {
+  // K4: DATA (or DATA REV) with the FSK D sub-mode. AFSK radios: the same
+  // data mode FT8 uses, not the radio's own RTTY mode.
+  if (rttyKeyerTx_.keyer())
+    return (mainModeValue_ == 6 || mainModeValue_ == 9) && k4DataSubMode_ == 2;
+  if (radioAdapter_->id() == "icom.ic705")
+    return mainModeValue_ == 6 && !radioRttyMode_.value_or(false);
+  return mainModeValue_ == 12;
+}
+
+QString AppController::rttyTransmitStatus() const {
+  if (!connected()) return QStringLiteral("Connect to the radio to send RTTY.");
+  if (!rttyTransmitAvailable()) return QStringLiteral("This radio connection cannot send RTTY.");
+  if (mainTextMode_ != TextMode::rtty) return QStringLiteral("Switch Main to RTTY to send.");
+  // An RTTY transmission in progress is fine: typed text queues behind it.
+  const bool keyboardWaveform = waveformTransmission_ && waveformTransmission_->keyboard;
+  if ((!keyboardWaveform && txPreviewRunning()) || automaticQso() ||
+      operatingMode_ != OperatingMode::off)
+    return QStringLiteral("Stop FT8/FT4 transmit before sending RTTY.");
+  if (cwTx_.sending()) return QStringLiteral("Wait for CW to finish.");
+  if (!radioInRttyTxMode())
+    return QStringLiteral("Set the radio to %1 to send RTTY.").arg(rttyRadioModeLabel());
+  if (splitKnown_ && splitEnabled_) return QStringLiteral("Turn split off: RTTY is sent on VFO A.");
+  if (rttyKeyerTx_.keyer() && !rttyKeyerTx_.keyer()->rttyKeyerReady())
+    return QStringLiteral("The radio's RTTY encoder is busy.");
+  return {};
+}
+
+bool AppController::sendRttyText(const QString& text) {
+  if (const auto block = rttyTransmitStatus(); !block.isEmpty()) {
+    errorText_ = block;
+    emit errorTextChanged();
+    return false;
+  }
+  QString shown;
+  if (rttyKeyerTx_.keyer()) {
+    QString error;
+    if (!rttyKeyerTx_.send(text, mainRtty_.baud(), error)) {
+      errorText_ = error;
+      emit errorTextChanged();
+      return false;
+    }
+    shown = RttyKeyerTransmitter::keyerText(text);
+  } else {
+    const auto prepared = QString::fromStdString(shdigi::rtty::prepareRttyText(text.toStdString()));
+    if (prepared.trimmed().isEmpty()) return false;
+    if (waveformTransmission_ && waveformTransmission_->keyboard) {
+      // Sent as the next transmission once this one ends.
+      if (!rttyAfskQueue_.isEmpty() && !rttyAfskQueue_.endsWith(QLatin1Char('\n')))
+        rttyAfskQueue_ += QLatin1Char(' ');
+      rttyAfskQueue_ += prepared;
+      emit rttyTxChanged();
+    } else if (!startRttyWaveform(prepared)) {
+      return false;
+    }
+    shown = prepared;
+  }
+  noteTxProgress();
+  mainRtty_.appendTransmitted(shown.replace(QStringLiteral("\r\n"), QStringLiteral("\n")) +
+                              QLatin1Char(' '));
+  if (!errorText_.isEmpty()) {
+    errorText_.clear();
+    emit errorTextChanged();
+  }
+  emit rttyTxChanged();
+  return true;
+}
+
+bool AppController::startRttyWaveform(const QString& text) {
+  if (waveformTransmission_ || !connected() ||
+      !dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get()) || !transmitSupported())
+    return false;
+  const auto prepared = shdigi::rtty::prepareRttyText(text.toStdString());
+  const double baud = mainRtty_.baud();
+  const double seconds = shdigi::rtty::rttyTextSeconds(prepared, baud) + 0.7;
+  if (seconds * 1e9 > static_cast<double>(shdigi::maximumTransmitNanoseconds(shdigi::DigitalMode::rtty))) {
+    errorText_ = QStringLiteral("That text takes %1 s to send; RTTY transmissions are limited to 60 s.")
+        .arg(seconds, 0, 'f', 0);
+    emit errorTextChanged();
+    return false;
+  }
+  auto safety = txSafetySnapshot();
+  const double center = mainRtty_.center();
+  safety.route.receiver = "main";
+  safety.route.vfoOrSlice = "A";
+  safety.route.dialFrequencyHz = mainFrequencyHz_;
+  safety.route.audioFrequencyHz = static_cast<std::uint32_t>(std::lround(center));
+  safety.route.mode = shdigi::DigitalMode::rtty;
+  safety.routeConfirmed = radioAdapter_->routeMatches(routeSnapshot(), safety.route);
+  safety.payloadReady = !prepared.empty();
+  if (!shdigi::amateurEmissionAllowed(safety.route.dialFrequencyHz,
+                                     safety.route.audioFrequencyHz, safety.route.mode)) {
+    errorText_ = QStringLiteral("Radio TX requires an amateur-band frequency.");
+    emit errorTextChanged();
+    return false;
+  }
+  if (const auto failure = waveformPreflightFailure(safety, false)) {
+    if (!failure->isEmpty()) { errorText_ = *failure; emit errorTextChanged(); }
+    return false;
+  }
+  // Mark is the higher tone unless the receiver is reversed: transmit the
+  // same tones being decoded.
+  const double half = mainRtty_.shift() / 2.0;
+  shdigi::rtty::RttyTxSettings tx;
+  tx.markHz = mainRtty_.reverse() ? center - half : center + half;
+  tx.spaceHz = mainRtty_.reverse() ? center + half : center - half;
+  tx.baud = baud;
+  tx.amplitude = std::min(0.95, shdigi::txAudioGain(txAudioLevelPercent_));
+  auto samples = shdigi::rtty::rttyWaveform(prepared, tx);
+  if (samples.empty()) {
+    errorText_ = QStringLiteral("The RTTY waveform could not be built for these tones.");
+    emit errorTextChanged();
+    return false;
+  }
+  const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+  WaveformTransmission transmission;
+  transmission.plan = {.route = safety.route, .message = QString::fromStdString(prepared).simplified().toStdString(),
+      .slotStartEpochNanoseconds = now + 800'000'000,
+      .transmitDurationNanoseconds = static_cast<qint64>(samples.size()) * 1'000'000'000LL / 12000};
+  transmission.safety = safety;
+  transmission.samples = std::move(samples);
+  transmission.keyboard = true;
+  transmission.epochBaseline = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+  transmission.clock.start();
+  waveformTransmission_ = std::move(transmission);
+  waveformTxStatus_ = QStringLiteral("Radio preparing RTTY transmission");
+  emit txPreviewChanged();
+  emit rttyTxChanged();
+  return true;
+}
+
+void AppController::stopRtty() {
+  rttyAfskQueue_.clear();
+  rttyKeyerTx_.stop();
+  if (waveformTransmission_ && waveformTransmission_->keyboard) cancelTxPreview();
+  emit rttyTxChanged();
+}
+
+void AppController::setRadioRttyMode() {
+  if (!connected() || !rttyTransmitAvailable()) {
+    errorText_ = QStringLiteral("Connect to a radio that can send RTTY first.");
+  } else if (radioTransmitting_ || waveformTransmission_ || txPreviewRunning()) {
+    errorText_ = QStringLiteral("Return to receive before changing mode.");
+  } else if (auto* keyer = rttyKeyerTx_.keyer()) {
+    if (keyer->selectRttyMode(true)) {
+      k4FskSelected_ = true;
+      errorText_.clear();
+    } else {
+      errorText_ = QStringLiteral("The radio did not accept the change to FSK D.");
+    }
+  } else {
+    // Retune to the same dial: the adapter's tune commands select the data
+    // mode FT8 uses (IC-705 USB-D, FTX-1 DATA-U) and report any problem.
+    tuneReceiver(true, QString::number(mainFrequencyHz_));
+    return;
+  }
+  emit errorTextChanged();
+}
+
+void AppController::applyRadioCwPitch(const bool force) {
+  if (!radioCwPitchHz_) return;
+  for (auto* cw : {&mainCw_, &subCw_}) {
+    const bool active = cw == &mainCw_ ? mainTextMode_ == TextMode::cw : subTextMode_ == TextMode::cw;
+    if (active && (force || cw->pitchCenter() != *radioCwPitchHz_)) cw->setPitchCenter(*radioCwPitchHz_);
+  }
+}
+
+void AppController::applyRadioRttyTones(const bool force) {
+  if (mainTextMode_ != TextMode::rtty || !radioRttyMode_.value_or(false) || !radioRttyMarkHz_ ||
+      !radioRttyShiftHz_ || !radioRttySpaceAboveMark_)
+    return;
+  const int mark = *radioRttyMarkHz_, shift = *radioRttyShiftHz_;
+  const bool spaceAbove = *radioRttySpaceAboveMark_;
+  const auto key = QStringLiteral("%1/%2/%3").arg(mark).arg(shift).arg(spaceAbove);
+  if (!force && key == appliedRttyTones_) return;
+  appliedRttyTones_ = key;
+  mainRtty_.setShift(shift);
+  // The demodulator takes mark as the higher tone unless reversed.
+  mainRtty_.setReverse(spaceAbove);
+  mainRtty_.tune(static_cast<int>(std::lround(mark + (spaceAbove ? shift : -shift) / 2.0)), false);
+}
+
+void AppController::updateRadioToneNote() {
+  QString note;
+  if (radioRttyMode_.value_or(false) && radioRttyMarkHz_ && radioRttyShiftHz_)
+    note = QStringLiteral("Radio RTTY: mark %1 Hz, shift %2 Hz").arg(*radioRttyMarkHz_).arg(*radioRttyShiftHz_);
+  else if (radioRttyMode_.value_or(false))
+    note = QStringLiteral("Radio RTTY mode: mark tone not reported; click the signal to tune");
+  if (radioCwPitchHz_) {
+    if (!note.isEmpty()) note += QStringLiteral(" · ");
+    note += QStringLiteral("CW pitch %1 Hz").arg(*radioCwPitchHz_);
+  }
+  if (note == radioToneNote_) return;
+  radioToneNote_ = note;
+  emit rttyTxChanged();
+}
+
 bool AppController::logKeyboardQso(const QString& mode) {
   const auto call = keyboard_.call();
   if (!KeyboardOperator::looksLikeCallsign(call)) {
@@ -1359,8 +1606,11 @@ bool AppController::logKeyboardQso(const QString& mode) {
     emit errorTextChanged();
     return false;
   }
-  // RTTY tones are audio offsets from the dial; CW mode reports the carrier.
-  const auto frequency = rtty
+  // In the radio's own RTTY mode the dial shows the mark frequency; in a
+  // data mode RTTY tones are audio offsets from the dial. CW mode reports
+  // the carrier.
+  const bool radioShowsMark = onMain && radioRttyMode_.value_or(false);
+  const auto frequency = rtty && !radioShowsMark
       ? dial + static_cast<quint64>(std::llround((onMain ? mainRtty_ : subRtty_).center()))
       : dial;
   const auto now = QDateTime::currentMSecsSinceEpoch();
@@ -1651,6 +1901,40 @@ void AppController::startIC705Calibration(int alcLimitPercent, bool autoFind) {
   startWaveformTransmission(true, autoFind);
 }
 
+std::optional<QString> AppController::waveformPreflightFailure(
+    const shdigi::TxSafetySnapshot& safety, const bool calibration) {
+  if (radioAdapter_->id() == "icom.ic705") {
+    const auto* source = dynamic_cast<const shdigi::icom::IC705TxPreflightSource*>(radioSession_.get());
+    if (!source) return QString();
+    const auto actual = source->transmitObservation(safety);
+    const auto failures = shdigi::evaluateTxGuards(actual.safety);
+    if ((calibration && (!actual.safety.powerFresh || exactPowerWatts_ <= 0)) ||
+        !failures.empty() || !actual.networkInputConfirmed ||
+        !actual.feedbackFresh || !std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2 ||
+        !std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) {
+      QStringList reasons;
+      if (calibration && exactPowerWatts_ <= 0) reasons << QStringLiteral("Set RF power above zero");
+      for (auto failure : failures) reasons << QString::fromStdString(shdigi::txGuardFailureText(failure));
+      if (!actual.networkInputConfirmed) reasons << QStringLiteral("DATA input must be WLAN");
+      if (!actual.feedbackFresh) reasons << QStringLiteral("ALC/SWR/forward power stale");
+      if (!std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2) reasons << QStringLiteral("SWR must be at most 2:1");
+      if (!std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) reasons << QStringLiteral("ALC must be at most %1%").arg(ic705AlcLimitPercent_);
+      if (!actual.readbackProblems.empty())
+        reasons << QStringLiteral("Readbacks: ") + QString::fromStdString(actual.readbackProblems);
+      reasons << QStringLiteral("Dial selected %1 Hz / radio %2 Hz")
+          .arg(safety.route.dialFrequencyHz).arg(actual.dialFrequencyHz);
+      return QStringLiteral("Radio TX blocked: ") + reasons.join(QStringLiteral(" · "));
+    }
+  } else {
+    if (calibration) return QString();
+    auto* transport = dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get());
+    if (!transport) return QString();
+    const auto reason = transport->transmitReadiness(safety);
+    if (!reason.empty()) return QString::fromStdString(reason);
+  }
+  return std::nullopt;
+}
+
 void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
   if (waveformTransmission_ || !transmitSupported() || !connected() || routeTestRunning() ||
       (!calibration && (!decodeSelected_ || selectedRxSlotEpochNanoseconds_ <= 0))) return;
@@ -1676,38 +1960,9 @@ void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
     errorText_ = QStringLiteral("Radio TX requires an amateur-band frequency.");
     emit errorTextChanged(); return;
   }
-  if (radioAdapter_->id() == "icom.ic705") {
-    const auto* source = dynamic_cast<const shdigi::icom::IC705TxPreflightSource*>(radioSession_.get());
-    if (!source) return;
-    const auto actual = source->transmitObservation(safety);
-    const auto failures = shdigi::evaluateTxGuards(actual.safety);
-    if ((calibration && (!actual.safety.powerFresh || exactPowerWatts_ <= 0)) ||
-        !failures.empty() || !actual.networkInputConfirmed ||
-        !actual.feedbackFresh || !std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2 ||
-        !std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) {
-      QStringList reasons;
-      if (calibration && exactPowerWatts_ <= 0) reasons << QStringLiteral("Set RF power above zero");
-      for (auto failure : failures) reasons << QString::fromStdString(shdigi::txGuardFailureText(failure));
-      if (!actual.networkInputConfirmed) reasons << QStringLiteral("DATA input must be WLAN");
-      if (!actual.feedbackFresh) reasons << QStringLiteral("ALC/SWR/forward power stale");
-      if (!std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2) reasons << QStringLiteral("SWR must be at most 2:1");
-      if (!std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) reasons << QStringLiteral("ALC must be at most %1%").arg(ic705AlcLimitPercent_);
-      if (!actual.readbackProblems.empty())
-        reasons << QStringLiteral("Readbacks: ") + QString::fromStdString(actual.readbackProblems);
-      reasons << QStringLiteral("Dial selected %1 Hz / radio %2 Hz")
-          .arg(safety.route.dialFrequencyHz).arg(actual.dialFrequencyHz);
-      errorText_ = QStringLiteral("Radio TX blocked: ") + reasons.join(QStringLiteral(" · "));
-      emit errorTextChanged();
-      return;
-    }
-  } else {
-    if (calibration) return;
-    auto* transport = dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get());
-    if (!transport) return;
-    const auto reason = transport->transmitReadiness(safety);
-    if (!reason.empty()) {
-      errorText_ = QString::fromStdString(reason); emit errorTextChanged(); return;
-    }
+  if (const auto failure = waveformPreflightFailure(safety, calibration)) {
+    if (!failure->isEmpty()) { errorText_ = *failure; emit errorTextChanged(); }
+    return;
   }
   const auto message = calibration ? std::string("Calibration tone") : selectedQsoMessage().toStdString();
   std::vector<float> samples;
@@ -1810,7 +2065,7 @@ void AppController::updateWaveformTransmission() {
   tx.refreshTransmitClockHealth(healthy);
   using State = shdigi::WaveformTransmitState;
   const auto state = tx.transmitState();
-  if (!pending.calibration && !pending.loggedStart && state == State::streaming &&
+  if (!pending.calibration && !pending.keyboard && !pending.loggedStart && state == State::streaming &&
       now >= pending.plan.slotStartEpochNanoseconds) {
     pending.loggedStart = true;
     noteQsoTransmissionStarted(now / 1'000'000LL);
@@ -1884,7 +2139,7 @@ void AppController::updateWaveformTransmission() {
       waveformTxStatus_ = QStringLiteral("Radio restoring receive stream"); emit txPreviewChanged(); return;
     }
     const bool complete = state == State::complete && !pending.cancelled;
-    if (complete && !pending.calibration) {
+    if (complete && !pending.calibration && !pending.keyboard) {
       completeQsoTransmission(pending.messageIndex, pending.plan.slotStartEpochNanoseconds);
     }
     waveformTxStatus_ = complete ? QStringLiteral("Radio TX complete · receive restored")
@@ -1921,7 +2176,16 @@ void AppController::updateWaveformTransmission() {
                                                : pending.calibrationResult + QStringLiteral(" · receive restored");
       if (!success && !pending.cancelled && (pending.autoFind || state == State::fault)) { errorText_ = waveformTxStatus_; emit errorTextChanged(); }
     }
-    waveformTransmission_.reset(); emit txPreviewChanged(); return;
+    const bool keyboardDone = pending.keyboard;
+    const bool keyboardOk = keyboardDone && complete;
+    waveformTransmission_.reset(); emit txPreviewChanged();
+    if (keyboardDone) {
+      emit rttyTxChanged();
+      // Text typed while sending goes out next, unless this one failed.
+      const auto queued = std::exchange(rttyAfskQueue_, QString());
+      if (keyboardOk && !queued.isEmpty()) startRttyWaveform(queued);
+    }
+    return;
   }
   if (!pending.cancelled) waveformTxStatus_ = state == State::streaming
       ? QStringLiteral("Radio transmitting · %1").arg(QString::fromStdString(pending.plan.message))
@@ -2035,7 +2299,9 @@ shdigi::TxSafetySnapshot AppController::txSafetySnapshot() const {
               txTelemetryMilliseconds_ > 0 &&
               now - routeTelemetryMilliseconds_ <= 2500 &&
               now - txTelemetryMilliseconds_ <= 2500,
-          .routeConfirmed = radioAdapter_->routeMatches(routeSnapshot(), route),
+          // A K4 left in AFSK/FSK D would not send FT8 audio: DATA A only.
+          .routeConfirmed = radioAdapter_->routeMatches(routeSnapshot(), route) &&
+              (!k4DataSubMode_ || *k4DataSubMode_ == 0),
           .radioTransmitting = radioTransmitting_,
           .clockHealthy = QDateTime::currentDateTimeUtc().date().year() >= 2024,
           .payloadReady = decodeSelected_ && encoded.succeeded(),
@@ -2058,6 +2324,8 @@ void AppController::toggleTxSafetyArm() {
 
 void AppController::haltTx() {
   cwTx_.stop();
+  rttyAfskQueue_.clear();
+  rttyKeyerTx_.stop();
   if (waveformTransmission_) cancelTxPreview();
   stopAutomaticOperation();
   emit qsoMessagePlanChanged();
@@ -2242,6 +2510,25 @@ void AppController::handleTelemetry(
     subRadioMode_ = QString::number(subModeValue_);
     routeChanged = true;
   }
+  if (update.cwPitchHz) {
+    const bool changed = radioCwPitchHz_ != update.cwPitchHz;
+    radioCwPitchHz_ = update.cwPitchHz;
+    if (changed) applyRadioCwPitch(true);
+  }
+  if (update.mainDataSubMode) {
+    k4DataSubMode_ = update.mainDataSubMode;
+    emit rttyTxChanged();
+  }
+  if (update.rttyRadioMode || update.rttyMarkHz || update.rttyShiftHz || update.rttySpaceAboveMark) {
+    if (update.rttyRadioMode) radioRttyMode_ = update.rttyRadioMode;
+    if (update.rttyMarkHz) radioRttyMarkHz_ = update.rttyMarkHz;
+    if (update.rttyShiftHz) radioRttyShiftHz_ = update.rttyShiftHz;
+    if (update.rttySpaceAboveMark) radioRttySpaceAboveMark_ = update.rttySpaceAboveMark;
+    applyRadioRttyTones(false);
+    emit rttyTxChanged();
+  }
+  if (update.cwPitchHz || update.rttyRadioMode || update.rttyMarkHz || update.rttyShiftHz)
+    updateRadioToneNote();
   if (update.splitEnabled) {
     splitEnabled_ = *update.splitEnabled;
     splitKnown_ = true;

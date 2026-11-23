@@ -133,6 +133,7 @@ if(TARGET shdigi_app)
     ../src/app/TextModeReceiver.cpp ../src/app/TextModeReceiver.hpp
     ../src/app/RttyReceiver.cpp ../src/app/RttyReceiver.hpp
     ../src/app/CwTransmitter.cpp ../src/app/CwTransmitter.hpp
+    ../src/app/RttyKeyerTransmitter.cpp ../src/app/RttyKeyerTransmitter.hpp
     ../src/app/KeyboardOperator.cpp ../src/app/KeyboardOperator.hpp)
   target_include_directories(shdigi_display_tests PRIVATE ../src/app)
   if(APPLE)

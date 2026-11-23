@@ -154,6 +154,9 @@ void FTX1Session::poll() {
                     "EX010413;","EX010418;","TX;","RM4;","RM6;","PC;","RM5;"}) commands_.emplace_back(cmd);
   } else {
     for (auto cmd : {"FA;","FB;","MD0;","MD1;","RM0;","TX;","FT;","EX010413;","EX010418;","RM4;","RM6;","PC;","RM5;"}) commands_.emplace_back(cmd);
+    // CW pitch and RTTY mark/shift (MENU 05-14, 05-15): the radio's own tones.
+    if (pollCycles_++ % 10 == 0)
+      for (auto cmd : {"KP;","EX010514;","EX010515;"}) commands_.emplace_back(cmd);
   }
 }
 bool FTX1Session::setSecondaryReceiverEnabled(bool enabled) { subEnabled_ = enabled; return true; }
@@ -228,9 +231,22 @@ void FTX1Session::receiveCat(const QByteArray& bytes) {
       const int mode = f[3] <= '9' ? f[3] - '0' : f[3] - 'A' + 10;
       const int rx=f[2]-'0'; modes_[rx]=mode; modeAt_[rx]=clock_().second;
       if (rx==txReceiver_) txReadback(modeBit);
-      if (f[2] == '0') { update.mainMode = mode; readbacks_ |= 4; }
+      if (f[2] == '0') {
+        update.mainMode = mode; readbacks_ |= 4;
+        // RTTY-L works like LSB (space above mark in the audio), RTTY-U swaps.
+        update.rttyRadioMode = mode == 6 || mode == 9;
+        if (mode == 6 || mode == 9) update.rttySpaceAboveMark = mode == 6;
+      }
       else { update.subMode = mode; readbacks_ |= 8; }
       valid = true;
+    } else if (f.size() == 4 && f.startsWith("KP") && digits(QByteArrayView(f).sliced(2))) {
+      const int step = f.mid(2).toInt();
+      if (step <= 75) { update.cwPitchHz = 300 + step * 10; valid = true; }
+    } else if (f.size() == 9 && f.startsWith("EX010514") && (f[8] == '0' || f[8] == '1')) {
+      update.rttyMarkHz = f[8] == '0' ? 1275 : 2125; valid = true;
+    } else if (f.size() == 9 && f.startsWith("EX010515") && f[8] >= '0' && f[8] <= '3') {
+      static constexpr int shifts[] = {170, 200, 425, 850};
+      update.rttyShiftHz = shifts[f[8] - '0']; valid = true;
     } else if ((f.size() == 9 || f.size() == 8) && f.startsWith("RM0") && digits(QByteArrayView(f).sliced(3))) {
       const int main = f.mid(3,3).toInt(), sub = f.mid(6).toInt();
       if (main <= 255 && sub <= 255) { update.mainSignalLevel = main; update.subSignalLevel = sub; valid = true; }

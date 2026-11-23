@@ -104,6 +104,9 @@ class IC705NetworkSession final : public RadioEventSource,
         (audioStartEpoch &&
         (audioStartEpoch < epochNow - permittedLateness || audioStartEpoch > epochNow + 1'000'000'000)))
       return false;
+    if (samples.size() > static_cast<std::size_t>(
+            maximumTransmitNanoseconds(requirements.route.mode) / 1'000'000'000LL * 12'000))
+      return false;
     TxAudioStream validation;
     if (!validation.start(samples, sampleRate, gain, 0,
                           channels_[2].localId, channels_[2].remoteId)) return false;
@@ -365,6 +368,30 @@ class IC705NetworkSession final : public RadioEventSource,
     le16(p, 6, c.sequence++);
     return write(c, p);
   }
+  // IC-705 CI-V Reference Guide: 14 09 CW pitch 0000-0255 = 300-900 Hz;
+  // 1A 05 0050 RTTY mark 1275/1615/2125 Hz; 1A 05 0051 shift 170/200/425 Hz.
+  bool publishToneSetting(const CivFrame& frame) {
+    const auto bcd = [](std::uint8_t b) { return (b >> 4) * 10 + (b & 0x0f); };
+    RadioTelemetryUpdate update;
+    const auto& d = frame.data;
+    if (frame.command == 0x14 && d.size() == 3 && d[0] == 0x09) {
+      const int level = bcd(d[1]) * 100 + bcd(d[2]);
+      if (level > 255) return true;
+      update.cwPitchHz = static_cast<int>(std::lround((300.0 + level * 600.0 / 255.0) / 5.0) * 5);
+    } else if (frame.command == 0x1a && d.size() == 4 && d[0] == 0x05 && d[1] == 0x00 && d[2] == 0x50) {
+      static constexpr int marks[] = {1275, 1615, 2125};
+      if (d[3] > 2) return true;
+      update.rttyMarkHz = marks[d[3]];
+    } else if (frame.command == 0x1a && d.size() == 4 && d[0] == 0x05 && d[1] == 0x00 && d[2] == 0x51) {
+      static constexpr int shifts[] = {170, 200, 425};
+      if (d[3] > 2) return true;
+      update.rttyShiftHz = shifts[d[3]];
+    } else {
+      return false;
+    }
+    emit telemetryUpdated(update);
+    return true;
+  }
   bool txBusy() const {
     const auto s = txGuard_.state();
     return s == TxSessionState::negotiating || s == TxSessionState::confirmingRoute ||
@@ -541,6 +568,12 @@ class IC705NetworkSession final : public RadioEventSource,
       if (!query(CivCodec::meterQuery(civAddress_, 0x12))) return;
       if (!query(CivCodec::meterQuery(civAddress_, 0x13))) return;
     }
+    if (channels_[1].ready && ticks_ % 50 == 25 && !txBusy()) {
+      // CW pitch and RTTY mark/shift: the radio's own receive tones.
+      if (!query(CivCodec::buildFrame(civAddress_, 0x14, Bytes{0x09}), false)) return;
+      if (!query(CivCodec::buildFrame(civAddress_, 0x1a, Bytes{0x05, 0x00, 0x50}), false)) return;
+      if (!query(CivCodec::buildFrame(civAddress_, 0x1a, Bytes{0x05, 0x00, 0x51}), false)) return;
+    }
     if (authenticated_ && ticks_ % 600 == 0) sendToken(5);
   }
   void read(Channel& c) {
@@ -677,6 +710,7 @@ class IC705NetworkSession final : public RadioEventSource,
       const bool validReadback = txReadback_.accept(*frame, readbackTime, civAddress_);
       if (validReadback) civReadbackSeen_ = true;
       RadioTelemetryUpdate update;
+      if (publishToneSetting(*frame)) continue;
       if (validReadback && frame->command == 0x14) {
         update.configuredPowerLevel = txReadback_.powerLevel(readbackTime);
         update.configuredPowerWatts = txReadback_.configuredPowerWatts(readbackTime);
@@ -724,6 +758,10 @@ class IC705NetworkSession final : public RadioEventSource,
         else if (mode == 5) update.mainMode = 4;
         else if (mode == 7) update.mainMode = 7;  // CW-R
         else if (mode == 8) update.mainMode = 6;  // RTTY-R
+        // RTTY mode works like LSB: space above mark in the audio; RTTY-R
+        // swaps them.
+        update.rttyRadioMode = mode == 4 || mode == 8;
+        if (mode == 4 || mode == 8) update.rttySpaceAboveMark = mode == 4;
       } else if (frame->command == 0x1a && frame->data.size() >= 2 && frame->data[0] == 6) {
         receivedDataMode_ = frame->data[1] == 1;
         if (receivedDataMode_) pendingDataMode_ = false;

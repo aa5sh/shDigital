@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/rtty/Baudot.hpp"
 #include "shdigi/rtty/RttyDemodulator.hpp"
+#include "shdigi/rtty/RttyModulator.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -173,6 +175,46 @@ void tuning() {
   require(drifted.rfind("AA5SH EM13 599 K") != std::string::npos, "AFC must keep decoding");
 }
 
+void modulatorTests() {
+  using namespace shdigi::rtty;
+  require(prepareRttyText("cq de aa5sh\nk\r\n73\x01") == "CQ DE AA5SH\r\nK\r\n73",
+          "prepare: upper case, CR LF line breaks, control characters dropped");
+  require(prepareRttyText("a{b}c") == "ABC", "prepare: characters without Baudot are dropped");
+  // LTRS + C + Q = 3 codes of 7.5 bits.
+  require(rttyCodeCount("CQ") == 3, "code count includes the leading LTRS");
+  require(std::abs(rttyTextSeconds("CQ") - 3 * 7.5 / 45.45) < 1e-9, "text duration");
+  require(rttyCodeCount("A1A") == 6, "figures and letters shifts are counted");
+
+  RttyTxSettings tx;
+  tx.markHz = 1585.0;
+  tx.spaceHz = 1415.0;
+  tx.amplitude = 0.5;
+  const auto wave = rttyWaveform(kMessage, tx);
+  const double expected = (tx.leadSeconds + tx.tailSeconds + rttyTextSeconds(kMessage)) * 12000.0;
+  require(std::abs(static_cast<double>(wave.size()) - expected) <= 2.0, "waveform length");
+  float peak = 0.0F;
+  for (const float s : wave) peak = std::max(peak, std::abs(s));
+  require(peak <= 0.5F + 1e-6F && peak > 0.49F, "waveform peak follows the amplitude");
+  require(std::abs(wave.front()) < 0.01F && std::abs(wave.back()) < 0.01F, "edges are ramped");
+
+  // What the transmitter sends, the receiver decodes, in both senses.
+  // A second of silence after the transmission lets the last character out.
+  const auto padded = [](std::vector<float> audio) { audio.resize(audio.size() + 12000, 0.0F); return audio; };
+  RttyDemodulator demod;
+  auto text = demodulate(demod, padded(wave));
+  std::cout << "modulator round trip: \"" << text << "\"\n";
+  require(text.find(kMessage) != std::string::npos, "modulated RTTY must decode");
+  std::swap(tx.markHz, tx.spaceHz);
+  RttySettings reversed;
+  reversed.reverse = true;
+  RttyDemodulator reverseDemod(reversed);
+  text = demodulate(reverseDemod, padded(rttyWaveform(kMessage, tx)));
+  require(text.find(kMessage) != std::string::npos, "reversed tones decode with reverse on");
+
+  tx.markHz = 7000.0;
+  require(rttyWaveform("CQ", tx).empty(), "tones above Nyquist are refused");
+}
+
 void noiseOnly() {
   Noise rng;
   std::vector<float> audio(RttyDemodulator::kInputRate * 30);
@@ -191,6 +233,7 @@ int main() {
   reverseAndBaud();
   tuning();
   noiseOnly();
+  modulatorTests();
   std::cout << "RTTY demodulator tests passed\n";
   return EXIT_SUCCESS;
 }

@@ -26,7 +26,7 @@ bool TxAudioStream::start(const std::span<const float> waveform,
   samples_.clear();
   error_.clear();
   lastPoll_.reset();
-  constexpr auto maximumDuration = 15'000'000'000LL;
+  constexpr auto maximumDuration = 60'000'000'000LL;
   if (waveform.empty() || waveform.size() > maximumSamples || sampleRate != 12'000 ||
       !std::isfinite(gain) || gain < 0 || gain > 1 || startNanoseconds < 0 ||
       startNanoseconds > std::numeric_limits<std::int64_t>::max() - maximumDuration) {

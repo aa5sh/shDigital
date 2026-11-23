@@ -56,6 +56,18 @@ struct RadioTelemetryUpdate {
   std::optional<double> swr;
   std::optional<bool> dataModeUsbInput;
   std::optional<int> transmitReceiverIndex;
+  // The radio's own CW sidetone pitch: where CW sits in the receive audio.
+  std::optional<int> cwPitchHz;
+  // The radio's RTTY tone settings. rttyRadioMode is true while the main
+  // receiver is in the radio's own RTTY mode (K4 AFSK/FSK, Icom RTTY, FTX-1
+  // RTTY-L/U); the mark tone then sits at rttyMarkHz in the receive audio and
+  // the space tone rttyShiftHz above it (rttySpaceAboveMark) or below.
+  std::optional<bool> rttyRadioMode;
+  std::optional<int> rttyMarkHz;
+  std::optional<int> rttyShiftHz;
+  std::optional<bool> rttySpaceAboveMark;
+  // K4 DATA sub-mode (DT): 0 DATA A, 1 AFSK A, 2 FSK D, 3 PSK D.
+  std::optional<int> mainDataSubMode;
 };
 
 // A model and a connection path are separate identities. USB has no credentials.
@@ -111,6 +123,23 @@ class IRadioCwKeyer {
   [[nodiscard]] virtual bool setCwSpeed(int wpm) = 0;
   // Put the main receiver (VFO A) in CW and read the mode back.
   [[nodiscard]] virtual bool selectCwMode() = 0;
+};
+
+// Sends RTTY text through a radio's own FSK encoder (K4 "KY" in FSK D).
+// Text is upper case ITA2 characters, at most 60 per call; "|" ends the
+// transmission (EOT) once the text before it has been sent.
+class IRadioRttyKeyer {
+ public:
+  virtual ~IRadioRttyKeyer() = default;
+  [[nodiscard]] virtual bool rttyKeyerReady() const = 0;
+  [[nodiscard]] virtual bool sendRttyText(std::string_view text) = 0;
+  // Stop sending at once and return to receive.
+  virtual bool stopRtty() = 0;
+  // Return to receive (after the text should have been sent).
+  virtual bool endRttyTransmit() = 0;
+  [[nodiscard]] virtual bool setRttyBaud(double baud) = 0;
+  // fsk: DATA mode with the FSK D sub-mode; otherwise back to DATA A.
+  [[nodiscard]] virtual bool selectRttyMode(bool fsk) = 0;
 };
 
 class IRadioAudioSink {

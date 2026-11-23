@@ -44,7 +44,7 @@ bool TxSessionGuard::observationValid(const TxSessionObservation& o,
       o.maximumAlcFraction == maximumAlcFraction_ &&
       std::isfinite(maximumAlcFraction_) && maximumAlcFraction_ >= 0.1 && maximumAlcFraction_ <= 0.25 &&
       std::isfinite(o.swr) && o.swr >= 1 && o.swr <= 2 &&
-      amateurEmissionAllowed(route_.dialFrequencyHz, route_.audioFrequencyHz);
+      amateurEmissionAllowed(route_.dialFrequencyHz, route_.audioFrequencyHz, route_.mode);
 }
 
 bool TxSessionGuard::start(const TxSessionObservation& observation,
@@ -172,7 +172,7 @@ std::optional<TxSessionAction> TxSessionGuard::poll(
     state_ = TxSessionState::keying;
     phaseStarted_ = now;
     deadline_ = now + confirmationTimeout;
-    transmitDeadline_ = now + maximumTransmitDuration;
+    transmitDeadline_ = now + maximumTransmitNanoseconds(route_.mode);
     // Any subsequent failure must issue force-RX, including a lost key ACK.
     return TxSessionAction::key;
   } else if (state_ == TxSessionState::keying &&

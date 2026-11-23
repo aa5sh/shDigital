@@ -16,7 +16,8 @@ enum class TxAudioState { idle, active, complete, cancelled, fault };
 class TxAudioStream {
  public:
   static constexpr std::int64_t frameNanoseconds{20'000'000};
-  static constexpr std::size_t maximumSamples{15 * 12'000};
+  // Absolute bound (RTTY); callers enforce the per-mode limit.
+  static constexpr std::size_t maximumSamples{60 * 12'000};
 
   [[nodiscard]] bool start(std::span<const float> waveform,
       std::uint32_t sampleRate, double gain, std::int64_t startNanoseconds,

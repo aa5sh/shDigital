@@ -47,7 +47,7 @@ bool FTX1Session::startTransmitWaveform(std::span<const float> samples, std::uin
   txError_=transmitReadiness(requirements);
   if (!txError_.empty()) return false;
   const auto [utc,mono]=clock_();
-  if (rate!=12000 || samples.empty() || samples.size()>180000 || !std::isfinite(gain) || gain<0 || gain>1 ||
+  if (rate!=12000 || samples.empty() || samples.size()>static_cast<std::size_t>(maximumTransmitNanoseconds(requirements.route.mode)/1000000000LL*12000) || !std::isfinite(gain) || gain<0 || gain>1 ||
       options_.outputLatencyMilliseconds<0 || options_.outputLatencyMilliseconds>500) {
     txError_="Invalid FTX-1 waveform, gain or output latency"; return false;
   }

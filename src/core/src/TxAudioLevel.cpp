@@ -24,8 +24,12 @@ int nextK4TxAudioLevel(const int currentPercent, const int peakAlc) {
 
 bool amateurEmissionAllowed(const std::uint64_t dialHz,
                             const std::uint32_t audioHz, const DigitalMode mode) {
-  const auto low = static_cast<double>(dialHz) + audioHz - 25.0;
-  const auto high = static_cast<double>(dialHz) + audioHz + (mode == DigitalMode::ft4 ? 100.0 : 75.0);
+  // FT8/FT4: audioHz is the lowest tone. RTTY: audioHz is the centre of the
+  // mark/space pair; 350 Hz either side covers shifts up to 425 Hz.
+  const double below = mode == DigitalMode::rtty ? 350.0 : 25.0;
+  const double above = mode == DigitalMode::rtty ? 350.0 : mode == DigitalMode::ft4 ? 100.0 : 75.0;
+  const auto low = static_cast<double>(dialHz) + audioHz - below;
+  const auto high = static_cast<double>(dialHz) + audioHz + above;
   constexpr std::pair<double, double> bands[] = {
       {1'800'000, 2'000'000}, {3'500'000, 4'000'000},
       {5'000'000, 5'500'000}, {7'000'000, 7'300'000},

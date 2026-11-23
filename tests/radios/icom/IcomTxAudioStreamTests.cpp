@@ -133,9 +133,9 @@ int main() {
               !stream.start(pcm, 12000, 1, std::numeric_limits<std::int64_t>::max(), 1, 2),
           "empty waveform, wrong rate and invalid clock bounds must fail");
   std::vector<float> limit(TxAudioStream::maximumSamples, 0);
-  require(stream.start(limit, 12000, 1, 0, 1, 2), "15 second bound must be accepted");
+  require(stream.start(limit, 12000, 1, 0, 1, 2), "60 second bound must be accepted");
   stream.cancel();
   limit.push_back(0);
-  require(!stream.start(limit, 12000, 1, 0, 1, 2), "audio over 15 seconds must fail");
+  require(!stream.start(limit, 12000, 1, 0, 1, 2), "audio over 60 seconds must fail");
   std::cout << "shdigi_icom_tx_audio_tests: PASS\n";
 }

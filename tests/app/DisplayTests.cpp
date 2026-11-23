@@ -1541,6 +1541,151 @@ class DisplayTests : public QObject {
     QCOMPARE(qmlWarnings.count(), 0);
   }
 
+  void rttyTransmitK4KeyerAndRadioTones() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    auto fake = std::make_unique<RttyTestSession>();
+    auto* session = fake.get();
+    AppController controller(nullptr, settings.filePath("rttytx.sqlite"), std::move(fake));
+    controller.decodePollTimer_.stop();
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.handleTelemetry({.mainFrequencyHz = 14'085'000, .subFrequencyHz = 14'074'000,
+                                .mainMode = 6, .subMode = 6, .splitEnabled = false,
+                                .transmitting = false});
+    QVERIFY(controller.rttyTransmitAvailable());
+    QVERIFY(controller.rttyTransmitStatus().contains("Switch Main to RTTY"));
+    controller.setMainDecodeMode("RTTY");
+    // DATA alone is not enough: the K4 must be in FSK D.
+    QVERIFY2(controller.rttyTransmitStatus().contains("DATA / FSK D"), qPrintable(controller.rttyTransmitStatus()));
+    QVERIFY(!controller.sendRttyText("TEST"));
+    controller.setRadioRttyMode();
+    QCOMPARE(session->fskSelects, 1);
+    controller.handleTelemetry({.mainDataSubMode = 2});
+    QVERIFY2(controller.rttyTransmitStatus().isEmpty(), qPrintable(controller.rttyTransmitStatus()));
+    // FT8 must not go out of a K4 left in FSK D.
+    QVERIFY(!controller.txSafetySnapshot().routeConfirmed);
+
+    // The radio's own RTTY tones set the decoder: K4 mark 915 Hz, space
+    // 170 Hz above it in the audio.
+    controller.handleTelemetry({.rttyRadioMode = true, .rttyMarkHz = 915, .rttyShiftHz = 170,
+                                .rttySpaceAboveMark = true});
+    QCOMPARE(qRound(controller.mainRtty()->center()), 1000);
+    QCOMPARE(controller.mainRtty()->shift(), 170);
+    QVERIFY(controller.mainRtty()->reverse());
+    QVERIFY(controller.radioToneNote().contains("mark 915 Hz"));
+
+    // CW decoding starts at the radio's CW pitch, and follows it.
+    controller.handleTelemetry({.cwPitchHz = 650});
+    controller.setSubDecodeMode("CW");
+    QCOMPARE(controller.subCw()->pitchCenter(), 650);
+    controller.handleTelemetry({.cwPitchHz = 700});
+    QCOMPARE(controller.subCw()->pitchCenter(), 700);
+    QVERIFY(controller.radioToneNote().contains("CW pitch 700 Hz"));
+
+    // A macro goes to the K4 encoder in one piece, ending with EOT; RX
+    // follows once the text should be done.
+    auto* keyboard = controller.keyboard();
+    QVERIFY(keyboard->captureCall("K1ABC"));
+    QVERIFY(controller.sendRttyMacro(1));
+    QCOMPARE(session->sent, QStringList{"K1ABC DE AA5SH AA5SH K|"});
+    QCOMPARE(session->bauds.size(), 1);
+    QVERIFY(std::abs(session->bauds.front() - 45.45) < 0.01);
+    QVERIFY(controller.rttyTransmitting());
+    QVERIFY(controller.mainRtty()->transcript().contains("K1ABC DE AA5SH AA5SH K"));
+    QTRY_COMPARE_WITH_TIMEOUT(session->ends, 1, 15'000);
+    QVERIFY(!controller.rttyTransmitting());
+
+    // Long text is split at spaces into 60-character pieces; only the last
+    // carries EOT. Esc/Stop stops the radio at once.
+    controller.mainRtty()->setBaud(75.0);
+    session->sent.clear();
+    const QString longText = "CQ CQ CQ DE AA5SH AA5SH AA5SH CQ CQ CQ DE AA5SH AA5SH AA5SH "
+                             "CQ CQ CQ DE AA5SH AA5SH AA5SH PSE K";
+    QVERIFY(controller.sendRttyText(longText.toLower()));
+    QCOMPARE(session->sent.size(), 1);
+    QVERIFY(session->sent[0].size() <= 60 && !session->sent[0].endsWith('|'));
+    QVERIFY(std::abs(session->bauds.last() - 75.0) < 0.01);
+    QTRY_COMPARE_WITH_TIMEOUT(session->sent.size(), 2, 15'000);
+    QVERIFY(session->sent[1].endsWith("PSE K|"));
+    QCOMPARE((session->sent.join("")).chopped(1), longText);
+    controller.stopRtty();
+    QCOMPARE(session->rttyStops, 1);
+    QVERIFY(!controller.rttyTransmitting());
+
+    // In the radio's RTTY mode the dial shows the mark: log the dial.
+    keyboard->setCall("W1AW");
+    QVERIFY(controller.logKeyboardQso("RTTY"));
+    QCOMPARE(controller.stationStore_.logEntries().front().toMap().value("frequencyHz").toULongLong(),
+             14'085'000ULL);
+
+    // Leaving RTTY returns the K4 to DATA A for FT8 (fresh RX state first:
+    // mode changes wait for one).
+    controller.handleTelemetry({.transmitting = false});
+    controller.setMainDecodeMode("FT8");
+    QCOMPARE(session->dataASelects, 1);
+  }
+
+  void rttyTransmitAfskOnIc705() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings().setValue("radio/profiles",
+        QVariantList{QVariantMap{{"id", "afsk"}, {"name", "AFSK test"},
+                                 {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"},
+                                 {"host", "127.0.0.1"}, {"port", 9205}}});
+    QSettings().setValue("radio/activeProfile", "afsk");
+    auto fake = std::make_unique<HoundTestWaveformSession>();
+    auto* session = fake.get();
+    AppController controller(nullptr, settings.filePath("afsk.sqlite"), std::move(fake));
+    controller.decodePollTimer_.stop();
+    controller.setStationIdentity("AA5SH", "EM13");
+    const auto telemetry = [&](int mode) {
+      controller.handleTelemetry({.mainFrequencyHz = 14'080'000, .subFrequencyHz = 14'080'000,
+                                  .mainMode = mode, .subMode = 6, .splitEnabled = false,
+                                  .transmitting = false, .configuredPowerWatts = 5,
+                                  .testModeEnabled = false});
+    };
+    telemetry(2);  // USB, not USB-D
+    controller.setMainDecodeMode("RTTY");
+    QVERIFY(controller.rttyTransmitAvailable());
+    QVERIFY2(controller.rttyTransmitStatus().contains("USB-D"), qPrintable(controller.rttyTransmitStatus()));
+    telemetry(6);
+    // The radio's own RTTY mode cannot send AFSK from here.
+    controller.handleTelemetry({.rttyRadioMode = true});
+    QVERIFY(controller.rttyTransmitStatus().contains("USB-D"));
+    controller.handleTelemetry({.rttyRadioMode = false});
+    QVERIFY2(controller.rttyTransmitStatus().isEmpty(), qPrintable(controller.rttyTransmitStatus()));
+
+    controller.mainRtty()->tune(1500, false);
+    QVERIFY(controller.sendRttyText("cq cq de aa5sh k"));
+    QVERIFY(controller.rttyTransmitting());
+    QVERIFY(controller.waveformTransmission_ && controller.waveformTransmission_->keyboard);
+    // Text typed while sending waits for the next transmission.
+    QVERIFY(controller.sendRttyText("aa5sh"));
+    QCOMPARE(controller.rttyAfskQueue_, QStringLiteral("AA5SH"));
+    QTRY_VERIFY_WITH_TIMEOUT((controller.updateWaveformTransmission(), session->starts == 1), 3'000);
+    QCOMPARE(session->lastSafety.route.mode, shdigi::DigitalMode::rtty);
+    QCOMPARE(session->lastSafety.route.audioFrequencyHz, 1500u);
+    QCOMPARE(session->lastEpoch, controller.waveformTransmission_->plan.slotStartEpochNanoseconds);
+    session->state = shdigi::WaveformTransmitState::complete;
+    controller.updateWaveformTransmission();
+    // The first finished; the queued text went out next, with no FT8 QSO step.
+    QVERIFY(controller.waveformTransmission_ && controller.waveformTransmission_->keyboard);
+    QVERIFY(controller.rttyAfskQueue_.isEmpty());
+    session->state = shdigi::WaveformTransmitState::idle;
+    QTRY_VERIFY_WITH_TIMEOUT((controller.updateWaveformTransmission(), session->starts == 2), 3'000);
+    session->state = shdigi::WaveformTransmitState::complete;
+    controller.updateWaveformTransmission();
+    QVERIFY(!controller.waveformTransmission_);
+    QVERIFY(!controller.rttyTransmitting());
+
+    // Over 60 s of text is refused rather than cut off.
+    QVERIFY(!controller.sendRttyText(QString("RYRYRYRYRY ").repeated(40)));
+    QVERIFY(controller.errorText_.contains("60 s"));
+    QVERIFY(!controller.waveformTransmission_);
+  }
+
   void rttyReceiveModeTunesAndDecodes() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);

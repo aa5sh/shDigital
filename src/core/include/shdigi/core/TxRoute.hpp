@@ -9,7 +9,13 @@
 
 namespace shdigi {
 
-enum class DigitalMode { ft8, ft4 };
+// rtty: keyboard AFSK, not slotted; transmissions may run up to 60 s.
+enum class DigitalMode { ft8, ft4, rtty };
+
+// Longest single transmission a radio transport may stream for the mode.
+[[nodiscard]] constexpr std::int64_t maximumTransmitNanoseconds(DigitalMode mode) {
+  return mode == DigitalMode::rtty ? 60'000'000'000LL : 15'000'000'000LL;
+}
 
 struct TxRouteIntent {
   RadioId radio;

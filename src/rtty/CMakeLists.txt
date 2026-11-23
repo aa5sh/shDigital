@@ -2,7 +2,8 @@
 
 add_library(shdigi_rtty STATIC
   src/Baudot.cpp
-  src/RttyDemodulator.cpp)
+  src/RttyDemodulator.cpp
+  src/RttyModulator.cpp)
 target_include_directories(shdigi_rtty PUBLIC include)
 if(MSVC)
   target_compile_options(shdigi_rtty PRIVATE /W4)

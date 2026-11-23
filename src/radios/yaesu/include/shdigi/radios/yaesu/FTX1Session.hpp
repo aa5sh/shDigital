@@ -129,6 +129,7 @@ class FTX1Session final : public RadioEventSource, public IRadioControl, public 
   QByteArray incoming_;
   bool discarding_{false}, subEnabled_{true}, audioSeen_{false};
   unsigned readbacks_{};
+  unsigned pollCycles_{};
   qint64 lastCat_{}, lastAudio_{}, clockOffset_{}, expectedMono_{}, streamEpoch_{};
   int rate_{};
   std::uint64_t inputCount_{};

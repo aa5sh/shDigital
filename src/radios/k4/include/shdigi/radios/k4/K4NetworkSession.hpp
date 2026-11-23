@@ -11,12 +11,15 @@
 #include <QTcpSocket>
 #include <QTimer>
 
+#include <optional>
 #include <span>
+#include <vector>
 
 namespace shdigi::k4 {
 
 class NetworkSession final : public RadioEventSource, public IRadioControl,
-                             public IRadioAudioSink, public IRadioCwKeyer {
+                             public IRadioAudioSink, public IRadioCwKeyer,
+                             public IRadioRttyKeyer {
   Q_OBJECT
 
  public:
@@ -49,6 +52,12 @@ class NetworkSession final : public RadioEventSource, public IRadioControl,
   bool stopCw() override;
   [[nodiscard]] bool setCwSpeed(int wpm) override;
   [[nodiscard]] bool selectCwMode() override;
+  [[nodiscard]] bool rttyKeyerReady() const override { return state_ == State::ready; }
+  [[nodiscard]] bool sendRttyText(std::string_view text) override;
+  bool stopRtty() override;
+  bool endRttyTransmit() override;
+  [[nodiscard]] bool setRttyBaud(double baud) override;
+  [[nodiscard]] bool selectRttyMode(bool fsk) override;
 
   [[nodiscard]] State state() const noexcept { return state_; }
   [[nodiscard]] static QByteArray authenticationHash(const QString& password);
@@ -80,6 +89,8 @@ class NetworkSession final : public RadioEventSource, public IRadioControl,
   void publishTelemetry(const QString& response);
   void sendInitialization();
   void sendCat(std::string_view command);
+  void pollTextModeSettings();
+  void publishRttyTones();
 
   QTcpSocket socket_;
   QTimer connectionTimer_;
@@ -109,6 +120,10 @@ class NetworkSession final : public RadioEventSource, public IRadioControl,
   qint64 txObservedMilliseconds_{};
   qint64 powerObservedMilliseconds_{};
   qint64 benchAudioDeadlineMilliseconds_{};
+  int telemetryTicks_{0};
+  std::optional<int> mainMode_, dataSubMode_, markMenuValue_;
+  std::vector<int> markTones_;
+  bool markDefinitionRequested_{false};
 };
 
 }  // namespace shdigi::k4

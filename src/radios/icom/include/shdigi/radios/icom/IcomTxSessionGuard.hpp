@@ -33,7 +33,8 @@ class TxSessionGuard {
  public:
   static constexpr std::int64_t confirmationTimeout{1'000'000'000};
   static constexpr std::int64_t freshnessLimit{2'500'000'000};
-  static constexpr std::int64_t maximumTransmitDuration{15'000'000'000};
+  // Upper bound for any mode; the route's mode sets the actual limit.
+  static constexpr std::int64_t maximumTransmitDuration{60'000'000'000};
 
   [[nodiscard]] bool start(const TxSessionObservation& observation,
       std::size_t expectedPackets, std::int64_t nowNanoseconds);

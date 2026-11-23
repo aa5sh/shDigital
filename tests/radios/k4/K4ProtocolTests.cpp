@@ -18,6 +18,22 @@ void require(const bool condition, const char* message) {
 }  // namespace
 
 int main() {
+  {
+    // RTTY through KY: no prosign or control characters; EOT only last.
+    require(shdigi::k4::rttyTextAllowed("CQ DE AA5SH 599 TU?/-.,'") &&
+                shdigi::k4::rttyTextAllowed("TU 73|") && !shdigi::k4::rttyTextAllowed("") &&
+                !shdigi::k4::rttyTextAllowed("A|B") && !shdigi::k4::rttyTextAllowed("SK*") &&
+                !shdigi::k4::rttyTextAllowed("KN(") && !shdigi::k4::rttyTextAllowed("@") &&
+                !shdigi::k4::rttyTextAllowed("cq") && !shdigi::k4::rttyTextAllowed(std::string(61, 'E')),
+            "K4 RTTY text must be upper case ITA2 without keyer specials");
+    const auto tones = shdigi::k4::tonesFromMenuDefinition("FSK Mark-Tone,LIST,915,1275,1445,1615,1785,2125,2295,2415,DEF 0");
+    require(tones.size() == 8 && tones.front() == 915 && tones.back() == 2415,
+            "menu definition tones are the 300-3000 Hz numbers it lists");
+    require(shdigi::k4::markToneFromMenu(2125, {}) == 2125 &&
+                shdigi::k4::markToneFromMenu(5, tones) == 2125 &&
+                !shdigi::k4::markToneFromMenu(5, {}) && !shdigi::k4::markToneFromMenu(9, tones),
+            "mark tone is hertz, or an index into the listed tones, or unknown");
+  }
   const auto& adapter = shdigi::k4::adapterDescriptor();
   require(adapter.id() == "elecraft.k4" &&
               adapter.displayName() == "Elecraft K4" &&

@@ -3,6 +3,12 @@
 #include "shdigi/core/RadioWaveformTransport.hpp"
 #include "shdigi/radios/RadioEventSource.hpp"
 #include "shdigi/radios/icom/IcomTxReadback.hpp"
+#include "shdigi/radios/k4/K4RoutePlan.hpp"
+
+#include <QList>
+#include <QStringList>
+
+#include <cmath>
 
 // No sockets or RF. K4 uses the production packet/scheduler path; IC-705 uses
 // the production waveform orchestration with a controllable native transport.
@@ -103,4 +109,27 @@ class CwTestSession final : public HoundTestSession, public shdigi::IRadioCwKeye
   bool stopCw() override { ++stops; return true; }
   bool setCwSpeed(int wpm) override { speeds << wpm; return ready; }
   bool selectCwMode() override { ++modeSelects; return ready; }
+};
+// A K4-like session whose FSK encoder records what it is asked to send.
+class RttyTestSession final : public HoundTestSession, public shdigi::IRadioRttyKeyer {
+ public:
+  QStringList sent;
+  QList<double> bauds;
+  int rttyStops{}, ends{}, fskSelects{}, dataASelects{};
+  bool rttyKeyerReady() const override { return ready; }
+  bool sendRttyText(std::string_view text) override {
+    if (!ready || !shdigi::k4::rttyTextAllowed(text)) return false;
+    sent << QString::fromLatin1(text.data(), static_cast<qsizetype>(text.size()));
+    return true;
+  }
+  bool stopRtty() override { ++rttyStops; return true; }
+  bool endRttyTransmit() override { ++ends; return true; }
+  bool setRttyBaud(double baud) override {
+    bauds << baud;
+    return ready && (std::abs(baud - 45.45) < 0.1 || std::abs(baud - 75.0) < 0.1);
+  }
+  bool selectRttyMode(bool fsk) override {
+    ++(fsk ? fskSelects : dataASelects);
+    return ready;
+  }
 };

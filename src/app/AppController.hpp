@@ -5,6 +5,7 @@
 #include "CwReceiver.hpp"
 #include "RttyReceiver.hpp"
 #include "CwTransmitter.hpp"
+#include "RttyKeyerTransmitter.hpp"
 #include "KeyboardOperator.hpp"
 #include "CountryDatabase.hpp"
 #include "StationStore.hpp"
@@ -133,6 +134,12 @@ class AppController final : public QObject {
   Q_PROPERTY(QString cwTransmitStatus READ cwTransmitStatus NOTIFY cwTxChanged)
   Q_PROPERTY(bool radioInCwMode READ radioInCwMode NOTIFY cwTxChanged)
   Q_PROPERTY(bool cwKeyerAvailable READ cwKeyerAvailable NOTIFY cwTxChanged)
+  Q_PROPERTY(bool rttyTransmitting READ rttyTransmitting NOTIFY rttyTxChanged)
+  Q_PROPERTY(QString rttyTransmitStatus READ rttyTransmitStatus NOTIFY rttyTxChanged)
+  Q_PROPERTY(bool radioInRttyTxMode READ radioInRttyTxMode NOTIFY rttyTxChanged)
+  Q_PROPERTY(bool rttyTransmitAvailable READ rttyTransmitAvailable NOTIFY rttyTxChanged)
+  Q_PROPERTY(QString rttyRadioModeLabel READ rttyRadioModeLabel NOTIFY rttyTxChanged)
+  Q_PROPERTY(QString radioToneNote READ radioToneNote NOTIFY rttyTxChanged)
   Q_PROPERTY(bool subRttyMode READ subRttyMode NOTIFY textModeChanged)
 
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
@@ -169,6 +176,19 @@ class AppController final : public QObject {
   Q_INVOKABLE bool sendCwMacro(int index);
   Q_INVOKABLE void stopCw();
   Q_INVOKABLE void setRadioCwMode();
+  // RTTY keyboard operation on Main: the K4's own FSK encoder, or AFSK audio
+  // through the radio's data mode (IC-705 USB-D, FTX-1 DATA-U).
+  bool rttyTransmitting() const;
+  QString rttyTransmitStatus() const;
+  bool radioInRttyTxMode() const;
+  bool rttyTransmitAvailable() const;
+  QString rttyRadioModeLabel() const;
+  // Where the CW/RTTY receive tones came from, for the panels.
+  QString radioToneNote() const { return radioToneNote_; }
+  Q_INVOKABLE bool sendRttyText(const QString& text);
+  Q_INVOKABLE bool sendRttyMacro(int index);
+  Q_INVOKABLE void stopRtty();
+  Q_INVOKABLE void setRadioRttyMode();
   // Logs the keyboard-mode contact ("CW" or "RTTY"); then the next serial.
   Q_INVOKABLE bool logKeyboardQso(const QString& mode);
   RttyReceiver* subRtty() { return &subRtty_; }
@@ -325,6 +345,7 @@ class AppController final : public QObject {
  signals:
   void textModeChanged();
   void cwTxChanged();
+  void rttyTxChanged();
   void audioFrequencyChanged();
   void profileChanged();
   void logDraftChanged();
@@ -381,6 +402,24 @@ class AppController final : public QObject {
   RttyReceiver mainRtty_{QStringLiteral("main")};
   KeyboardOperator keyboard_;
   CwTransmitter cwTx_;
+  RttyKeyerTransmitter rttyKeyerTx_;
+  // AFSK text waiting for the current RTTY transmission to finish.
+  QString rttyAfskQueue_;
+  bool k4FskSelected_{false};
+  // The radio's own receive tones (see RadioTelemetryUpdate).
+  std::optional<int> radioCwPitchHz_, radioRttyMarkHz_, radioRttyShiftHz_, k4DataSubMode_;
+  std::optional<bool> radioRttyMode_, radioRttySpaceAboveMark_;
+  QString appliedRttyTones_;
+  QString radioToneNote_;
+  void applyRadioCwPitch(bool force);
+  void applyRadioRttyTones(bool force);
+  void updateRadioToneNote();
+  bool sendKeyboardMacro(const QString& mode, int index);
+  bool startRttyWaveform(const QString& text);
+  // Preflight shared by FT8/FT4 and RTTY waveform transmissions. Empty when
+  // transmission may start; otherwise the reason (empty text: no message).
+  std::optional<QString> waveformPreflightFailure(const shdigi::TxSafetySnapshot& safety,
+                                                  bool calibration);
   RttyReceiver subRtty_{QStringLiteral("sub")};
   int signalMain_{-1}, signalSub_{-1}, liveAlc_{-1};
   std::optional<double> mainSignalDbAboveS9_, subSignalDbAboveS9_;
@@ -544,6 +583,7 @@ class AppController final : public QObject {
     bool started{}, cancelled{}, partialStart{}, loggedStart{};
     int messageIndex{};
     bool calibration{}, calibrationReached{}, autoFind{true}, plateauChecking{};
+    bool keyboard{};  // RTTY keyboard text: no slot, no QSO sequencing
     int calibrationLevel{5};
     qint64 calibrationStepAt{}, calibrationFeedbackAt{};
     std::vector<double> calibrationStepPower;

@@ -30,6 +30,15 @@ int main() {
   require(shdigi::amateurEmissionAllowed(14'074'000, 1'500) &&
               !shdigi::amateurEmissionAllowed(14'349'950, 1'500),
           "the complete digital emission must remain inside an amateur band");
+  // RTTY: audio is the tone-pair centre; 350 Hz either side must fit.
+  require(shdigi::amateurEmissionAllowed(14'080'000, 1'500, shdigi::DigitalMode::rtty) &&
+              !shdigi::amateurEmissionAllowed(14'000'000, 100, shdigi::DigitalMode::rtty) &&
+              shdigi::amateurEmissionAllowed(14'000'000, 400, shdigi::DigitalMode::rtty),
+          "RTTY emission bounds use the tone pair around the centre");
+  require(shdigi::maximumTransmitNanoseconds(shdigi::DigitalMode::rtty) == 60'000'000'000LL &&
+              shdigi::maximumTransmitNanoseconds(shdigi::DigitalMode::ft8) == 15'000'000'000LL &&
+              shdigi::maximumTransmitNanoseconds(shdigi::DigitalMode::ft4) == 15'000'000'000LL,
+          "only RTTY may transmit longer than 15 s");
   shdigi::DryRunTxSequencer sequencer;
   const shdigi::TxRouteIntent previewRoute{
       .radio = "home-k4", .receiver = "main", .vfoOrSlice = "A",

@@ -1327,10 +1327,12 @@ ApplicationWindow {
                     required property int distanceKm
                     required property int bearing
                     required property bool lotwUser
+                    required property bool transmitted
                     width: decodeList.width
                     height: 23
-                    property string ruleColor: window.highlightColor(messageText)
-                    color: ruleColor.length ? ruleColor : newDxcc ? "#594420" : newGrid ? "#24425e" : newCall ? "#234638" : (index % 2 ? "#171e27" : "#1a222c")
+                    property string ruleColor: transmitted ? "" : window.highlightColor(messageText)
+                    property color textColor: transmitted ? "#111111" : "#cbd6e2"
+                    color: transmitted ? "#f2d14b" : ruleColor.length ? ruleColor : newDxcc ? "#594420" : newGrid ? "#24425e" : newCall ? "#234638" : (index % 2 ? "#171e27" : "#1a222c")
                     border.width: isSelected ? 2 : 0
                     border.color: "#65c7e8"
                     Rectangle {
@@ -1346,10 +1348,10 @@ ApplicationWindow {
                         anchors.leftMargin: 3
                         anchors.rightMargin: 3
                         spacing: 3
-                        Label { text: utc; Layout.preferredWidth: 72; font.family: fixedFontFamily; font.pixelSize: 11; color: "#cbd6e2" }
-                        Label { text: snr.toFixed(0); Layout.preferredWidth: 30; font.family: fixedFontFamily; font.pixelSize: 11; color: "#cbd6e2" }
-                        Label { text: deltaTime.toFixed(2); Layout.preferredWidth: 42; font.family: fixedFontFamily; font.pixelSize: 11; color: "#cbd6e2" }
-                        Label { text: frequency.toFixed(0); Layout.preferredWidth: 50; font.family: fixedFontFamily; font.pixelSize: 11; color: "#cbd6e2" }
+                        Label { text: utc; Layout.preferredWidth: 72; font.family: fixedFontFamily; font.pixelSize: 11; color: textColor }
+                        Label { text: transmitted ? "TX" : snr.toFixed(0); Layout.preferredWidth: 30; font.family: fixedFontFamily; font.pixelSize: 11; font.bold: transmitted; color: textColor }
+                        Label { text: transmitted ? "" : deltaTime.toFixed(2); Layout.preferredWidth: 42; font.family: fixedFontFamily; font.pixelSize: 11; color: textColor }
+                        Label { text: frequency.toFixed(0); Layout.preferredWidth: 50; font.family: fixedFontFamily; font.pixelSize: 11; color: textColor }
                         Label {
                             text: messageText
                             Layout.fillWidth: true
@@ -1358,7 +1360,7 @@ ApplicationWindow {
                             font.pixelSize: 12
                             font.bold: true
                             font.strikeout: workedToday
-                            color: "#f1f5f9"
+                            color: transmitted ? "#111111" : "#f1f5f9"
                         }
                         Label {
                             visible: lotwUser
@@ -1385,8 +1387,9 @@ ApplicationWindow {
                             elide: Text.ElideRight
                         }
                     }
-                    ToolTip.visible: decodeHover.hovered && countryName.length > 0
-                    ToolTip.text: countryName + (resolvedGrid.length ? " · " + resolvedGrid : "")
+                    ToolTip.visible: decodeHover.hovered && (transmitted || countryName.length > 0)
+                    ToolTip.delay: transmitted ? 500 : 0
+                    ToolTip.text: transmitted ? "Sent by this station" : countryName + (resolvedGrid.length ? " · " + resolvedGrid : "")
                                   + (distanceKm >= 0 ? " · " + window.formatDistance(distanceKm) + " at " + bearing + "°" : "")
                                   + (lotwUser ? " · LoTW user" : "")
                                   + (workedToday ? " · Worked today (UTC), same band/mode" : "")
@@ -1395,6 +1398,7 @@ ApplicationWindow {
                     HoverHandler { id: decodeHover }
                     MouseArea {
                         anchors.fill: parent
+                        enabled: !transmitted
                         cursorShape: Qt.PointingHandCursor
                         onClicked: appController.activateDecode(mainReceiver, sourceRow)
                     }

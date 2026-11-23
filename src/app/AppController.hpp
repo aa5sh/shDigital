@@ -523,6 +523,8 @@ class AppController final : public QObject {
   bool manualTxSettingsPending_{false};
   void captureQsoReply(const QString& message);
   void noteQsoTransmissionStarted(qint64 milliseconds);
+  // Adds an on-air FT8/FT4 message to its receiver's decode list.
+  void showSentMessage(const shdigi::TxSequencePlan& plan);
   shdigi::AsyncDecoder decoder_{2, 6};
   shdigi::RadioAdapterRegistry radioRegistry_;
   std::string selectedAdapterId_;

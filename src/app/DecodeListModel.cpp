@@ -40,7 +40,9 @@ QVariant DecodeListModel::data(const QModelIndex& index, const int role) const {
     case NewCallRole: return row.worked.newCall;
     case NewDxccRole: return row.worked.newDxcc;
     case SourceRowRole: return index.row();
+    case TransmittedRole: return row.transmitted;
     case AvailableRole: {
+      if (row.transmitted) return false;
       static const QRegularExpression endings(QStringLiteral("(?:^|\\s)(?:RR73|73)$"));
       const auto text = QString::fromStdString(message.text).trimmed();
       return !message.call2.empty() && message.call2.find("...") == std::string::npos && !row.band.isEmpty() && !row.worked.today &&
@@ -56,9 +58,9 @@ QVariant DecodeListModel::data(const QModelIndex& index, const int role) const {
       return role == DistanceKmRole ? qRound(path->kilometres) : qRound(path->bearingDegrees) % 360;
     }
     case LotwRole:
-      return lotwLookup_ && !message.call2.empty() && lotwLookup_(QString::fromStdString(message.call2));
+      return !row.transmitted && lotwLookup_ && !message.call2.empty() && lotwLookup_(QString::fromStdString(message.call2));
     case CountryRole:
-      return countryLookup_ ? countryLookup_(QString::fromStdString(message.call2), row.slotMilliseconds) : QString{};
+      return countryLookup_ && !row.transmitted ? countryLookup_(QString::fromStdString(message.call2), row.slotMilliseconds) : QString{};
     case SelectedRole: return index.row() == selectedRow_;
     case PeriodStartRole:
       return index.row() == 0 ||
@@ -90,14 +92,36 @@ QHash<int, QByteArray> DecodeListModel::roleNames() const {
           {DistanceKmRole, "distanceKm"},
           {BearingRole, "bearing"},
           {LotwRole, "lotwUser"},
-          {BandRole, "band"}};
+          {BandRole, "band"},
+          {TransmittedRole, "transmitted"}};
 }
 
 DecodeListModel::WorkedStatus DecodeListModel::workedFor(const Row& row) const {
+  if (row.transmitted) return {};
   auto worked = workedLookup_ ? workedLookup_(QString::fromStdString(row.message.call2), row.band, row.mode, row.slotMilliseconds) : WorkedStatus{};
   worked.newGrid = newGridLookup_ && row.grid.size() >= 4 && !row.band.isEmpty() &&
                    newGridLookup_(row.grid.left(4), row.band, row.mode);
   return worked;
+}
+
+void DecodeListModel::makeRoom(const int count) {
+  const auto overflow = rowCount() + count - maximumRows;
+  if (overflow <= 0) return;
+  const auto removeCount = std::min(overflow, rowCount());
+  beginRemoveRows({}, 0, removeCount - 1);
+  rows_.erase(rows_.begin(), rows_.begin() + removeCount);
+  endRemoveRows();
+  selectedRow_ = selectedRow_ >= removeCount ? selectedRow_ - removeCount : -1;
+}
+
+int DecodeListModel::insertPosition(const qint64 slotMilliseconds) const {
+  auto position = rowCount();
+  while (position > 0) {
+    const auto& previous = rows_[static_cast<std::size_t>(position - 1)];
+    if (!previous.transmitted || previous.slotMilliseconds <= slotMilliseconds) break;
+    --position;
+  }
+  return position;
 }
 
 std::vector<DecodeListModel::WorkedStatus> DecodeListModel::append(const shdigi::DecodeBatch& batch, const QString& band) {
@@ -105,43 +129,57 @@ std::vector<DecodeListModel::WorkedStatus> DecodeListModel::append(const shdigi:
   emit countChanged();
   std::vector<WorkedStatus> statuses;
   if (batch.messages.empty()) return statuses;
-  const auto overflow = static_cast<int>(rows_.size() + batch.messages.size()) -
-                        maximumRows;
-  if (overflow > 0) {
-    const auto removeCount = std::min(overflow, rowCount());
-    beginRemoveRows({}, 0, removeCount - 1);
-    rows_.erase(rows_.begin(), rows_.begin() + removeCount);
-    endRemoveRows();
-    selectedRow_ = selectedRow_ >= removeCount
-        ? selectedRow_ - removeCount : -1;
-  }
-  const auto first = rowCount();
-  const auto last = first + static_cast<int>(batch.messages.size()) - 1;
-  beginInsertRows({}, first, last);
+  makeRoom(static_cast<int>(batch.messages.size()));
   const qint64 slotMilliseconds = batch.slotStartEpochNanoseconds / 1'000'000;
+  const auto first = insertPosition(slotMilliseconds);
+  const auto count = static_cast<int>(batch.messages.size());
+  std::vector<Row> added;
+  added.reserve(batch.messages.size());
   for (const auto& message : batch.messages) {
     Row row{slotMilliseconds, message, band, batch.mode, {}, {}};
     const auto decodedGrid = QString::fromStdString(message.grid).toUpper();
     row.grid = gridResolver_ ? gridResolver_(QString::fromStdString(message.call2), decodedGrid) : decodedGrid;
     row.worked = workedFor(row);
     statuses.push_back(row.worked);
-    rows_.push_back(std::move(row));
+    added.push_back(std::move(row));
   }
+  beginInsertRows({}, first, first + count - 1);
+  rows_.insert(rows_.begin() + first, std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()));
+  if (selectedRow_ >= first) selectedRow_ += count;
   endInsertRows();
-  if (first > 0) emit dataChanged(index(0), index(first - 1), {SourceRowRole});
+  if (rowCount() > count)
+    emit dataChanged(index(0), index(rowCount() - 1), {SourceRowRole, PeriodStartRole});
   emit countChanged();
   return statuses;
+}
+
+void DecodeListModel::appendTransmitted(const qint64 slotMilliseconds, const QString& text,
+                                        const double audioFrequencyHz, const shdigi::DigitalMode mode,
+                                        const QString& band) {
+  if (text.trimmed().isEmpty()) return;
+  makeRoom(1);
+  Row row{slotMilliseconds, {}, band, mode, {}, {}, true};
+  row.message.text = text.trimmed().toStdString();
+  row.message.frequencyHz = static_cast<float>(audioFrequencyHz);
+  const auto position = insertPosition(slotMilliseconds);
+  beginInsertRows({}, position, position);
+  rows_.insert(rows_.begin() + position, std::move(row));
+  if (selectedRow_ >= position) ++selectedRow_;
+  endInsertRows();
+  if (rowCount() > 1) emit dataChanged(index(0), index(rowCount() - 1), {SourceRowRole, PeriodStartRole});
+  emit countChanged();
 }
 
 std::optional<DecodeListModel::Selection> DecodeListModel::selectionAt(
     const int row) const {
   if (row < 0 || row >= rowCount()) return std::nullopt;
   const auto& value = rows_[static_cast<std::size_t>(row)];
+  if (value.transmitted) return std::nullopt;
   return Selection{value.slotMilliseconds, value.message};
 }
 
 void DecodeListModel::setSelectedRow(const int row) {
-  const int next = row >= 0 && row < rowCount() ? row : -1;
+  const int next = row >= 0 && row < rowCount() && !rows_[static_cast<std::size_t>(row)].transmitted ? row : -1;
   if (next == selectedRow_) return;
   const int previous = selectedRow_;
   selectedRow_ = next;

@@ -2102,6 +2102,7 @@ void AppController::updateWaveformTransmission() {
       now >= pending.plan.slotStartEpochNanoseconds) {
     pending.loggedStart = true;
     noteQsoTransmissionStarted(now / 1'000'000LL);
+    showSentMessage(pending.plan);
   }
   if (!pending.calibration && state == State::fault) {
     stopAutomaticOperation();
@@ -2958,8 +2959,10 @@ void AppController::updateTxPreview() {
           cancelTxPreview();
           return;
         }
-        if (txOnAirPhysical_ && txPreviewPacketsConsumed_ == 0)
+        if (txOnAirPhysical_ && txPreviewPacketsConsumed_ == 0) {
           noteQsoTransmissionStarted(now / 1'000'000LL);
+          if (txPreview_.plan()) showSentMessage(*txPreview_.plan());
+        }
         ++txPreviewPacketsConsumed_;
       }
     } else {
@@ -3354,10 +3357,8 @@ bool AppController::targetBusy(bool mainReceiver, const QString& target,
     // Conflicting messages in one period: yield rather than call over a QSO.
     busy = busy || !activity->empty();
   };
-  for (int row = 0; row < model.rowCount(); ++row) {
-    const auto selection = model.selectionAt(row);
-    inspect(selection->slotMilliseconds, selection->message);
-  }
+  for (int row = 0; row < model.rowCount(); ++row)
+    if (const auto selection = model.selectionAt(row)) inspect(selection->slotMilliseconds, selection->message);
   if (batch) for (const auto& message : batch->messages)
     inspect(batch->slotStartEpochNanoseconds / 1'000'000LL, message);
   return busy;
@@ -3605,6 +3606,13 @@ void AppController::captureQsoReply(const QString& message) {
   else if (report == "73" || report == "RR73" || report == "RRR") qsoLogDraft_["signoffReceived"] = report;
   emit logDraftChanged();
 }
+void AppController::showSentMessage(const shdigi::TxSequencePlan& plan) {
+  auto& model = plan.route.receiver == "sub" ? subDecodes_ : mainDecodes_;
+  model.appendTransmitted(plan.slotStartEpochNanoseconds / 1'000'000LL, QString::fromStdString(plan.message),
+                          plan.route.audioFrequencyHz, plan.route.mode,
+                          StationStore::bandForFrequency(plan.route.dialFrequencyHz));
+}
+
 void AppController::noteQsoTransmissionStarted(qint64 milliseconds) {
   if (houndMode_ && hound_.active()) {
     qsoLogDraft_["frequencyHz"] = static_cast<qulonglong>(selectedDialFrequencyHz_ + selectedAudioFrequencyHz_);

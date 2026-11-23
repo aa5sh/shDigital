@@ -551,6 +551,44 @@ class DisplayTests : public QObject {
     model.clear();
     QCOMPARE(model.viewModel()->rowCount(), 0);
   }
+  void transmittedMessagesInDecodeList() {
+    DecodeListModel model;
+    model.setWorkedLookup([](const QString&, const QString&, shdigi::DigitalMode, qint64) {
+      return DecodeListModel::WorkedStatus{false, true, true};
+    });
+    shdigi::DecodeBatch batch;
+    batch.slotStartEpochNanoseconds = 0;
+    batch.messages = {{.text = "CQ K1ABC EM13", .call2 = "K1ABC", .frequencyHz = 1200}};
+    model.append(batch, "20m");
+    model.setSelectedRow(0);
+    // Our reply starts at 15 s, before the 0 s slot's late decodes arrive.
+    model.appendTransmitted(15'000, " K1ABC AA5SH EM12 ", 1500, shdigi::DigitalMode::ft8, "20m");
+    batch.messages = {{.text = "CQ K2ABC FN20", .call2 = "K2ABC", .frequencyHz = 800}};
+    model.append(batch, "20m");
+    QCOMPARE(model.rowCount(), 3);
+    const auto tx = model.index(2);
+    QVERIFY(model.data(tx, DecodeListModel::TransmittedRole).toBool());
+    QCOMPARE(model.data(tx, DecodeListModel::TextRole).toString(), QStringLiteral("K1ABC AA5SH EM12"));
+    QCOMPARE(model.data(tx, DecodeListModel::FrequencyRole).toDouble(), 1500.0);
+    QCOMPARE(model.data(tx, DecodeListModel::UtcRole).toString(), QStringLiteral("00:00:15"));
+    QVERIFY(model.data(tx, DecodeListModel::PeriodStartRole).toBool());
+    QVERIFY(!model.data(tx, DecodeListModel::NewCallRole).toBool());
+    QVERIFY(!model.data(tx, DecodeListModel::AvailableRole).toBool());
+    QVERIFY(!model.data(model.index(1), DecodeListModel::TransmittedRole).toBool());
+    QVERIFY(!model.data(model.index(1), DecodeListModel::PeriodStartRole).toBool());
+    QVERIFY(!model.selectionAt(2));
+    QVERIFY(model.selectionAt(1));
+    QVERIFY(model.data(model.index(0), DecodeListModel::SelectedRole).toBool());
+    model.setSelectedRow(2);
+    QVERIFY(!model.data(tx, DecodeListModel::SelectedRole).toBool());
+    // The next period's decodes follow the transmission.
+    batch.slotStartEpochNanoseconds = 30'000'000'000;
+    model.append(batch, "20m");
+    QCOMPARE(model.rowCount(), 4);
+    QVERIFY(!model.data(model.index(3), DecodeListModel::TransmittedRole).toBool());
+    model.setUnworkedOnly(true);
+    QCOMPARE(model.viewModel()->rowCount(), 3);
+  }
   void ic705Calibration_data() {
     QTest::addColumn<int>("ending");
     QTest::newRow("plateau below target") << 0;

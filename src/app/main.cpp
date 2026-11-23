@@ -18,7 +18,11 @@ int main(int argc, char* argv[]) {
   qInfo() << "Startup: application ready in" << startup.elapsed() << "ms";
   QGuiApplication::setApplicationName("shDigital");
   QGuiApplication::setOrganizationName("AA5SH");
+#ifndef Q_OS_MACOS
+  // macOS takes the Dock icon from the bundle's shDigital.icns; a window icon
+  // would replace it with the square PNG while the app runs.
   QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/shDigital-256.png")));
+#endif
   QQuickStyle::setStyle(QStringLiteral("Fusion"));
 
   QQmlApplicationEngine engine;

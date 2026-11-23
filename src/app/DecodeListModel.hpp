@@ -40,7 +40,8 @@ class DecodeListModel final : public QAbstractListModel {
     DistanceKmRole,
     BearingRole,
     LotwRole,
-    BandRole
+    BandRole,
+    TransmittedRole
   };
 
   struct Selection {
@@ -72,6 +73,10 @@ class DecodeListModel final : public QAbstractListModel {
   void setUnworkedOnly(bool enabled);
   // Returns the worked status of each appended message, in batch order.
   std::vector<WorkedStatus> append(const shdigi::DecodeBatch& batch, const QString& band = {});
+  // Adds a message this station sent, shown among the decodes in time order.
+  void appendTransmitted(qint64 slotMilliseconds, const QString& text, double audioFrequencyHz,
+                         shdigi::DigitalMode mode, const QString& band = {});
+  // Empty for rows this station transmitted.
   [[nodiscard]] std::optional<Selection> selectionAt(int row) const;
   void setSelectedRow(int row);
   Q_INVOKABLE void clear();
@@ -88,8 +93,14 @@ class DecodeListModel final : public QAbstractListModel {
     shdigi::DigitalMode mode;
     WorkedStatus worked;
     QString grid;
+    bool transmitted{};
   };
   WorkedStatus workedFor(const Row& row) const;
+  // Drops the oldest rows so that count more fit.
+  void makeRoom(int count);
+  // Rows from a slot arrive after a transmission that started later; they go
+  // before such trailing transmitted rows.
+  int insertPosition(qint64 slotMilliseconds) const;
   static constexpr int maximumRows{250};
   std::vector<Row> rows_;
   int selectedRow_{-1};

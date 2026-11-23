@@ -4,6 +4,9 @@
 #include "DecodeListModel.hpp"
 #include "CountryDatabase.hpp"
 #include "StationStore.hpp"
+#include "AlertSound.hpp"
+#include "LotwUsers.hpp"
+#include "OperatingAids.hpp"
 #include "shdigi/core/QsoMessagePlan.hpp"
 #include "shdigi/core/QsoSequencer.hpp"
 #include "shdigi/core/HoundSequencer.hpp"
@@ -13,6 +16,7 @@
 #include "shdigi/core/RadioAdapter.hpp"
 #include "shdigi/decoder/K4DualDecodePipeline.hpp"
 #include "shdigi/interoperability/WsjtUdpReporter.hpp"
+#include "shdigi/interoperability/PskReporter.hpp"
 #include "shdigi/radios/RadioAdapterRegistry.hpp"
 #include "shdigi/radios/k4/K4TxAudioPacketizer.hpp"
 
@@ -54,6 +58,15 @@ class AppController final : public QObject {
   Q_PROPERTY(QString decodeTimingDetail READ decodeTimingDetail NOTIFY streamHealthChanged)
   Q_PROPERTY(int decodeBatches READ decodeBatches NOTIFY streamHealthChanged)
   Q_PROPERTY(int droppedDecodeWindows READ droppedDecodeWindows NOTIFY streamHealthChanged)
+  Q_PROPERTY(QString clockStatus READ clockStatus NOTIFY streamHealthChanged)
+  Q_PROPERTY(int clockState READ clockState NOTIFY streamHealthChanged)
+  Q_PROPERTY(QVariantList callers READ callers NOTIFY callersChanged)
+  Q_PROPERTY(int callerPolicy READ callerPolicy NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(int txWatchdogMinutes READ txWatchdogMinutes NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(bool lotwEnabled READ lotwEnabled NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(QString lotwStatus READ lotwStatus NOTIFY lotwChanged)
+  Q_PROPERTY(bool pskReporterEnabled READ pskReporterEnabled NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(QString selectedWorkedNote READ selectedWorkedNote NOTIFY workedNoteChanged)
   Q_PROPERTY(QString stationCallsign READ stationCallsign NOTIFY stationIdentityChanged)
   Q_PROPERTY(QString stationGrid READ stationGrid NOTIFY stationIdentityChanged)
   Q_PROPERTY(bool decodeSelected READ decodeSelected NOTIFY selectionChanged)
@@ -176,6 +189,18 @@ class AppController final : public QObject {
   [[nodiscard]] int droppedPackets() const { return droppedPackets_; }
   [[nodiscard]] int decodeBatches() const { return decodeBatches_; }
   [[nodiscard]] int droppedDecodeWindows() const { return droppedDecodeWindows_; }
+  [[nodiscard]] QString clockStatus() const { return dtMonitor_.status(); }
+  // 0 unknown, 1 ok, 2 warning, 3 fault (TX blocked).
+  [[nodiscard]] int clockState() const { return static_cast<int>(dtMonitor_.state()); }
+  [[nodiscard]] QVariantList callers() const;
+  [[nodiscard]] int callerPolicy() const { return static_cast<int>(callerPolicy_); }
+  [[nodiscard]] int txWatchdogMinutes() const { return txWatchdogMinutes_; }
+  [[nodiscard]] bool lotwEnabled() const { return lotwEnabled_; }
+  [[nodiscard]] QString lotwStatus() const { return lotw_.status(); }
+  [[nodiscard]] bool pskReporterEnabled() const { return pskReporterEnabled_; }
+  [[nodiscard]] QString selectedWorkedNote() const;
+  // Network downloads deferred until the first frame is on screen.
+  void startBackgroundUpdates();
   [[nodiscard]] QString stationCallsign() const { return stationCallsign_; }
   [[nodiscard]] QString stationGrid() const { return stationGrid_; }
   [[nodiscard]] bool decodeSelected() const { return decodeSelected_; }
@@ -254,6 +279,10 @@ class AppController final : public QObject {
   Q_INVOKABLE void startTxWorkflow();
   Q_INVOKABLE void startIC705Calibration(int alcLimitPercent = 0, bool autoFind = true);
   Q_INVOKABLE void clearDecodes();
+  Q_INVOKABLE void setOperatingAids(int callerPolicy, int txWatchdogMinutes,
+                                    bool lotwEnabled, bool pskReporterEnabled);
+  Q_INVOKABLE void workCaller(const QString& call);
+  Q_INVOKABLE void playAlert();
 
  signals:
   void audioFrequencyChanged();
@@ -279,6 +308,11 @@ class AppController final : public QObject {
   void txWorkflowChanged();
   void wsjtUdpSettingsChanged();
   void operatingSettingsChanged();
+  void callersChanged();
+  void lotwChanged();
+  void workedNoteChanged();
+  // Emitted for every decoded message so the UI can apply alert rules.
+  void decodeReceived(const QString& text, bool newCall, bool newDxcc, bool newGrid);
 
  private:
   static std::optional<quint64> defaultDialFrequency(
@@ -304,6 +338,9 @@ class AppController final : public QObject {
     quint64 sessionGeneration{};
     quint64 modeGeneration{};
     bool mainReceiver{};
+    // Dial when the window was captured; the band label must not follow a
+    // retune that happens while the decode is running.
+    std::uint64_t dialFrequencyHz{};
   };
 
   static shdigi::DigitalMode digitalMode(const QString& mode);
@@ -329,6 +366,28 @@ class AppController final : public QObject {
   qint64 requestedTxDeadline_{};
   qint64 autoReplyProgressDeadline_{};
   qint64 cqResumeAtMilliseconds_{};
+  std::int64_t cqResumeAfterSlot_{};
+  void resumeCqOrWorkCaller();
+  void workCaller(const aids::Caller& caller);
+  void observeCallers(const shdigi::DecodeBatch& batch);
+  void reportSpots(const shdigi::DecodeBatch& batch, std::uint64_t dialFrequencyHz);
+  void configurePskReporter();
+  void noteTxProgress();
+  void checkTxWatchdog();
+  [[nodiscard]] bool clockBlocksTx() const { return dtMonitor_.state() == aids::DtMonitor::State::fault; }
+  aids::DtMonitor dtMonitor_;
+  QString lastClockStatus_;
+  aids::CallerQueue callerQueue_;
+  aids::CallerPolicy callerPolicy_{aids::CallerPolicy::firstIn};
+  int txWatchdogMinutes_{6};
+  qint64 lastTxProgressMs_{};
+  bool lotwEnabled_{true};
+  LotwUsers lotw_;
+  AlertSound alertSound_;
+  qint64 lastAlertMs_{};
+  shdigi::psk::Reporter pskReporter_;
+  bool pskReporterEnabled_{};
+  QHash<QString, QString> knownGrids_;
   bool requestedRoutePrepared_{};
   QStringList autoReplyAttemptedCalls_;
   void resetSessionData();

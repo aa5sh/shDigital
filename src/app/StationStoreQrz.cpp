@@ -241,6 +241,8 @@ QString StationStore::applyQrz(const QrzJob& job, const QVariantMap& fields) {
   query.addBindValue(job.key);
   query.addBindValue(job.call);
   if (!query.exec()) return "Could not save QRZ details for " + job.call + ".";
+  workedDxccCache_.clear();
+  workedGridCache_.clear();
   emit logChanged();
   return "Saved QRZ details for " + job.call + ".";
 }

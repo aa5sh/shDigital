@@ -62,6 +62,9 @@ if(TARGET shdigi_wsjt_udp)
   add_executable(shdigi_wsjt_udp_tests interoperability/WsjtMessageCodecTests.cpp)
   target_link_libraries(shdigi_wsjt_udp_tests PRIVATE shdigi_wsjt_udp Qt6::Core)
   add_test(NAME shdigi_wsjt_udp_tests COMMAND shdigi_wsjt_udp_tests)
+  add_executable(shdigi_psk_reporter_tests interoperability/PskReporterTests.cpp)
+  target_link_libraries(shdigi_psk_reporter_tests PRIVATE shdigi_wsjt_udp Qt6::Core Qt6::Network)
+  add_test(NAME shdigi_psk_reporter_tests COMMAND shdigi_psk_reporter_tests)
 endif()
 
 if(TARGET shdigi_decoder)
@@ -109,7 +112,10 @@ if(TARGET shdigi_app)
     ../src/app/WaterfallItem.cpp ../src/app/WaterfallItem.hpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
     ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp
-    ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp)
+    ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp
+    ../src/app/OperatingAids.cpp ../src/app/OperatingAids.hpp
+    ../src/app/LotwUsers.cpp ../src/app/LotwUsers.hpp
+    ../src/app/AlertSound.cpp ../src/app/AlertSound.hpp)
   target_include_directories(shdigi_display_tests PRIVATE ../src/app)
   if(APPLE)
     target_link_libraries(shdigi_display_tests PRIVATE "-framework Security" "-framework CoreFoundation")
@@ -120,7 +126,7 @@ if(TARGET shdigi_app)
     SHDIGI_MAIN_QML="${PROJECT_SOURCE_DIR}/src/app/qml/Main.qml")
   target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_decoder
     shdigi_ftx shdigi_radio_k4_qt shdigi_radio_yaesu shdigi_wsjt_udp Qt6::Core Qt6::Gui
-    Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Test Qt6::Sql ZLIB::ZLIB)
+    Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Test Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
   qt_add_resources(shdigi_display_tests country_data_test PREFIX "/countries"
     BASE ../src/app/data FILES ../src/app/data/cty.csv)
   # Keep a report even when the Windows runner does not capture QtTest stdout.
@@ -129,6 +135,14 @@ if(TARGET shdigi_app)
   set_tests_properties(shdigi_display_tests PROPERTIES
     LABELS realtime
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;SHDIGI_SECRET_STORE=memory")
+endif()
+
+if(TARGET shdigi_app)
+  add_executable(shdigi_operating_aids_tests app/OperatingAidsTests.cpp
+    ../src/app/OperatingAids.cpp ../src/app/OperatingAids.hpp)
+  target_include_directories(shdigi_operating_aids_tests PRIVATE ../src/app)
+  target_link_libraries(shdigi_operating_aids_tests PRIVATE shdigi_decoder Qt6::Core Qt6::Test)
+  add_test(NAME shdigi_operating_aids_tests COMMAND shdigi_operating_aids_tests)
 endif()
 
 add_executable(shdigi_qso_sequencer_tests core/QsoSequencerTests.cpp)

@@ -14,7 +14,9 @@ qt_add_executable(shdigi_app
   WaterfallItem.cpp
   WaterfallItem.hpp
   CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp
-  SecretStore.cpp SecretStore.hpp)
+  SecretStore.cpp SecretStore.hpp OperatingAids.cpp OperatingAids.hpp
+  LotwUsers.cpp LotwUsers.hpp AlertSound.cpp AlertSound.hpp)
+target_compile_definitions(shdigi_app PRIVATE SHDIGI_VERSION="${PROJECT_VERSION}")
 qt_add_qml_module(shdigi_app
   URI ShDigi
   VERSION 1.0

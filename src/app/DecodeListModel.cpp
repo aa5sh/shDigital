@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "DecodeListModel.hpp"
+#include "OperatingAids.hpp"
 
 #include <QDateTime>
 #include <QTimeZone>
@@ -45,6 +46,17 @@ QVariant DecodeListModel::data(const QModelIndex& index, const int role) const {
       return !message.call2.empty() && message.call2.find("...") == std::string::npos && !row.band.isEmpty() && !row.worked.today &&
           (text.startsWith(QStringLiteral("CQ ")) || endings.match(text).hasMatch());
     }
+    case NewGridRole: return row.worked.newGrid;
+    case BandRole: return row.band;
+    case ResolvedGridRole: return row.grid;
+    case DistanceKmRole:
+    case BearingRole: {
+      const auto path = aids::path(homeGrid_, row.grid);
+      if (!path) return -1;
+      return role == DistanceKmRole ? qRound(path->kilometres) : qRound(path->bearingDegrees) % 360;
+    }
+    case LotwRole:
+      return lotwLookup_ && !message.call2.empty() && lotwLookup_(QString::fromStdString(message.call2));
     case CountryRole:
       return countryLookup_ ? countryLookup_(QString::fromStdString(message.call2), row.slotMilliseconds) : QString{};
     case SelectedRole: return index.row() == selectedRow_;
@@ -72,13 +84,27 @@ QHash<int, QByteArray> DecodeListModel::roleNames() const {
           {NewDxccRole, "newDxcc"},
           {AvailableRole, "available"},
           {SourceRowRole, "sourceRow"},
-          {CountryRole, "countryName"}};
+          {CountryRole, "countryName"},
+          {NewGridRole, "newGrid"},
+          {ResolvedGridRole, "resolvedGrid"},
+          {DistanceKmRole, "distanceKm"},
+          {BearingRole, "bearing"},
+          {LotwRole, "lotwUser"},
+          {BandRole, "band"}};
 }
 
-void DecodeListModel::append(const shdigi::DecodeBatch& batch, const QString& band) {
+DecodeListModel::WorkedStatus DecodeListModel::workedFor(const Row& row) const {
+  auto worked = workedLookup_ ? workedLookup_(QString::fromStdString(row.message.call2), row.band, row.mode, row.slotMilliseconds) : WorkedStatus{};
+  worked.newGrid = newGridLookup_ && row.grid.size() >= 4 && !row.band.isEmpty() &&
+                   newGridLookup_(row.grid.left(4), row.band, row.mode);
+  return worked;
+}
+
+std::vector<DecodeListModel::WorkedStatus> DecodeListModel::append(const shdigi::DecodeBatch& batch, const QString& band) {
   periodCount_ = static_cast<int>(batch.messages.size());
   emit countChanged();
-  if (batch.messages.empty()) return;
+  std::vector<WorkedStatus> statuses;
+  if (batch.messages.empty()) return statuses;
   const auto overflow = static_cast<int>(rows_.size() + batch.messages.size()) -
                         maximumRows;
   if (overflow > 0) {
@@ -94,12 +120,17 @@ void DecodeListModel::append(const shdigi::DecodeBatch& batch, const QString& ba
   beginInsertRows({}, first, last);
   const qint64 slotMilliseconds = batch.slotStartEpochNanoseconds / 1'000'000;
   for (const auto& message : batch.messages) {
-    const auto worked = workedLookup_ ? workedLookup_(QString::fromStdString(message.call2), band, batch.mode, slotMilliseconds) : WorkedStatus{};
-    rows_.push_back({slotMilliseconds, message, band, batch.mode, worked});
+    Row row{slotMilliseconds, message, band, batch.mode, {}, {}};
+    const auto decodedGrid = QString::fromStdString(message.grid).toUpper();
+    row.grid = gridResolver_ ? gridResolver_(QString::fromStdString(message.call2), decodedGrid) : decodedGrid;
+    row.worked = workedFor(row);
+    statuses.push_back(row.worked);
+    rows_.push_back(std::move(row));
   }
   endInsertRows();
   if (first > 0) emit dataChanged(index(0), index(first - 1), {SourceRowRole});
   emit countChanged();
+  return statuses;
 }
 
 std::optional<DecodeListModel::Selection> DecodeListModel::selectionAt(
@@ -145,9 +176,32 @@ void DecodeListModel::setWorkedLookup(std::function<WorkedStatus(const QString&,
 }
 
 void DecodeListModel::refreshWorked() {
-  for (auto& row : rows_)
-    row.worked = workedLookup_ ? workedLookup_(QString::fromStdString(row.message.call2), row.band, row.mode, row.slotMilliseconds) : WorkedStatus{};
-  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {WorkedTodayRole, NewCallRole, NewDxccRole, AvailableRole, SourceRowRole});
+  for (auto& row : rows_) row.worked = workedFor(row);
+  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {WorkedTodayRole, NewCallRole, NewDxccRole, NewGridRole, AvailableRole, SourceRowRole});
+}
+
+void DecodeListModel::setGridResolver(std::function<QString(const QString&, const QString&)> resolver) {
+  gridResolver_ = std::move(resolver);
+}
+
+void DecodeListModel::setNewGridLookup(std::function<bool(const QString&, const QString&, shdigi::DigitalMode)> lookup) {
+  newGridLookup_ = std::move(lookup);
+  refreshWorked();
+}
+
+void DecodeListModel::setLotwLookup(std::function<bool(const QString&)> lookup) {
+  lotwLookup_ = std::move(lookup);
+  refreshLotw();
+}
+
+void DecodeListModel::refreshLotw() {
+  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {LotwRole});
+}
+
+void DecodeListModel::setHomeGrid(const QString& grid) {
+  if (grid == homeGrid_) return;
+  homeGrid_ = grid;
+  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {DistanceKmRole, BearingRole});
 }
 
 void DecodeListModel::setUnworkedOnly(bool enabled) {

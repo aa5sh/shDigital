@@ -23,6 +23,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <future>
 #include <QUuid>
 #include <qqml.h>
 
@@ -1564,6 +1565,121 @@ class DisplayTests : public QObject {
     QVERIFY(controller.activateRadioProfile("ftx"));
     QVERIFY(!controller.connected()); QVERIFY(!controller.transmitSupported());
     QCOMPARE(controller.decodeReceiverId(false),std::string("ftx1.sub"));
+  }
+  static void pushDecode(AppController& controller, shdigi::DecodeBatch batch, std::uint64_t dial) {
+    std::promise<shdigi::DecodeBatch> promise;
+    batch.receiver = controller.decodeReceiverId(true);
+    promise.set_value(std::move(batch));
+    controller.pending_.push_back({promise.get_future(), controller.generation_,
+                                   controller.mainModeGeneration_, true, dial});
+  }
+  void operatingAids() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("aids.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    // The band comes from the dial when the period was captured, not after a retune.
+    controller.mainFrequencyHz_ = 14'074'000;
+    const qint64 period = 15'000'000'000LL;
+    const auto slot = (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / period - 1) * period;
+    shdigi::DecodeBatch batch;
+    batch.slotStartEpochNanoseconds = slot;
+    batch.messages = {{.text = "CQ K1ABC FN42", .call2 = "K1ABC", .grid = "FN42", .frequencyHz = 1200,
+                       .deltaTimeSeconds = 0.2F, .estimatedSnrDb = -5}};
+    pushDecode(controller, batch, 7'074'000);
+    controller.pollDecodes();
+    QCOMPARE(controller.mainDecodes_.rowCount(), 1);
+    const auto index = controller.mainDecodes_.index(0);
+    QCOMPARE(controller.mainDecodes_.data(index, DecodeListModel::BandRole).toString(), QString("40m"));
+    QVERIFY(controller.mainDecodes_.data(index, DecodeListModel::NewGridRole).toBool());
+    const auto km = controller.mainDecodes_.data(index, DecodeListModel::DistanceKmRole).toInt();
+    QVERIFY2(km > 2400 && km < 2600, qPrintable(QString::number(km)));
+    // A grid learned from a CQ is reused for that station's later messages.
+    batch.messages = {{.text = "W1AW K1ABC -05", .call2 = "K1ABC", .frequencyHz = 1200}};
+    controller.mainDecodes_.append(batch, "20m");
+    QCOMPARE(controller.mainDecodes_.data(controller.mainDecodes_.index(1), DecodeListModel::ResolvedGridRole).toString(), QString("FN42"));
+
+    // Worked-before note on manual selection.
+    QVERIFY(controller.stationStore_.saveQso({{"call", "K1ABC"}, {"mode", "FT8"}, {"frequencyHz", 14'075'200},
+        {"started", QDateTime::currentMSecsSinceEpoch()}, {"grid", "FN42"}}));
+    QVERIFY(!controller.mainDecodes_.data(controller.mainDecodes_.index(1), DecodeListModel::NewGridRole).toBool());
+    controller.selectDecode(true, 1);
+    QCOMPARE(controller.selectedWorkedNote(), QString("Worked today on 20m FT8"));
+    controller.clearSelection();
+
+    // A clock offset beyond two seconds blocks transmit.
+    for (int i = 0; i < 20; ++i) controller.dtMonitor_.add(slot / 1'000'000LL, 2.6F, -5.0F);
+    QCOMPARE(controller.clockState(), 3);
+    controller.startOnAirTransmission();
+    QVERIFY(controller.errorText().startsWith("TX blocked: decodes are DT +2.60 s"));
+    QVERIFY(!controller.waveformTransmission_);
+    controller.dtMonitor_.clear();
+
+    // The watchdog stops automatic operation after the configured idle time.
+    controller.setOperatingAids(0, 1, false, false);
+    controller.setOperatingMode(AppController::OperatingMode::callingCq);
+    controller.checkTxWatchdog();
+    QVERIFY(controller.callingCq());
+    controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() - 61'000;
+    controller.checkTxWatchdog();
+    QVERIFY(!controller.callingCq());
+    QVERIFY(controller.errorText().startsWith("TX watchdog: stopped after 1 min"));
+
+    // Calls to us are queued with their details; R-reports are not new callers.
+    batch.messages = {{.text = "AA5SH W2XYZ FN20", .call2 = "W2XYZ", .grid = "FN20", .estimatedSnrDb = -8},
+                      {.text = "AA5SH N3ABC R-10", .call2 = "N3ABC", .estimatedSnrDb = -3}};
+    batch.receiver = controller.decodeReceiverId(true);
+    controller.observeCallers(batch);
+    const auto callers = controller.callers();
+    QCOMPARE(callers.size(), 1);
+    QCOMPARE(callers.first().toMap().value("call").toString(), QString("W2XYZ"));
+    QCOMPARE(callers.first().toMap().value("grid").toString(), QString("FN20"));
+  }
+  void cqResumeAnswersQueuedCaller() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    FakeRadio radio;
+    radio.radioMode = QByteArray::fromHex("0101");
+    radio.radioData = QByteArray::fromHex("060101");
+    radio.frequencyBcd = QByteArray::fromHex("0040071400");
+    AppController controller(nullptr, settings.filePath("resume.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    const auto icomId = controller.stationStore_.saveProfile({{"name", "Portable"},
+        {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+        {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"},
+        {"mainMode", "FT8"}});
+    QVERIFY(controller.selectRadioProfile(icomId));
+    QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    QTRY_VERIFY(controller.connected());
+    QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+    QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+    QTRY_VERIFY(controller.mainFrequencyHz_ != 0);
+    controller.callCq();
+    QVERIFY(controller.callingCq());
+    controller.cancelTxPreview();
+    controller.setOperatingMode(AppController::OperatingMode::callingCq);
+    QTRY_VERIFY(!controller.txPreviewRunning());
+
+    // A QSO just completed: CQ resumes only after the next period is decoded.
+    const qint64 period = 15'000'000'000LL;
+    const auto slot = (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / period - 1) * period;
+    controller.cqResumeAfterSlot_ = slot;
+    controller.cqResumeAtMilliseconds_ = QDateTime::currentMSecsSinceEpoch() + 60'000;
+    shdigi::DecodeBatch batch;
+    batch.slotStartEpochNanoseconds = slot;
+    batch.messages = {{.text = "AA5SH K1ABC FN42", .call1 = "AA5SH", .call2 = "K1ABC", .grid = "FN42",
+                       .frequencyHz = 1300, .estimatedSnrDb = -6}};
+    pushDecode(controller, batch, controller.mainFrequencyHz_);
+    controller.pollDecodes();
+    QCOMPARE(controller.cqResumeAtMilliseconds_, 0);
+    QVERIFY(controller.callingCq());
+    QCOMPARE(controller.selectedTarget(), QString("K1ABC"));
+    QCOMPARE(controller.selectedQsoMessage(), QString("K1ABC AA5SH -06"));
+    QVERIFY(controller.callers().isEmpty());
+    controller.haltTx();
+    controller.disconnectK4();
   }
   void switchRadioWithoutRestart() {
     QTemporaryDir settings;

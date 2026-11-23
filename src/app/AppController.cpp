@@ -89,6 +89,34 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   };
   mainDecodes_.setWorkedLookup(workedLookup);
   subDecodes_.setWorkedLookup(workedLookup);
+  auto gridResolver = [this](QString call, const QString& decodedGrid) {
+    call.remove('<'); call.remove('>');
+    if (call.isEmpty() || call.contains(QStringLiteral("..."))) return decodedGrid;
+    if (aids::validGrid(decodedGrid)) {
+      knownGrids_.insert(call, decodedGrid.toUpper());
+      return decodedGrid.toUpper();
+    }
+    return knownGrids_.value(call);
+  };
+  mainDecodes_.setGridResolver(gridResolver);
+  subDecodes_.setGridResolver(gridResolver);
+  auto newGrid = [this](const QString& grid, const QString& band, shdigi::DigitalMode mode) {
+    return !stationStore_.workedGrid(grid, band, mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8"));
+  };
+  mainDecodes_.setNewGridLookup(newGrid);
+  subDecodes_.setNewGridLookup(newGrid);
+  auto lotwUser = [this](const QString& call) { return lotwEnabled_ && lotw_.active(call); };
+  mainDecodes_.setLotwLookup(lotwUser);
+  subDecodes_.setLotwLookup(lotwUser);
+  connect(&lotw_, &LotwUsers::changed, this, [this] {
+    mainDecodes_.refreshLotw(); subDecodes_.refreshLotw(); emit lotwChanged();
+  });
+  connect(this, &AppController::selectionChanged, this, &AppController::workedNoteChanged);
+  connect(&stationStore_, &StationStore::logChanged, this, &AppController::workedNoteChanged);
+  connect(&pskReporter_, &shdigi::psk::Reporter::error, this, [this](const QString& detail) {
+    errorText_ = detail;
+    emit errorTextChanged();
+  });
   auto refreshWorked = [this] { mainDecodes_.refreshWorked(); subDecodes_.refreshWorked(); };
   connect(&stationStore_, &StationStore::logChanged, this, refreshWorked);
   connect(&stationStore_, &StationStore::qsoReadyForBroadcast, this, [this](const QVariantMap& entry) {
@@ -149,6 +177,14 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   wsjtUdpPort_ = settings.value(QStringLiteral("wsjtUdp/port"), 2237).toInt();
   maximumCallAttempts_ = std::clamp(
       settings.value(QStringLiteral("qso/callAttempts"), 3).toInt(), 1, 10);
+  callerPolicy_ = static_cast<aids::CallerPolicy>(
+      std::clamp(settings.value(QStringLiteral("qso/callerPolicy"), 0).toInt(), 0, 2));
+  txWatchdogMinutes_ = std::clamp(settings.value(QStringLiteral("qso/txWatchdogMinutes"), 6).toInt(), 0, 60);
+  lotwEnabled_ = settings.value(QStringLiteral("aids/lotwUsers"), true).toBool();
+  pskReporterEnabled_ = settings.value(QStringLiteral("aids/pskReporter"), false).toBool();
+  mainDecodes_.setHomeGrid(stationGrid_);
+  subDecodes_.setHomeGrid(stationGrid_);
+  configurePskReporter();
   wsjtUdp_.configure(wsjtUdpEnabled_, wsjtUdpHost_,
                      static_cast<quint16>(wsjtUdpPort_));
   connect(&wsjtUdp_, &shdigi::wsjt::UdpReporter::error, this,
@@ -215,10 +251,10 @@ void AppController::bindRadioSession() {
       }
       if (result.main.decode)
         pending_.push_back({std::move(*result.main.decode), generation_,
-                            mainModeGeneration_, true});
+                            mainModeGeneration_, true, mainFrequencyHz_});
       if (result.sub.decode)
         pending_.push_back({std::move(*result.sub.decode), generation_,
-                            subModeGeneration_, false});
+                            subModeGeneration_, false, subFrequencyHz_});
     }
     emit streamHealthChanged();
   });
@@ -645,6 +681,7 @@ void AppController::stopAutomaticOperation() {
 
 void AppController::callCq() {
   if (houndMode_) return;
+  noteTxProgress();
   if (callingCq()) { haltTx(); return; }
   haltTx();
   if (!connected() || txPreviewRunning()) return;
@@ -660,6 +697,7 @@ void AppController::startCqCycle() {
 
 void AppController::toggleAutoReply() {
   if (houndMode_) return;
+  noteTxProgress();
   const bool wasEnabled = autoReply();
   haltTx();
   if (!wasEnabled && connected() && transmitSupported()) {
@@ -668,6 +706,7 @@ void AppController::toggleAutoReply() {
 }
 
 void AppController::activateDecode(bool mainReceiver, int row) {
+  noteTxProgress();
   if (houndMode_) { activateHoundDecode(mainReceiver, row); return; }
   if (!(mainReceiver ? mainDecodes_ : subDecodes_).selectionAt(row)) return;
   const auto mode = operatingMode_;
@@ -710,11 +749,8 @@ void AppController::updateRequestedTransmission() {
     setOperatingMode(OperatingMode::autoReply);
     autoReplyAttemptedCalls_ = attempted;
   }
-  if (cqResumeAtMilliseconds_ && callingCq() && !txPreviewRunning() && connected() &&
-      QDateTime::currentMSecsSinceEpoch() >= cqResumeAtMilliseconds_) {
-    cqResumeAtMilliseconds_ = 0;
-    startCqCycle();
-  }
+  if (cqResumeAtMilliseconds_ && QDateTime::currentMSecsSinceEpoch() >= cqResumeAtMilliseconds_)
+    resumeCqOrWorkCaller();
   if (!requestedTxDeadline_) return;
   if (QDateTime::currentMSecsSinceEpoch() >= requestedTxDeadline_) {
     stopAutomaticOperation();
@@ -788,6 +824,7 @@ void AppController::prepareCq() {
 }
 
 void AppController::startTxWorkflow() {
+  noteTxProgress();
   if (houndMode_ && !hound_.active()) { errorText_ = "Hound: click a fresh Fox decode to authorize calling."; emit errorTextChanged(); return; }
   if (automaticQso()) { haltTx(); return; }
   if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get()) && transmitSupported()) {
@@ -969,6 +1006,15 @@ void AppController::startBenchTransmission() {
 }
 
 void AppController::startOnAirTransmission() {
+  if (clockBlocksTx()) {
+    stopAutomaticOperation();
+    errorText_ = QStringLiteral("TX blocked: decodes are %1. Set the PC clock (NTP) before transmitting.")
+                     .arg(dtMonitor_.status().section(QStringLiteral(" · "), 0, 0));
+    emit errorTextChanged();
+    emit qsoMessagePlanChanged();
+    emit txWorkflowChanged();
+    return;
+  }
   if (!ensureTargetAvailable()) return;
   if (dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get())) {
     if (txPreviewRunning()) return;
@@ -1267,6 +1313,9 @@ void AppController::setStationIdentity(const QString& callsign,
   QSettings settings;
   settings.setValue(QStringLiteral("station/callsign"), stationCallsign_);
   settings.setValue(QStringLiteral("station/grid"), stationGrid_);
+  mainDecodes_.setHomeGrid(stationGrid_);
+  subDecodes_.setHomeGrid(stationGrid_);
+  configurePskReporter();
   emit stationIdentityChanged();
   rebuildQsoMessagePlan();
 }
@@ -1319,6 +1368,8 @@ void AppController::selectStation(bool mainReceiver, const DecodeListModel::Sele
                                   : QStringLiteral("VFO B");
   selectedTarget_ = targetCall(selected->message);
   selectedMessage_ = QString::fromStdString(selected->message.text);
+  callerQueue_.remove(selectedTarget_);
+  emit callersChanged();
   selectedSnrDb_ = selected->message.estimatedSnrDb;
   selectedRxSlotEpochNanoseconds_ = selected->slotMilliseconds * 1'000'000LL;
   selectedDialFrequencyHz_ = mainReceiver ? mainFrequencyHz_ : subFrequencyHz_;
@@ -2156,6 +2207,12 @@ int AppController::initialQsoMessageIndex() const {
 
 void AppController::pollDecodes() {
   checkHoundHealth();
+  checkTxWatchdog();
+  dtMonitor_.prune(QDateTime::currentMSecsSinceEpoch());
+  if (const auto clock = dtMonitor_.status(); clock != lastClockStatus_) {
+    lastClockStatus_ = clock;
+    emit streamHealthChanged();
+  }
   const auto workflowStatus = txWorkflowStatus();
   if (workflowStatus != lastTxWorkflowStatus_) {
     lastTxWorkflowStatus_ = workflowStatus;
@@ -2193,6 +2250,7 @@ void AppController::pollDecodes() {
     const auto sessionGeneration = iterator->sessionGeneration;
     const auto modeGeneration = iterator->modeGeneration;
     const auto mainReceiver = iterator->mainReceiver;
+    const auto capturedDial = iterator->dialFrequencyHz;
     iterator = pending_.erase(iterator);
     if (sessionGeneration != generation_ ||
         (mainReceiver && modeGeneration != mainModeGeneration_) ||
@@ -2206,8 +2264,19 @@ void AppController::pollDecodes() {
             .arg(mainReceiver ? "Main" : "Sub", batch.mode == shdigi::DigitalMode::ft4 ? "FT4" : "FT8")
             .arg(batch.queuedMilliseconds, 0, 'f', 0).arg(batch.decodeMilliseconds, 0, 'f', 0)
             .arg(batch.candidatesExamined).arg(batch.messages.size());
-    if (batch.receiver == decodeReceiverId(true)) mainDecodes_.append(batch, StationStore::bandForFrequency(mainFrequencyHz_));
-    else if (batch.receiver == decodeReceiverId(false)) subDecodes_.append(batch, StationStore::bandForFrequency(subFrequencyHz_));
+    const auto batchDial = capturedDial ? capturedDial
+        : batch.receiver == decodeReceiverId(true) ? mainFrequencyHz_ : subFrequencyHz_;
+    std::vector<DecodeListModel::WorkedStatus> statuses;
+    if (batch.receiver == decodeReceiverId(true)) statuses = mainDecodes_.append(batch, StationStore::bandForFrequency(batchDial));
+    else if (batch.receiver == decodeReceiverId(false)) statuses = subDecodes_.append(batch, StationStore::bandForFrequency(batchDial));
+    for (std::size_t i = 0; i < batch.messages.size(); ++i) {
+      const auto& message = batch.messages[i];
+      dtMonitor_.add(batch.slotStartEpochNanoseconds / 1'000'000LL, message.deltaTimeSeconds, message.estimatedSnrDb);
+      const auto status = i < statuses.size() ? statuses[i] : DecodeListModel::WorkedStatus{};
+      emit decodeReceived(QString::fromStdString(message.text), status.newCall, status.newDxcc, status.newGrid);
+    }
+    observeCallers(batch);
+    reportSpots(batch, batchDial);
     const auto decodeTime = QDateTime::fromMSecsSinceEpoch(
         batch.slotStartEpochNanoseconds / 1'000'000LL, QTimeZone::UTC).time();
     const auto mode = batch.mode == shdigi::DigitalMode::ft4
@@ -2256,6 +2325,11 @@ void AppController::pollDecodes() {
     }
     processQsoReceiveBatch(batch);
     processAutoReplyBatch(batch);
+    // After a completed QSO while calling CQ, decide once the following
+    // receive period is decoded so its callers are not ignored.
+    if (cqResumeAtMilliseconds_ && batch.receiver == decodeReceiverId(true) &&
+        batch.slotStartEpochNanoseconds >= cqResumeAfterSlot_)
+      resumeCqOrWorkCaller();
     if (!batch.succeeded()) {
       errorText_ = QString::fromStdString(batch.error);
       emit errorTextChanged();
@@ -2477,6 +2551,9 @@ void AppController::resetSessionData() {
   droppedPackets_ = 0;
   decodeBatches_ = 0;
   droppedDecodeWindows_ = 0;
+  dtMonitor_.clear();
+  callerQueue_.clear();
+  emit callersChanged();
   emit errorTextChanged();
   emit radioStateChanged();
   emit streamHealthChanged();
@@ -2634,9 +2711,10 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
     const qint64 duration = selectedMainReceiver_ ?
         (mainDecodeMode_ == shdigi::DigitalMode::ft4 ? 7500 : 15000) :
         (subDecodeMode_ == shdigi::DigitalMode::ft4 ? 7500 : 15000);
-    // Finish this period before scheduling another waveform on the CQ route.
-    cqResumeAtMilliseconds_ = slotStart / 1'000'000LL + duration;
-    QTimer::singleShot(0, this, &AppController::updateRequestedTransmission);
+    // Wait for the next receive period's decode, so stations calling in it
+    // are answered; fall back to CQ if that decode never arrives.
+    cqResumeAfterSlot_ = slotStart + duration * 1'000'000LL;
+    cqResumeAtMilliseconds_ = slotStart / 1'000'000LL + 2 * duration + 1500;
   }
 }
 
@@ -2669,14 +2747,28 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
       busyInBatch = true;
     }
   }
-  for (const auto& message : batch.messages) {
+  // When calling CQ, offer the best queued caller first (by the operator's
+  // caller policy); otherwise decode order decides.
+  std::optional<aids::Caller> preferred;
+  std::vector<const shdigi::DecodedMessage*> ordered;
+  if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex) {
+    const auto periodMs = slotDuration / 1'000'000LL;
+    preferred = callerQueue_.best(callerPolicy_, batch.slotStartEpochNanoseconds / 1'000'000LL - 2 * periodMs);
+    if (preferred) ordered.push_back(&preferred->message);
+  }
+  for (const auto& message : batch.messages) ordered.push_back(&message);
+  for (const auto* candidate : ordered) {
+    const auto& message = *candidate;
     if (busyInBatch) break;
     captureQsoReply(QString::fromStdString(message.text));
     if (const auto response = qsoSequencer_.observeDecode(message.text)) {
+      noteTxProgress();
       if (*response != qsoMessageIndex_) autoReplyProgressDeadline_ = 0;
       if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex) {
         selectedTarget_ = QString::fromStdString(qsoSequencer_.targetCall());
         selectedMessage_ = QString::fromStdString(message.text);
+        callerQueue_.remove(selectedTarget_);
+        emit callersChanged();
         if (std::isfinite(message.frequencyHz) && message.frequencyHz > 0)
           (selectedMainReceiver_ ? mainRxAudioHz_ : subRxAudioHz_) = std::clamp(qRound(message.frequencyHz), 0, 3000);
         emit audioFrequencyChanged();
@@ -3172,6 +3264,7 @@ void AppController::processHoundBatch(const shdigi::DecodeBatch& batch,
     if (parsed) messages.push_back(*parsed);
   }
   if (!hound_.observe(slot, now, messages)) return;
+  noteTxProgress();
   if (hound_.reportReceived())
     qsoLogDraft_["reportReceived"] =
         QString::fromStdString(shdigi::houndReport(*hound_.reportReceived()));
@@ -3226,4 +3319,173 @@ void AppController::checkHoundHealth() {
     haltTx();
     stopHound(reason);
   }
+}
+
+void AppController::startBackgroundUpdates() {
+  countries_.updateIfNeeded();
+  if (lotwEnabled_) lotw_.updateIfNeeded();
+}
+
+void AppController::setOperatingAids(int callerPolicy, int txWatchdogMinutes,
+                                     bool lotwEnabled, bool pskReporterEnabled) {
+  callerPolicy_ = static_cast<aids::CallerPolicy>(std::clamp(callerPolicy, 0, 2));
+  txWatchdogMinutes_ = std::clamp(txWatchdogMinutes, 0, 60);
+  const bool lotwTurnedOn = lotwEnabled && !lotwEnabled_;
+  lotwEnabled_ = lotwEnabled;
+  pskReporterEnabled_ = pskReporterEnabled;
+  QSettings settings;
+  settings.setValue(QStringLiteral("qso/callerPolicy"), static_cast<int>(callerPolicy_));
+  settings.setValue(QStringLiteral("qso/txWatchdogMinutes"), txWatchdogMinutes_);
+  settings.setValue(QStringLiteral("aids/lotwUsers"), lotwEnabled_);
+  settings.setValue(QStringLiteral("aids/pskReporter"), pskReporterEnabled_);
+  if (lotwTurnedOn) lotw_.updateIfNeeded();
+  mainDecodes_.refreshLotw();
+  subDecodes_.refreshLotw();
+  configurePskReporter();
+  emit operatingSettingsChanged();
+  emit callersChanged();
+}
+
+void AppController::configurePskReporter() {
+#ifndef SHDIGI_VERSION
+#define SHDIGI_VERSION "dev"
+#endif
+  const bool valid = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8,
+      QStringLiteral("CQ %1 %2").arg(stationCallsign_, stationGrid_.left(4)).toStdString()).succeeded();
+  pskReporter_.configure(pskReporterEnabled_ && valid && aids::validGrid(stationGrid_),
+      {stationCallsign_, stationGrid_, QStringLiteral("shDigital " SHDIGI_VERSION)});
+}
+
+void AppController::reportSpots(const shdigi::DecodeBatch& batch, std::uint64_t dialFrequencyHz) {
+  if (!pskReporter_.enabled() || !dialFrequencyHz || !batch.succeeded()) return;
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  for (const auto& message : batch.messages) {
+    auto call = QString::fromStdString(message.call2).trimmed().toUpper();
+    call.remove('<'); call.remove('>');
+    if (call.isEmpty() || call.contains(QStringLiteral("...")) || call == stationCallsign_ ||
+        !std::isfinite(message.frequencyHz) || !std::isfinite(message.estimatedSnrDb)) continue;
+    const auto grid = QString::fromStdString(message.grid).toUpper();
+    pskReporter_.addSpot({.call = call,
+        .frequencyHz = dialFrequencyHz + static_cast<quint64>(std::max(0L, std::lround(message.frequencyHz))),
+        .snrDb = static_cast<int>(std::lround(message.estimatedSnrDb)),
+        .mode = batch.mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8"),
+        .locator = aids::validGrid(grid) ? grid : QString{},
+        .utcSeconds = static_cast<quint32>(batch.slotStartEpochNanoseconds / 1'000'000'000LL)}, now);
+  }
+}
+
+void AppController::observeCallers(const shdigi::DecodeBatch& batch) {
+  if (!batch.succeeded() || batch.receiver != decodeReceiverId(true) || batch.mode != mainDecodeMode_) return;
+  const auto slotMs = batch.slotStartEpochNanoseconds / 1'000'000LL;
+  const qint64 periodMs = batch.mode == shdigi::DigitalMode::ft4 ? 7500 : 15000;
+  const auto band = StationStore::bandForFrequency(mainFrequencyHz_);
+  const auto mode = batch.mode == shdigi::DigitalMode::ft4 ? QStringLiteral("FT4") : QStringLiteral("FT8");
+  const auto today = QDateTime::currentDateTimeUtc().date();
+  bool changed = false;
+  for (const auto& message : batch.messages) {
+    const auto call = aids::CallerQueue::callerOf(message, stationCallsign_);
+    // The current partner's replies belong to the exchange in progress.
+    if (!call || (decodeSelected_ && *call == selectedTarget_)) continue;
+    const auto dxcc = countries_.lookup(*call, slotMs).value("dxcc").toInt();
+    const auto grid = QString::fromStdString(message.grid).toUpper();
+    callerQueue_.observe({.call = *call,
+        .grid = aids::validGrid(grid) ? grid : knownGrids_.value(*call),
+        .slotMilliseconds = slotMs, .snrDb = message.estimatedSnrDb,
+        .newDxcc = dxcc > 0 && !band.isEmpty() && !stationStore_.workedDxcc(dxcc, band, mode),
+        .workedToday = !band.isEmpty() && stationStore_.workedOnUtcDate(*call, band, mode, today),
+        .order = 0, .message = message});
+    changed = true;
+  }
+  const auto before = callerQueue_.callers().size();
+  callerQueue_.prune(QDateTime::currentMSecsSinceEpoch(), 4 * periodMs);
+  if (changed || callerQueue_.callers().size() != before) emit callersChanged();
+}
+
+QVariantList AppController::callers() const {
+  QVariantList result;
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  for (const auto& caller : callerQueue_.ordered(callerPolicy_)) {
+    const auto path = aids::path(stationGrid_, caller.grid);
+    result.append(QVariantMap{{"call", caller.call}, {"snr", qRound(caller.snrDb)},
+        {"grid", caller.grid}, {"newDxcc", caller.newDxcc}, {"workedToday", caller.workedToday},
+        {"ageSeconds", (now - caller.slotMilliseconds) / 1000},
+        {"country", countries_.lookup(caller.call).value("country").toString()},
+        {"distanceKm", path ? qRound(path->kilometres) : -1},
+        {"message", QString::fromStdString(caller.message.text)}});
+  }
+  return result;
+}
+
+void AppController::workCaller(const QString& call) {
+  for (const auto& caller : callerQueue_.callers()) {
+    if (caller.call != call) continue;
+    noteTxProgress();
+    workCaller(aids::Caller(caller));
+    return;
+  }
+}
+
+void AppController::workCaller(const aids::Caller& caller) {
+  const auto mode = operatingMode_;
+  callerQueue_.remove(caller.call);
+  emit callersChanged();
+  haltTx();
+  if (txPreviewRunning()) cancelTxPreview();
+  mainDecodes_.setSelectedRow(-1);
+  subDecodes_.setSelectedRow(-1);
+  selectStation(true, {caller.slotMilliseconds, caller.message});
+  setOperatingMode(mode);
+  requestSelectedTransmission();
+}
+
+void AppController::resumeCqOrWorkCaller() {
+  if (!callingCq()) { cqResumeAtMilliseconds_ = 0; cqResumeAfterSlot_ = 0; return; }
+  if (txPreviewRunning() || !connected()) return;  // Retried on the next poll.
+  cqResumeAtMilliseconds_ = 0;
+  cqResumeAfterSlot_ = 0;
+  const qint64 periodMs = mainDecodeMode_ == shdigi::DigitalMode::ft4 ? 7500 : 15000;
+  if (const auto caller = callerQueue_.best(callerPolicy_, QDateTime::currentMSecsSinceEpoch() - 3 * periodMs)) {
+    workCaller(*caller);
+    return;
+  }
+  startCqCycle();
+}
+
+void AppController::noteTxProgress() { lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch(); }
+
+void AppController::checkTxWatchdog() {
+  const bool calibrating = autoCalibrationRunning_ || txBenchPhysical_ ||
+                           (waveformTransmission_ && waveformTransmission_->calibration);
+  const bool active = !calibrating && (operatingMode_ != OperatingMode::off || automaticQso() ||
+                                       transmitRequested());
+  if (!active) { lastTxProgressMs_ = 0; return; }
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (!lastTxProgressMs_) { lastTxProgressMs_ = now; return; }
+  if (txWatchdogMinutes_ <= 0 || now - lastTxProgressMs_ < txWatchdogMinutes_ * 60'000LL) return;
+  lastTxProgressMs_ = 0;
+  haltTx();
+  errorText_ = QStringLiteral("TX watchdog: stopped after %1 min without a reply. Start again when ready.")
+                   .arg(txWatchdogMinutes_);
+  emit errorTextChanged();
+}
+
+QString AppController::selectedWorkedNote() const {
+  if (!decodeSelected_ || qsoLogSaved_ || selectedTarget_.isEmpty() || selectedTarget_ == QStringLiteral("CQ"))
+    return {};
+  const auto band = StationStore::bandForFrequency(selectedDialFrequencyHz_);
+  if (band.isEmpty()) return {};
+  const auto mode = (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_) == shdigi::DigitalMode::ft4
+      ? QStringLiteral("FT4") : QStringLiteral("FT8");
+  if (stationStore_.workedOnUtcDate(selectedTarget_, band, mode, QDateTime::currentDateTimeUtc().date()))
+    return QStringLiteral("Worked today on %1 %2").arg(band, mode);
+  if (stationStore_.worked(selectedTarget_, band, mode))
+    return QStringLiteral("Worked before on %1 %2").arg(band, mode);
+  return {};
+}
+
+void AppController::playAlert() {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  // Never sound while transmitting; at most one alert every five seconds.
+  if (radioTransmitting_ || txPreviewRunning() || now - lastAlertMs_ < 5000) return;
+  if (alertSound_.play(stationStore_.activeProfile().value("audioOutput").toString())) lastAlertMs_ = now;
 }

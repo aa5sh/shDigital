@@ -46,7 +46,7 @@ int main(int argc, char* argv[]) {
     // Queue back to the GUI thread: frameSwapped can run on the render thread.
     QObject::connect(window, &QQuickWindow::frameSwapped, &controller, [&] {
       qInfo() << "Startup: first frame in" << startup.elapsed() << "ms";
-      controller.countries()->updateIfNeeded();
+      controller.startBackgroundUpdates();
     }, static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::SingleShotConnection));
   }
   return app.exec();

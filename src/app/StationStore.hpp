@@ -45,6 +45,7 @@ class StationStore final : public QObject {
   static QByteArray qsoAdif(const QVariantMap& entry);
   Q_INVOKABLE bool worked(const QString& call, const QString& band, const QString& mode) const;
   bool workedDxcc(int dxcc, const QString& band, const QString& mode) const;
+  bool workedGrid(const QString& grid, const QString& band, const QString& mode) const;
   bool workedOnUtcDate(const QString& call, const QString& band, const QString& mode,
                        const QDate& date) const;
   static QString bandForFrequency(quint64 frequencyHz);
@@ -72,6 +73,7 @@ class StationStore final : public QObject {
   QString connectionName_;
   QString status_;
   mutable QHash<QString, QSet<int>> workedDxccCache_;
+  mutable QHash<QString, QSet<QString>> workedGridCache_;
   QNetworkAccessManager* qrzNetwork_;
   QQueue<QrzJob> qrzJobs_;
   QSet<QString> qrzPendingBroadcasts_;

@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "OperatingAids.hpp"
+
+#include <QRegularExpression>
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace aids {
+
+bool validGrid(const QString& grid) {
+  static const QRegularExpression pattern(QStringLiteral("^[A-R]{2}[0-9]{2}(?:[A-X]{2})?$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+  // RR73 is a signoff, not a grid, in FT8/FT4 messages.
+  return pattern.match(grid).hasMatch() && grid.compare(QStringLiteral("RR73"), Qt::CaseInsensitive) != 0;
+}
+
+std::optional<LatLon> gridCenter(const QString& text) {
+  if (!validGrid(text)) return std::nullopt;
+  const auto grid = text.toUpper();
+  double lon = (grid[0].unicode() - 'A') * 20.0 - 180.0 + (grid[2].unicode() - '0') * 2.0;
+  double lat = (grid[1].unicode() - 'A') * 10.0 - 90.0 + (grid[3].unicode() - '0') * 1.0;
+  if (grid.size() == 6) {
+    lon += (grid[4].unicode() - 'A') * (5.0 / 60.0) + 2.5 / 60.0;
+    lat += (grid[5].unicode() - 'A') * (2.5 / 60.0) + 1.25 / 60.0;
+  } else {
+    lon += 1.0;
+    lat += 0.5;
+  }
+  return LatLon{lat, lon};
+}
+
+std::optional<Path> path(const QString& fromGrid, const QString& toGrid) {
+  const auto from = gridCenter(fromGrid);
+  const auto to = gridCenter(toGrid);
+  if (!from || !to) return std::nullopt;
+  constexpr double radians = std::numbers::pi / 180.0;
+  const double lat1 = from->lat * radians, lat2 = to->lat * radians;
+  const double dLon = (to->lon - from->lon) * radians;
+  const double a = std::pow(std::sin((lat2 - lat1) / 2), 2) +
+                   std::cos(lat1) * std::cos(lat2) * std::pow(std::sin(dLon / 2), 2);
+  const double kilometres = 2 * 6371.0 * std::asin(std::min(1.0, std::sqrt(a)));
+  double bearing = std::atan2(std::sin(dLon) * std::cos(lat2),
+                              std::cos(lat1) * std::sin(lat2) -
+                                  std::sin(lat1) * std::cos(lat2) * std::cos(dLon)) / radians;
+  if (bearing < 0) bearing += 360.0;
+  return Path{kilometres, bearing};
+}
+
+void DtMonitor::add(qint64 slotMilliseconds, float deltaTimeSeconds, float snrDb) {
+  // Weak decodes have noisy DT estimates; they would only widen the spread.
+  if (!std::isfinite(deltaTimeSeconds) || !std::isfinite(snrDb) || snrDb < -20.0F) return;
+  samples_.push_back({slotMilliseconds, deltaTimeSeconds});
+  while (samples_.size() > maximumSamples) samples_.pop_front();
+}
+
+void DtMonitor::prune(qint64 nowMilliseconds) {
+  while (!samples_.empty() && nowMilliseconds - samples_.front().slotMilliseconds > windowMilliseconds)
+    samples_.pop_front();
+}
+
+std::optional<double> DtMonitor::median() const {
+  if (samples_.size() < minimumSamples) return std::nullopt;
+  std::vector<double> values;
+  values.reserve(samples_.size());
+  for (const auto& sample : samples_) values.push_back(sample.dt);
+  const auto middle = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
+  std::nth_element(values.begin(), middle, values.end());
+  return *middle;
+}
+
+DtMonitor::State DtMonitor::state() const {
+  const auto value = median();
+  if (!value) return State::unknown;
+  const double offset = std::abs(*value);
+  return offset > faultSeconds ? State::fault : offset > warningSeconds ? State::warning : State::ok;
+}
+
+QString DtMonitor::status() const {
+  const auto value = median();
+  if (!value) return QStringLiteral("DT —");
+  const auto text = QStringLiteral("DT %1%2 s").arg(*value >= 0 ? "+" : "").arg(*value, 0, 'f', 2);
+  switch (state()) {
+    case State::fault: return text + QStringLiteral(" · check PC clock — TX blocked");
+    case State::warning: return text + QStringLiteral(" · check PC clock / NTP");
+    default: return text;
+  }
+}
+
+std::optional<QString> CallerQueue::callerOf(const shdigi::DecodedMessage& message,
+                                             const QString& myCall) {
+  auto text = QString::fromStdString(message.text).toUpper();
+  text.remove('<').remove('>');
+  const auto words = text.simplified().split(' ');
+  if (words.size() != 3 || myCall.isEmpty() || words[0] != myCall || words[1] == myCall) return std::nullopt;
+  const auto& payload = words[2];
+  static const QRegularExpression report(QStringLiteral("^[+-][0-9]{2}$"));
+  // A grid or plain report opens a contact; R-reports and signoffs continue one.
+  if (!(payload.size() == 4 && validGrid(payload)) && !report.match(payload).hasMatch()) return std::nullopt;
+  if (words[1].contains(QStringLiteral("..."))) return std::nullopt;
+  return words[1];
+}
+
+void CallerQueue::observe(const Caller& caller) {
+  const auto existing = std::find_if(callers_.begin(), callers_.end(),
+      [&caller](const Caller& other) { return other.call == caller.call; });
+  if (existing != callers_.end()) {
+    // Keep the original arrival order; refresh the latest signal.
+    const auto order = existing->order;
+    *existing = caller;
+    existing->order = order;
+    return;
+  }
+  auto added = caller;
+  added.order = nextOrder_++;
+  callers_.push_back(added);
+}
+
+void CallerQueue::remove(const QString& call) {
+  std::erase_if(callers_, [&call](const Caller& caller) { return caller.call == call; });
+}
+
+void CallerQueue::prune(qint64 nowMilliseconds, qint64 maximumAgeMilliseconds) {
+  std::erase_if(callers_, [&](const Caller& caller) {
+    return nowMilliseconds - caller.slotMilliseconds > maximumAgeMilliseconds;
+  });
+}
+
+std::vector<Caller> CallerQueue::ordered(CallerPolicy policy) const {
+  auto result = callers_;
+  std::stable_sort(result.begin(), result.end(), [policy](const Caller& a, const Caller& b) {
+    if (policy == CallerPolicy::newDxccFirst && a.newDxcc != b.newDxcc) return a.newDxcc;
+    if (policy == CallerPolicy::firstIn) return a.order < b.order;
+    if (a.snrDb != b.snrDb) return a.snrDb > b.snrDb;
+    return a.order < b.order;
+  });
+  return result;
+}
+
+std::optional<Caller> CallerQueue::best(CallerPolicy policy, qint64 notBeforeMilliseconds) const {
+  for (const auto& caller : ordered(policy))
+    if (caller.slotMilliseconds >= notBeforeMilliseconds && !caller.workedToday) return caller;
+  return std::nullopt;
+}
+
+}  // namespace aids

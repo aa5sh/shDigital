@@ -34,7 +34,13 @@ class DecodeListModel final : public QAbstractListModel {
     NewDxccRole,
     AvailableRole,
     SourceRowRole,
-    CountryRole
+    CountryRole,
+    NewGridRole,
+    ResolvedGridRole,
+    DistanceKmRole,
+    BearingRole,
+    LotwRole,
+    BandRole
   };
 
   struct Selection {
@@ -51,13 +57,21 @@ class DecodeListModel final : public QAbstractListModel {
   int periodCount() const { return periodCount_; }
   void setCountryLookup(std::function<QString(const QString&, qint64)> lookup);
   void refreshCountries();
-  struct WorkedStatus { bool today{}, newCall{}, newDxcc{}; };
+  struct WorkedStatus { bool today{}, newCall{}, newDxcc{}, newGrid{}; };
   void setWorkedLookup(std::function<WorkedStatus(const QString&, const QString&, shdigi::DigitalMode, qint64)> lookup);
+  // Resolves a sender's grid: the decoded grid, else one learned earlier.
+  void setGridResolver(std::function<QString(const QString& call, const QString& decodedGrid)> resolver);
+  // True when the 4-character grid is not yet worked on this band and mode.
+  void setNewGridLookup(std::function<bool(const QString& grid, const QString& band, shdigi::DigitalMode)> lookup);
+  void setLotwLookup(std::function<bool(const QString& call)> lookup);
+  void setHomeGrid(const QString& grid);
+  void refreshLotw();
   void refreshWorked();
   QAbstractItemModel* viewModel() { return &viewModel_; }
   bool unworkedOnly() const { return unworkedOnly_; }
   void setUnworkedOnly(bool enabled);
-  void append(const shdigi::DecodeBatch& batch, const QString& band = {});
+  // Returns the worked status of each appended message, in batch order.
+  std::vector<WorkedStatus> append(const shdigi::DecodeBatch& batch, const QString& band = {});
   [[nodiscard]] std::optional<Selection> selectionAt(int row) const;
   void setSelectedRow(int row);
   Q_INVOKABLE void clear();
@@ -73,7 +87,9 @@ class DecodeListModel final : public QAbstractListModel {
     QString band;
     shdigi::DigitalMode mode;
     WorkedStatus worked;
+    QString grid;
   };
+  WorkedStatus workedFor(const Row& row) const;
   static constexpr int maximumRows{250};
   std::vector<Row> rows_;
   int selectedRow_{-1};
@@ -82,4 +98,8 @@ class DecodeListModel final : public QAbstractListModel {
   bool unworkedOnly_{};
   std::function<WorkedStatus(const QString&, const QString&, shdigi::DigitalMode, qint64)> workedLookup_;
   std::function<QString(const QString&, qint64)> countryLookup_;
+  std::function<QString(const QString&, const QString&)> gridResolver_;
+  std::function<bool(const QString&, const QString&, shdigi::DigitalMode)> newGridLookup_;
+  std::function<bool(const QString&)> lotwLookup_;
+  QString homeGrid_;
 };

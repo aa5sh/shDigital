@@ -206,7 +206,7 @@ bool StationStore::saveQso(QVariantMap entry) {
   query.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(entry)).toJson(QJsonDocument::Compact)));
   query.addBindValue(id > 0 ? QVariant(id) : QVariant(key));
   if (!query.exec() || (id > 0 && query.numRowsAffected() == 0)) return fail("QSO save failed: " + query.lastError().text());
-  workedDxccCache_.clear();
+  workedDxccCache_.clear(); workedGridCache_.clear();
   status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged();
   if (!found && id <= 0) queueQrz(entry);
   return true;
@@ -214,7 +214,7 @@ bool StationStore::saveQso(QVariantMap entry) {
 bool StationStore::deleteQso(qint64 id) {
   QSqlQuery query(db_); query.prepare("DELETE FROM qsos WHERE id=?"); query.addBindValue(id);
   if (!query.exec()) return fail("Cannot delete QSO: " + query.lastError().text());
-  workedDxccCache_.clear();
+  workedDxccCache_.clear(); workedGridCache_.clear();
   emit logChanged(); return true;
 }
 bool StationStore::worked(const QString& call, const QString& band, const QString& mode) const {
@@ -241,6 +241,26 @@ bool StationStore::workedDxcc(int dxcc, const QString& band, const QString& mode
     workedDxccCache_.insert(key, entities);
   }
   return workedDxccCache_.value(key).contains(dxcc);
+}
+bool StationStore::workedGrid(const QString& grid, const QString& band, const QString& mode) const {
+  const auto square = grid.left(4).toUpper();
+  if (square.size() < 4 || band.isEmpty()) return false;
+  const auto key = band + '/' + mode.trimmed().toUpper();
+  if (!workedGridCache_.contains(key)) {
+    QSqlQuery query(db_);
+    query.prepare("SELECT data FROM qsos WHERE band=? AND mode=?");
+    query.addBindValue(band);
+    query.addBindValue(mode.trimmed().toUpper());
+    if (!query.exec()) return false;
+    QSet<QString> squares;
+    while (query.next()) {
+      const auto logged = QJsonDocument::fromJson(query.value(0).toByteArray()).object()
+                              .value("grid").toString().left(4).toUpper();
+      if (logged.size() == 4) squares.insert(logged);
+    }
+    workedGridCache_.insert(key, squares);
+  }
+  return workedGridCache_.value(key).contains(square);
 }
 bool StationStore::workedOnUtcDate(const QString& call, const QString& band,
                                    const QString& mode, const QDate& date) const {

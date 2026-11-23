@@ -39,6 +39,28 @@ ApplicationWindow {
         property string activities: "CQ POTA, CQ SOTA"
     }
     Settings {
+        id: aidSettings
+        objectName: "operatingAidSettings"
+        category: "OperatingAids"
+        property bool miles: false
+        property bool alertNewDxcc: false
+        property bool alertNewGrid: false
+        property bool alertWatched: false
+    }
+    function formatDistance(km) {
+        if (km < 0) return ""
+        return aidSettings.miles ? Math.round(km * 0.621371) + " mi" : km + " km"
+    }
+    Connections {
+        target: appController
+        function onDecodeReceived(text, newCall, newDxcc, newGrid) {
+            if ((aidSettings.alertNewDxcc && newDxcc) || (aidSettings.alertNewGrid && newGrid)
+                    || (aidSettings.alertWatched && highlightSettings.watchCalls.length > 0
+                        && window.matchesRule(text, highlightSettings.watchCalls)))
+                appController.playAlert()
+        }
+    }
+    Settings {
         id: waterfallSettings
         category: "Waterfall"
         property real mainGain: 0.0
@@ -542,6 +564,7 @@ ApplicationWindow {
                     Label { text: "DT"; Layout.preferredWidth: 42; color: "#8f9cac"; font.pixelSize: 11 }
                     Label { text: "Hz"; Layout.preferredWidth: 50; color: "#8f9cac"; font.pixelSize: 11 }
                     Label { text: "MESSAGE"; Layout.fillWidth: true; color: "#8f9cac"; font.pixelSize: 11 }
+                    Label { text: "DIST / AZ"; visible: parent.width >= 560; Layout.preferredWidth: 92; color: "#8f9cac"; font.pixelSize: 11 }
                 }
             }
 
@@ -578,10 +601,15 @@ ApplicationWindow {
                     required property bool newDxcc
                     required property int sourceRow
                     required property string countryName
+                    required property bool newGrid
+                    required property string resolvedGrid
+                    required property int distanceKm
+                    required property int bearing
+                    required property bool lotwUser
                     width: decodeList.width
                     height: 23
                     property string ruleColor: window.highlightColor(messageText)
-                    color: ruleColor.length ? ruleColor : newDxcc ? "#594420" : newCall ? "#234638" : (index % 2 ? "#171e27" : "#1a222c")
+                    color: ruleColor.length ? ruleColor : newDxcc ? "#594420" : newGrid ? "#24425e" : newCall ? "#234638" : (index % 2 ? "#171e27" : "#1a222c")
                     border.width: isSelected ? 2 : 0
                     border.color: "#65c7e8"
                     Rectangle {
@@ -612,6 +640,13 @@ ApplicationWindow {
                             color: "#f1f5f9"
                         }
                         Label {
+                            visible: lotwUser
+                            text: "L"
+                            color: "#7fd8a0"
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                        Label {
                             text: countryName
                             color: "#b9cbd5"
                             font.pixelSize: 10
@@ -619,10 +654,23 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
                         }
+                        Label {
+                            visible: decodeList.width >= 560
+                            text: distanceKm >= 0 ? window.formatDistance(distanceKm) + " " + bearing + "°" : ""
+                            Layout.preferredWidth: 92
+                            font.family: fixedFontFamily
+                            font.pixelSize: 10
+                            color: "#9fb2c4"
+                            elide: Text.ElideRight
+                        }
                     }
                     ToolTip.visible: decodeHover.hovered && countryName.length > 0
-                    ToolTip.text: countryName + (workedToday ? " · Worked today (UTC), same band/mode" : "")
-                                  + (newDxcc ? " · New DXCC on band/mode" : newCall ? " · New callsign on band/mode" : "")
+                    ToolTip.text: countryName + (resolvedGrid.length ? " · " + resolvedGrid : "")
+                                  + (distanceKm >= 0 ? " · " + window.formatDistance(distanceKm) + " at " + bearing + "°" : "")
+                                  + (lotwUser ? " · LoTW user" : "")
+                                  + (workedToday ? " · Worked today (UTC), same band/mode" : "")
+                                  + (newDxcc ? " · New DXCC on band/mode" : newGrid ? " · New grid on band/mode"
+                                     : newCall ? " · New callsign on band/mode" : "")
                     HoverHandler { id: decodeHover }
                     MouseArea {
                         anchors.fill: parent
@@ -662,6 +710,14 @@ ApplicationWindow {
             udpHost.text = appController.wsjtUdpHost
             udpPort.value = appController.wsjtUdpPort
             callAttempts.value = appController.callAttempts
+            callerPolicy.currentIndex = appController.callerPolicy
+            txWatchdog.value = appController.txWatchdogMinutes
+            lotwUsers.checked = appController.lotwEnabled
+            pskReporter.checked = appController.pskReporterEnabled
+            distanceMiles.checked = aidSettings.miles
+            alertNewDxcc.checked = aidSettings.alertNewDxcc
+            alertNewGrid.checked = aidSettings.alertNewGrid
+            alertWatched.checked = aidSettings.alertWatched
             settingsCallsign.forceActiveFocus()
         }
         onAccepted: {
@@ -670,8 +726,18 @@ ApplicationWindow {
             appController.setWsjtUdpSettings(udpEnabled.checked, udpHost.text,
                                              udpPort.value)
             appController.setCallAttempts(callAttempts.value)
+            appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
+                                           lotwUsers.checked, pskReporter.checked)
+            aidSettings.miles = distanceMiles.checked
+            aidSettings.alertNewDxcc = alertNewDxcc.checked
+            aidSettings.alertNewGrid = alertNewGrid.checked
+            aidSettings.alertWatched = alertWatched.checked
         }
         background: Rectangle { color: "#171e27"; border.color: "#405063"; radius: 7 }
+        height: Math.min(implicitHeight, window.height - 40)
+        ScrollView {
+            anchors.fill: parent
+            contentWidth: availableWidth
         ColumnLayout {
             width: parent.width
             spacing: 10
@@ -728,12 +794,59 @@ ApplicationWindow {
                     Layout.preferredWidth: 105
                 }
             }
+            Label { text: "Operating aids"; color: "#65c7e8"; font.bold: true; Layout.topMargin: 6 }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: "Next caller when CQing"; Layout.fillWidth: true; color: "#aeb9c6" }
+                ComboBox {
+                    id: callerPolicy
+                    objectName: "callerPolicyCombo"
+                    model: ["First to call", "Strongest", "New DXCC first"]
+                    Layout.preferredWidth: 150
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: "TX watchdog (minutes, 0 = off)"; Layout.fillWidth: true; color: "#aeb9c6" }
+                SpinBox {
+                    id: txWatchdog
+                    from: 0
+                    to: 60
+                    value: 6
+                    editable: true
+                    Layout.preferredWidth: 105
+                }
+            }
+            CheckBox { id: distanceMiles; text: "Show distances in miles" }
+            CheckBox { id: lotwUsers; text: "Mark LoTW users (weekly ARRL list)" }
+            Label {
+                visible: lotwUsers.checked
+                text: appController.lotwStatus
+                color: "#8f9cac"
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Label { text: "Sound alert when decoding"; color: "#aeb9c6" }
+            CheckBox { id: alertNewDxcc; text: "New DXCC on band/mode" }
+            CheckBox { id: alertNewGrid; text: "New grid on band/mode" }
+            CheckBox { id: alertWatched; text: "Watched callsigns (Decode highlights)" }
+            CheckBox { id: pskReporter; text: "Report decodes to PSK Reporter" }
+            Label {
+                text: "Alerts play on the computer's default output, never on the radio's USB audio and never while transmitting. "
+                      + "PSK Reporter receives your callsign, grid and decoded stations every five minutes."
+                color: "#8f9cac"
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
             Label {
                 text: "Station identity and WSJT-X reporting settings are stored locally."
                 color: "#8f9cac"
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
+        }
         }
     }
 
@@ -1308,6 +1421,41 @@ ApplicationWindow {
             }
         }
 
+        Flow {
+            objectName: "callersStrip"
+            Layout.fillWidth: true
+            visible: appController.callers.length > 0
+            spacing: 6
+            Label {
+                text: appController.callingCq ? "Calling you (next: " + ["first to call", "strongest", "new DXCC first"][appController.callerPolicy] + "):"
+                                              : "Calling you:"
+                color: "#e0b25a"
+                font.pixelSize: 11
+                font.bold: true
+                height: 24
+                verticalAlignment: Text.AlignVCenter
+            }
+            Repeater {
+                model: appController.callers
+                delegate: Button {
+                    required property var modelData
+                    height: 24
+                    font.pixelSize: 11
+                    font.family: fixedFontFamily
+                    text: modelData.call + " " + (modelData.snr >= 0 ? "+" : "") + modelData.snr
+                          + (modelData.newDxcc ? " ★" : "") + (modelData.workedToday ? " (dupe)" : "")
+                    palette.button: modelData.newDxcc ? "#594420" : modelData.workedToday ? "#2a2f36" : "#263241"
+                    enabled: appController.transmitSupported && appController.connected
+                    onClicked: appController.workCaller(modelData.call)
+                    ToolTip.visible: hovered
+                    ToolTip.text: modelData.message + (modelData.country.length ? " · " + modelData.country : "")
+                                  + (modelData.grid.length ? " · " + modelData.grid : "")
+                                  + (modelData.distanceKm >= 0 ? " · " + window.formatDistance(modelData.distanceKm) : "")
+                                  + " · heard " + modelData.ageSeconds + " s ago · click to answer"
+                }
+            }
+        }
+
         Frame {
             Layout.fillWidth: true
             padding: 8
@@ -1337,6 +1485,16 @@ ApplicationWindow {
                         elide: Text.ElideRight
                         color: appController.decodeSelected ? "#65c7e8" : "#8f9cac"
                         font.bold: true
+                    }
+                    Label {
+                        objectName: "selectedWorkedNote"
+                        visible: text.length > 0
+                        text: appController.selectedWorkedNote
+                        color: "#e0b25a"
+                        font.pixelSize: 11
+                        font.bold: true
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                     }
                     Label {
                         text: appController.decodeSelected
@@ -1401,6 +1559,17 @@ ApplicationWindow {
                               + " · Dropped " + appController.droppedPackets + " · Batches " + appController.decodeBatches
                               + " · Skipped decode periods " + appController.droppedDecodeWindows
                 HoverHandler { id: decodeTimingHover }
+            }
+            Label {
+                objectName: "clockStatus"
+                text: appController.clockStatus
+                color: appController.clockState === 3 ? "#ff858c" : appController.clockState === 2 ? "#e0b25a" : "#8f9cac"
+                font.bold: appController.clockState >= 2
+                font.pixelSize: 11
+                ToolTip.visible: clockHover.hovered
+                ToolTip.text: "Median time offset (DT) of recent decodes, including radio audio latency. "
+                              + "Above ±0.5 s check the PC clock; above ±2 s transmit is blocked."
+                HoverHandler { id: clockHover }
             }
             Label {
                 objectName: "automaticQsoStatus"

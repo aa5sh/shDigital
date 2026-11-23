@@ -1292,6 +1292,15 @@ class DisplayTests : public QObject {
     QCOMPARE(controller.profileLayout().value("width").toInt(), 1000);
     QCOMPARE(controller.subEnabled(), true);
     QCOMPARE(controller.savedPassword(), QString("test-profile-password"));
+    // Leaving a radio in RTTY for one saved in FT8 must leave the RTTY view.
+    controller.setDecodeMode(true, QStringLiteral("RTTY"));
+    QVERIFY(controller.mainRttyMode());
+    QCOMPARE(controller.decodeModeName(true), QStringLiteral("RTTY"));
+    QSignalSpy textMode(&controller, &AppController::textModeChanged);
+    QVERIFY(controller.activateRadioProfile(firstId));
+    QVERIFY(!controller.mainRttyMode());
+    QCOMPARE(textMode.count(), 1);
+    QCOMPARE(controller.decodeModeName(true), controller.savedMainMode());
   }
   void decodeScrollAtHistoryLimit() {
     QTemporaryDir settings;

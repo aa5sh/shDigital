@@ -3563,9 +3563,16 @@ bool AppController::activateRadioProfile(const QString& id) {
       decodeReceiverId(true), decodeReceiverId(false), mainDecodeMode_, subDecodeMode_);
   subEnabled_ = supportsSubReceiver() && profileLayout().value("subEnabled", true).toBool();
   pipeline_->setSubEnabled(subEnabled_);
-  mainTextMode_ = subTextMode_ = TextMode::none;  // the new pipeline decodes FT8/FT4
+  // The new pipeline decodes FT8/FT4/FT2; text modes start over with the new
+  // radio. The screen follows textModeChanged, so announce any difference
+  // from the previous radio's modes (an RTTY view must not outlive it).
+  const auto previousMainText = mainTextMode_, previousSubText = subTextMode_;
+  mainTextMode_ = subTextMode_ = TextMode::none;
+  rttyAfskQueue_.clear();
+  k4FskSelected_ = false;
   applyTextMode(true, textModeFor(savedMainMode()));
   applyTextMode(false, textModeFor(savedSubMode()));
+  if (mainTextMode_ != previousMainText || subTextMode_ != previousSubText) emit textModeChanged();
   loadAudioFrequencies();
   mainDecodes_.clear(); subDecodes_.clear();
   mainSpectrumSamples_.clear(); subSpectrumSamples_.clear();

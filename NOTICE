@@ -1,7 +1,16 @@
 shDigital
 Copyright 2026 Michael Morgan (AA5SH)
 
-Licensed under the Apache License, Version 2.0. See LICENSE.
+shDigital is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See LICENSE.
+
+shDigital was previously released under the Apache License, Version 2.0. It was
+relicensed to GPL-3.0-or-later so it can include the GPL/AGPL CW receive
+decoders listed below. The ShDigiDecoderCore component in native/decoder keeps
+its own Apache-2.0 license (see native/decoder/LICENSE), which is compatible
+with GPLv3.
 
 Reference and bundled third-party material retain their respective licenses and
 copyright notices.
@@ -9,3 +18,30 @@ copyright notices.
 The offline country lookup data in src/app/data/cty.csv is from Contest Country
 Files #3617 (10 May 2026). Its permission notice is reproduced in
 src/app/data/country-files-copyright.txt and included in application resources.
+
+CW receive decoders
+-------------------
+
+- ggmorse, Copyright (c) 2021 Georgi Gerganov, MIT License.
+  https://github.com/ggerganov/ggmorse, commit in third_party/ggmorse/COMMIT.
+  The snapshot carries AetherSDR's local patches, described in
+  third_party/ggmorse/AETHERSDR-PATCHES.md.
+
+- DeepFist native helpers, Copyright (C) 2026 Brent Crier (N9BC), MIT License.
+  Imported via AetherSDR from Lyra-SDR-cpp; see third_party/deepfist/README.md.
+  The DeepFist model weights (https://github.com/n9bc/DeepFist, release
+  exp27_bt-champion) are GPL-3.0-or-later. They are not bundled; shDigital
+  downloads them on first use and verifies their SHA-256.
+
+- DeepCW. The spectrogram and greedy-CTC decoder in src/cw/src/DeepCwEngine.cpp
+  is a C++ port of decode_morse.py from https://github.com/e04/deepcw-engine,
+  licensed AGPL-3.0-or-later. GPLv3 section 13 permits combining it with this
+  GPL-3.0 work; the combined program is subject to AGPL section 13 for that
+  part. The model weights are not bundled; shDigital downloads them on first
+  use and verifies their SHA-256.
+
+- The streaming wrappers for DeepFist and DeepCW (DeepFistStream,
+  DeepFistCommitter, DeepCwCommitter) and the ggmorse worker logic are adapted
+  from AetherSDR (https://github.com/aethersdr/AetherSDR), GPL-3.0-or-later.
+
+- ONNX Runtime (Microsoft), MIT License, is linked when available at build time.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/decoder/K4DualDecodePipeline.hpp"
 #include "shdigi/radios/k4/K4NetworkSession.hpp"
 

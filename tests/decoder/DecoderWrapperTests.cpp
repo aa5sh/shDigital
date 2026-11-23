@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/decoder/AsyncDecoder.hpp"
 #include "shdigi/decoder/ReceiverDecodePipeline.hpp"
 

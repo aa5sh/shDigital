@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 add_library(shdigi_radio_k4 STATIC
   include/shdigi/radios/k4/K4Adapter.hpp

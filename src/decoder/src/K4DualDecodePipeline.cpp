@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/decoder/K4DualDecodePipeline.hpp"
 
 #include <algorithm>
@@ -30,10 +30,10 @@ K4DualPipelineResult K4DualDecodePipeline::ingest(
     sub_.reset();
   }
   const auto timestamp = frame.firstSampleEpochNanoseconds;
-  result.main = main_.ingest({.receiver = mainReceiver_,
+  if (mainSlotDecode_) result.main = main_.ingest({.receiver = mainReceiver_,
                               .firstSampleEpochNanoseconds = timestamp,
                               .samples = frame.main});
-  if (subEnabled_) result.sub = sub_.ingest({.receiver = subReceiver_,
+  if (subEnabled_ && subSlotDecode_) result.sub = sub_.ingest({.receiver = subReceiver_,
                             .firstSampleEpochNanoseconds = timestamp,
                             .samples = frame.sub});
   result.mainAudio = frame.main;
@@ -44,6 +44,17 @@ K4DualPipelineResult K4DualDecodePipeline::ingest(
 void K4DualDecodePipeline::setSubEnabled(bool enabled) {
   subEnabled_ = enabled;
   sub_.reset();
+}
+
+void K4DualDecodePipeline::setSlotDecodeEnabled(const bool mainReceiver,
+                                                const bool enabled) {
+  if (mainReceiver) {
+    mainSlotDecode_ = enabled;
+    main_.reset();
+  } else {
+    subSlotDecode_ = enabled;
+    sub_.reset();
+  }
 }
 
 void K4DualDecodePipeline::setMainMode(const DigitalMode mode) {

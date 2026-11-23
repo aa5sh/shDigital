@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "AppController.hpp"
 #include "WaterfallItem.hpp"
 #include "HoundTestSession.hpp"
@@ -11,6 +11,7 @@
 #include <QTimeZone>
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <QtEndian>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -1280,6 +1281,114 @@ class DisplayTests : public QObject {
     // Several batches before the next UI frame also keep following the tail.
     for (int i = 0; i < 3; ++i) controller.mainDecodes_.append(batch, "20m");
     QTRY_VERIFY(list->property("atYEnd").toBool());
+  }
+
+  void cwReceiveModeDecodesAndBlocksFtTransmit() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    auto fake = std::make_unique<HoundTestSession>();
+    auto* session = fake.get();
+    AppController controller(nullptr, settings.filePath("cw.sqlite"), std::move(fake));
+    controller.decodePollTimer_.stop();
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.handleTelemetry({.mainFrequencyHz = 14'060'000, .subFrequencyHz = 14'074'000,
+                                .mainMode = 3, .subMode = 6, .splitEnabled = false,
+                                .transmitting = false});
+    QQmlApplicationEngine engine;
+    QSignalSpy qmlWarnings(&engine, &QQmlEngine::warnings);
+    engine.rootContext()->setContextProperty("appController", &controller);
+    engine.rootContext()->setContextProperty("fixedFontFamily", "monospace");
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SHDIGI_MAIN_QML)));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto* root = engine.rootObjects().front();
+    auto* window = qobject_cast<QQuickWindow*>(root);
+    QVERIFY(window);
+    auto* list = root->findChild<QQuickItem*>("mainDecodeList");
+    QVERIFY(list && list->isVisible());
+
+    controller.setMainDecodeMode("CW");
+    QVERIFY(controller.mainCwMode());
+    QVERIFY(controller.mainCw()->active());
+    QVERIFY(!controller.subCwMode());
+    QCOMPARE(controller.decodeModeName(true), QStringLiteral("CW"));
+    QCoreApplication::processEvents();
+    QVERIFY(!list->isVisible());
+    auto* text = root->findChild<QQuickItem*>("cwText");
+    QVERIFY(text && text->isVisible());
+
+    // FT8/FT4 transmit from a CW receiver is refused with an explanation.
+    controller.errorText_.clear();
+    controller.callCq();
+    QVERIFY(!controller.callingCq());
+    QVERIFY(controller.errorText_.contains("CW"));
+    controller.errorText_.clear();
+    controller.toggleAutoReply();
+    QVERIFY(!controller.autoReply());
+
+    // Waterfall clicks steer the CW tone search instead of the FT markers.
+    auto* area = root->findChild<QQuickItem*>("mainWaterfallMouse");
+    QVERIFY(area);
+    const int rxBefore = controller.mainRxAudioFrequency();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      area->mapToScene({area->width() * 0.25, area->height() / 2}).toPoint());
+    QVERIFY(qAbs(controller.mainCw()->pitchCenter() - 750) <= 10);
+    QCOMPARE(controller.mainRxAudioFrequency(), rxBefore);
+    QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
+                      area->mapToScene({area->width() * 0.25, area->height() / 2}).toPoint());
+    QCOMPARE(controller.mainCw()->pitchCenter(), 0);
+
+    // Keyed 20 WPM Morse at 700 Hz through the radio audio path.
+    const QString message = QStringLiteral("CQ CQ DE AA5SH AA5SH K");
+    const QHash<QChar, QString> code{
+        {'A', ".-"}, {'C', "-.-."}, {'D', "-.."}, {'E', "."}, {'H', "...."}, {'K', "-.-"},
+        {'Q', "--.-"}, {'S', "..."}, {'5', "....."}};
+    const int unit = 12'000 * 12 / 200;  // 60 ms at 20 WPM
+    std::vector<float> audio;
+    const auto key = [&](bool on, int units) {
+      for (int i = 0; i < units * unit; ++i) {
+        const auto n = audio.size();
+        audio.push_back(on ? 0.3f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 700.0 * n / 12'000.0)) : 0.0f);
+      }
+    };
+    key(false, 14);
+    for (const QChar c : message) {
+      if (c == ' ') { key(false, 4); continue; }
+      const auto symbols = code.value(c);
+      for (int i = 0; i < symbols.size(); ++i) {
+        key(true, symbols[i] == '.' ? 1 : 3);
+        key(false, i + 1 < symbols.size() ? 1 : 3);
+      }
+    }
+    key(false, 14);
+    for (std::size_t offset = 0; offset < audio.size(); offset += 240) {
+      shdigi::RadioPcmFrame frame;
+      frame.sampleRate = 12'000;
+      frame.main.assign(audio.begin() + static_cast<std::ptrdiff_t>(offset),
+                        audio.begin() + static_cast<std::ptrdiff_t>(std::min(offset + 240, audio.size())));
+      frame.sub.assign(frame.main.size(), 0.0f);
+      emit session->receiveAudioFrame(frame);
+      // A radio delivers audio in real time; let the decoder keep pace.
+      if (offset % 6'000 == 0) QTest::qWait(20);
+    }
+    QTRY_VERIFY2_WITH_TIMEOUT(controller.mainCw()->transcript().contains("AA5SH"),
+                              qPrintable(controller.mainCw()->transcript()), 10'000);
+    QTRY_VERIFY(text->property("text").toString().contains("AA5SH"));
+    QTRY_VERIFY(qAbs(controller.mainCw()->pitch() - 700) < 40);
+    QVERIFY(controller.pending_.empty());  // no FT8 decoding on the CW receiver
+    if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT")) {
+      window->setWidth(1180);
+      QTest::qWait(100);
+      window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + "cw.png");
+    }
+
+    // Returning to FT8 stops the CW decoder and restores the decode list.
+    controller.setMainDecodeMode("FT8");
+    QVERIFY(!controller.mainCwMode());
+    QVERIFY(!controller.mainCw()->active());
+    QCoreApplication::processEvents();
+    QVERIFY(list->isVisible());
+    QCOMPARE(qmlWarnings.count(), 0);
   }
 
   void waterfallGesturesAndCompactLayout() {

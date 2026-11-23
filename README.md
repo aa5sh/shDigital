@@ -6,6 +6,26 @@ includes native decoding, dual-receiver audio handling, logging, country lookup,
 and WSJT-X UDP reporting. See [IC-705 hardware testing](docs/IC705_RECEIVE_TEST.md)
 for the transmit test procedure. RF power is selected on the radio by the operator.
 
+## CW receive
+
+Either receiver's mode selector also offers **CW**. It replaces that receiver's
+FT8/FT4 decode list with a running CW text view; FT8/FT4 transmit is disabled
+on a receiver while it is in CW mode. Three decoders are available, as in
+AetherSDR:
+
+- **ggmorse**: classic DSP decoder. Shows and can lock the pitch and speed.
+  Left-click the waterfall to search within ±150 Hz of a tone; right-click to
+  return to the 200–1200 Hz search.
+- **DeepFist** and **DeepCW**: neural decoders, built when ONNX Runtime is
+  installed. Their models (about 13 MB and 15 MB) download on first use into
+  the application data folder and are checked against pinned SHA-256 hashes.
+
+Text brightness follows decoder confidence. Set the radio to CW mode with a
+narrow filter for best results.
+
+shDigital is licensed GPL-3.0-or-later; see [NOTICE](NOTICE) for the CW
+decoder licenses, including DeepCW's AGPL-3.0 code.
+
 ## Requirements
 
 - CMake 3.24 or newer
@@ -21,8 +41,10 @@ Install Apple's command-line developer tools and the Homebrew dependencies:
 
 ```bash
 xcode-select --install
-brew install cmake ninja qt opus
+brew install cmake ninja qt opus onnxruntime
 ```
+
+`onnxruntime` is optional; without it only the ggmorse CW decoder is built.
 
 Run all commands below from the repository root.
 
@@ -120,5 +142,9 @@ The primary CMake options are:
 - `SHDIGI_BUILD_DECODER`: build the native FT8/FT4 decoder; enabled by default.
 - `SHDIGI_DECODER_OPTIMIZE_DEBUG`: optimize decoder DSP loops in Debug builds;
   enabled by default.
+- `SHDIGI_CW_NEURAL`: build the DeepFist and DeepCW CW decoders when ONNX
+  Runtime is found; enabled by default. Set `SHDIGI_CW_MODEL_DIR` to a folder
+  with `deepfist/` and `deepcw/` model subfolders to include them in
+  `shdigi_cw_tests`.
 
 Build output is written beneath `build/` and is ignored by Git.

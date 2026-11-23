@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -84,8 +84,8 @@ ApplicationWindow {
             if (layout.y !== undefined) y = Math.max(Screen.virtualY, Math.min(layout.y, Screen.virtualY + Screen.desktopAvailableHeight - height))
         }
         receiverFraction = Math.max(0.2, Math.min(0.8, layout.receiverFraction || 0.5))
-        if (mainModeHolder.control) mainModeHolder.control.currentIndex = appController.savedMainMode === "FT4" ? 1 : 0
-        if (subModeHolder.control) subModeHolder.control.currentIndex = appController.savedSubMode === "FT4" ? 1 : 0
+        if (mainModeHolder.control) mainModeHolder.control.currentIndex = window.decodeModeIndex(appController.savedMainMode)
+        if (subModeHolder.control) subModeHolder.control.currentIndex = window.decodeModeIndex(appController.savedSubMode)
         Qt.callLater(function() { mainPane.SplitView.preferredWidth = receiverSplit.width * receiverFraction })
         if (!tabletWindow) {
             if (layout.maximized) showMaximized()
@@ -109,6 +109,32 @@ ApplicationWindow {
         { label: "6m  50.313", mhz: "50.313" },
         { label: "2m  144.174", mhz: "144.174" }
     ]
+    readonly property var decodeModes: ["FT8", "FT4", "CW"]
+    function decodeModeIndex(mode) { return Math.max(0, decodeModes.indexOf(mode)) }
+    // Common CW QRP/activity frequencies.
+    readonly property var cwFrequencies: [
+        { label: "160m  1.810", mhz: "1.810" },
+        { label: "80m  3.560", mhz: "3.560" },
+        { label: "40m  7.030", mhz: "7.030" },
+        { label: "30m  10.106", mhz: "10.106" },
+        { label: "20m  14.060", mhz: "14.060" },
+        { label: "17m  18.086", mhz: "18.086" },
+        { label: "15m  21.060", mhz: "21.060" },
+        { label: "12m  24.906", mhz: "24.906" },
+        { label: "10m  28.060", mhz: "28.060" },
+        { label: "6m  50.090", mhz: "50.090" }
+    ]
+    // Decoder text brightness by confidence: lower cost is better.
+    function cwTextColor(cost) {
+        if (cost < 0) return "#e6edf3"
+        if (cost < 0.25) return "#f1f5f9"
+        if (cost < 0.5) return "#c7d3df"
+        if (cost < 0.75) return "#8f9cac"
+        return "#66727f"
+    }
+    function htmlEscape(text) {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    }
     readonly property var ft4Frequencies: [
         { label: "160m  1.840", mhz: "1.840" },
         { label: "80m  3.575", mhz: "3.575" },
@@ -271,6 +297,118 @@ ApplicationWindow {
         }
     }
 
+    component CwPanel: ColumnLayout {
+        id: cwPanel
+        required property var cw
+        required property string receiverName
+        spacing: 0
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: cwToolbar.implicitHeight + 6
+            color: "#131a22"
+            RowLayout {
+                id: cwToolbar
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                spacing: 6
+                Label { text: "Decoder"; color: "#8f9cac"; font.pixelSize: 11 }
+                ComboBox {
+                    objectName: "cwDecoder"
+                    model: cwPanel.cw.decoderLabels
+                    currentIndex: cwPanel.cw.decoderKeys.indexOf(cwPanel.cw.decoder)
+                    implicitContentWidthPolicy: ComboBox.WidestText
+                    onActivated: function(index) { cwPanel.cw.decoder = cwPanel.cw.decoderKeys[index] }
+                    ToolTip.visible: hovered
+                    ToolTip.text: "ggmorse is a classic DSP decoder with pitch and speed control. DeepFist and DeepCW are neural decoders; their models download on first use."
+                }
+                Button {
+                    text: "Pitch " + (cwPanel.cw.pitch > 0 ? cwPanel.cw.pitch.toFixed(0) + " Hz" : "—")
+                    visible: cwPanel.cw.supportsTuning
+                    checkable: true
+                    checked: cwPanel.cw.pitchLocked
+                    enabled: cwPanel.cw.pitchLocked || cwPanel.cw.pitch > 0
+                    onToggled: cwPanel.cw.pitchLocked = checked
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Lock the decoder to the current pitch"
+                }
+                Button {
+                    text: "Speed " + (cwPanel.cw.speed > 0 ? cwPanel.cw.speed.toFixed(0) + " WPM" : "—")
+                    visible: cwPanel.cw.supportsTuning
+                    checkable: true
+                    checked: cwPanel.cw.speedLocked
+                    enabled: cwPanel.cw.speedLocked || cwPanel.cw.speed > 0
+                    onToggled: cwPanel.cw.speedLocked = checked
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Lock the decoder to the current speed"
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: Math.min(implicitWidth, 120)
+                    text: cwPanel.cw.status
+                    color: cwPanel.cw.canRetry ? "#ef6b73" : "#8f9cac"
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    ToolTip.visible: statusHover.hovered && truncated
+                    ToolTip.text: cwPanel.cw.status
+                    HoverHandler { id: statusHover }
+                }
+                Button { text: "Retry"; visible: cwPanel.cw.canRetry; onClicked: cwPanel.cw.retry() }
+                ToolButton {
+                    text: "⧉"
+                    enabled: cwText.length > 0
+                    onClicked: { cwText.selectAll(); cwText.copy(); cwText.deselect() }
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Copy all decoded text"
+                }
+                ToolButton {
+                    text: "✕"
+                    onClicked: cwPanel.cw.clearText()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Clear decoded text"
+                }
+            }
+        }
+
+        ScrollView {
+            id: cwScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            TextArea {
+                id: cwText
+                objectName: "cwText"
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.RichText
+                font.family: fixedFontFamily
+                font.pixelSize: 15
+                color: "#f1f5f9"
+                background: Rectangle { color: "#10161e" }
+                placeholderText: appController.connected ? "Listening for CW on " + cwPanel.receiverName + "…" : "Connect to begin"
+                placeholderTextColor: "#657384"
+                Component.onCompleted: {
+                    // Rebuild after the pane is recreated; colours restart neutral.
+                    if (cwPanel.cw.transcript.length)
+                        insert(0, "<span style=\"white-space:pre-wrap\">" + window.htmlEscape(cwPanel.cw.transcript) + "</span>")
+                }
+                Connections {
+                    target: cwPanel.cw
+                    function onTextDecoded(text, cost) {
+                        const atEnd = cwScroll.ScrollBar.vertical.position + cwScroll.ScrollBar.vertical.size >= 0.98
+                        if (cwText.length > 20000) cwText.remove(0, cwText.length - 15000)
+                        cwText.insert(cwText.length, "<span style=\"white-space:pre-wrap;color:"
+                                      + window.cwTextColor(cost) + "\">" + window.htmlEscape(text) + "</span>")
+                        if (atEnd) Qt.callLater(function() { cwScroll.ScrollBar.vertical.position = 1.0 - cwScroll.ScrollBar.vertical.size })
+                    }
+                    function onTextCleared() { cwText.clear() }
+                }
+            }
+        }
+    }
+
     component ReceiverPane: Frame {
         id: receiverPane
         objectName: mainReceiver ? "mainReceiverPane" : "subReceiverPane"
@@ -280,6 +418,8 @@ ApplicationWindow {
         required property string dialFrequency
         required property var decodeModel
         required property var modeControl
+        readonly property bool cwMode: mainReceiver ? appController.mainCwMode : appController.subCwMode
+        readonly property var cw: mainReceiver ? appController.mainCw : appController.subCw
 
         padding: 0
         background: Rectangle {
@@ -351,8 +491,11 @@ ApplicationWindow {
                         }
                         Label {
                             property double slotMs: receiverMode.currentText === "FT4" ? 7500 : 15000
-                            text: (Math.floor(window.utcNow / slotMs) % 2 === 0 ? "EVEN" : "ODD")
-                                  + "  " + ((slotMs - window.utcNow % slotMs) / 1000).toFixed(1) + " s"
+                            text: receiverPane.cwMode
+                                  ? "CW  " + (receiverPane.cw.pitch > 0 ? receiverPane.cw.pitch.toFixed(0) + " Hz  " : "")
+                                    + (receiverPane.cw.speed > 0 ? receiverPane.cw.speed.toFixed(0) + " WPM" : "")
+                                  : (Math.floor(window.utcNow / slotMs) % 2 === 0 ? "EVEN" : "ODD")
+                                    + "  " + ((slotMs - window.utcNow % slotMs) / 1000).toFixed(1) + " s"
                             font.pixelSize: 10
                             color: "#aeb9c6"
                         }
@@ -368,7 +511,8 @@ ApplicationWindow {
                             implicitContentWidthPolicy: ComboBox.WidestText
                             Layout.preferredWidth: Math.max(156, implicitWidth)
                             Layout.minimumWidth: Layout.preferredWidth
-                            model: receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
+                            model: receiverMode.currentText === "CW" ? window.cwFrequencies
+                                   : receiverMode.currentText === "FT4" ? window.ft4Frequencies : window.ft8Frequencies
                             textRole: "label"
                             currentIndex: {
                                 const mhz = parseFloat(dialFrequency)
@@ -388,7 +532,7 @@ ApplicationWindow {
                             id: receiverMode
                             objectName: mainReceiver ? "mainDecodeMode" : "subDecodeMode"
                             Layout.preferredWidth: receiverPane.width < 450 ? 68 : 82
-                            model: ["FT8", "FT4"]
+                            model: window.decodeModes
                             enabled: !appController.connected ||
                                      (appController.radioOperationStatus.indexOf("RX") === 0 &&
                                       appController.radioOperationStatus !== "RX/TX unknown" &&
@@ -399,9 +543,17 @@ ApplicationWindow {
                                 else
                                     appController.setSubDecodeMode(currentText)
                             }
+                            Connections {
+                                target: appController
+                                // Keep the selector in step when CW is entered or left elsewhere.
+                                function onCwModeChanged() {
+                                    if (receiverPane.cwMode) receiverMode.currentIndex = 2
+                                    else if (receiverMode.currentIndex === 2) receiverMode.currentIndex = 0
+                                }
+                            }
                             Component.onCompleted: {
                                 modeControl.control = receiverMode
-                                currentIndex = (mainReceiver ? appController.savedMainMode : appController.savedSubMode) === "FT4" ? 1 : 0
+                                currentIndex = window.decodeModeIndex(mainReceiver ? appController.savedMainMode : appController.savedSubMode)
                             }
                         }
                     }
@@ -430,6 +582,7 @@ ApplicationWindow {
                 Rectangle {
                     property int cursorHz: mainReceiver ? appController.mainRxAudioFrequency : appController.subRxAudioFrequency
                     objectName: mainReceiver ? "mainRxMarker" : "subRxMarker"
+                    visible: !receiverPane.cwMode
                     x: Math.max(0, Math.min(parent.width - width, cursorHz * parent.width / 3000 - width / 2))
                     y: 12
                     width: 4
@@ -454,12 +607,44 @@ ApplicationWindow {
                     width: 2
                     height: parent.height - 12
                     color: "#ff565f"
-                    visible: appController.transmitSupported
+                    visible: appController.transmitSupported && !receiverPane.cwMode
                     Label {
                         anchors.top: parent.top
                         x: Math.max(-parent.x, Math.min(parent.parent.width - parent.x - width, (parent.width - width) / 2))
                         text: "TX " + parent.txHz + " Hz"
                         color: "#ff777e"
+                        font.pixelSize: 9
+                        style: Text.Outline
+                        styleColor: "#07101c"
+                    }
+                }
+                Rectangle {
+                    // ggmorse searches only this band once the operator narrows it.
+                    objectName: mainReceiver ? "mainCwPitchWindow" : "subCwPitchWindow"
+                    visible: receiverPane.cwMode && receiverPane.cw.supportsTuning
+                    property int low: receiverPane.cw.pitchCenter > 0 ? receiverPane.cw.pitchCenter - 150 : 200
+                    property int high: receiverPane.cw.pitchCenter > 0 ? receiverPane.cw.pitchCenter + 150 : 1200
+                    x: low * parent.width / 3000
+                    width: (high - low) * parent.width / 3000
+                    y: 12
+                    height: parent.height - 12
+                    color: "#3365c7e8"
+                    border.color: "#6665c7e8"
+                    border.width: 1
+                }
+                Rectangle {
+                    objectName: mainReceiver ? "mainCwPitchMarker" : "subCwPitchMarker"
+                    visible: receiverPane.cwMode && receiverPane.cw.pitch > 0
+                    x: Math.max(0, Math.min(parent.width - width, receiverPane.cw.pitch * parent.width / 3000 - width / 2))
+                    y: 12
+                    width: 3
+                    height: parent.height - 12
+                    color: "#ffd166"
+                    Label {
+                        anchors.bottom: parent.bottom
+                        x: Math.max(-parent.x, Math.min(parent.parent.width - parent.x - width, (parent.width - width) / 2))
+                        text: "CW " + receiverPane.cw.pitch.toFixed(0) + " Hz"
+                        color: "#ffd166"
                         font.pixelSize: 9
                         style: Text.Outline
                         styleColor: "#07101c"
@@ -476,10 +661,18 @@ ApplicationWindow {
                     cursorShape: Qt.CrossCursor
                     onClicked: function(mouse) {
                         const hz = window.waterfallFrequency(mouse.x, width)
+                        if (receiverPane.cwMode) {
+                            receiverPane.cw.setPitchCenter(mouse.button === Qt.RightButton ? 0 : hz)
+                            return
+                        }
                         appController.setWaterfallFrequency(mainReceiver, hz, mouse.button === Qt.RightButton)
                     }
                     ToolTip.visible: containsMouse
-                    ToolTip.text: appController.houndMode
+                    ToolTip.text: receiverPane.cwMode
+                                  ? (receiverPane.cw.supportsTuning
+                                     ? "Left-click: decode CW within ±150 Hz of this pitch. Right-click: search 200–1200 Hz."
+                                     : "The neural decoders find the CW tone themselves (DeepCW listens at 400–1200 Hz).")
+                                  : appController.houndMode
                                   ? "Hound controls the red TX offset during an exchange. Left-click sets RX; right-click stops Hound and sets normal held TX."
                                   : "Left-click: RX (green). Right-click: held TX (red); changing TX stops transmission."
                     hoverEnabled: true
@@ -553,6 +746,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 23
+                visible: !receiverPane.cwMode
                 color: "#131a22"
                 RowLayout {
                     anchors.fill: parent
@@ -568,9 +762,18 @@ ApplicationWindow {
                 }
             }
 
+            CwPanel {
+                visible: receiverPane.cwMode
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                cw: receiverPane.cw
+                receiverName: receiverPane.receiverName
+            }
+
             ListView {
                 id: decodeList
                 objectName: receiverPane.mainReceiver ? "mainDecodeList" : "subDecodeList"
+                visible: !receiverPane.cwMode
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -1145,7 +1348,7 @@ ApplicationWindow {
             logQth.text = value.qth || ""
             logMyCall.text = value.stationCall || appController.stationCallsign
             logMyGrid.text = value.stationGrid || appController.stationGrid
-            logMode.currentIndex = value.mode === "FT4" ? 1 : 0
+            logMode.currentIndex = Math.max(0, logMode.model.indexOf(value.mode))
             logFrequency.text = value.frequencyHz ? (value.frequencyHz / 1000000).toFixed(6) : ""
             logStart.text = new Date(value.started || Date.now()).toISOString()
             logEnd.text = new Date(value.ended || Date.now()).toISOString()
@@ -1173,7 +1376,7 @@ ApplicationWindow {
                 TextField { id: logEmail; placeholderText: "Contact email"; Layout.fillWidth: true }
                 TextField { id: logQth; placeholderText: "Contact town / city"; Layout.fillWidth: true }
                 RowLayout {
-                    ComboBox { id: logMode; model: ["FT8", "FT4"] }
+                    ComboBox { id: logMode; model: ["FT8", "FT4", "CW"] }
                     TextField { id: logFrequency; placeholderText: "Frequency MHz"; Layout.fillWidth: true }
                     TextField { id: logPower; placeholderText: "Power W"; Layout.preferredWidth: 100 }
                 }

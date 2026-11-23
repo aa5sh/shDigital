@@ -1,7 +1,8 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include "DecodeListModel.hpp"
+#include "CwReceiver.hpp"
 #include "CountryDatabase.hpp"
 #include "StationStore.hpp"
 #include "AlertSound.hpp"
@@ -117,6 +118,10 @@ class AppController final : public QObject {
   Q_PROPERTY(int wsjtUdpPort READ wsjtUdpPort NOTIFY wsjtUdpSettingsChanged)
   Q_PROPERTY(DecodeListModel* mainDecodes READ mainDecodes CONSTANT)
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
+  Q_PROPERTY(CwReceiver* mainCw READ mainCw CONSTANT)
+  Q_PROPERTY(CwReceiver* subCw READ subCw CONSTANT)
+  Q_PROPERTY(bool mainCwMode READ mainCwMode NOTIFY cwModeChanged)
+  Q_PROPERTY(bool subCwMode READ subCwMode NOTIFY cwModeChanged)
 
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
   Q_PROPERTY(bool supportsSubReceiver READ supportsSubReceiver NOTIFY profileChanged)
@@ -138,6 +143,10 @@ class AppController final : public QObject {
   QVariantMap profileLayout() const { return stationStore_.activeProfile().value("layout").toMap(); }
   int mainTxAudioFrequency() const { return hound_.active() && selectedMainReceiver_ ? selectedAudioFrequencyHz_ : mainTxAudioHz_; }
   int subTxAudioFrequency() const { return hound_.active() && !selectedMainReceiver_ ? selectedAudioFrequencyHz_ : subTxAudioHz_; }
+  CwReceiver* mainCw() { return &mainCw_; }
+  CwReceiver* subCw() { return &subCw_; }
+  bool mainCwMode() const { return mainCwMode_; }
+  bool subCwMode() const { return subCwMode_; }
   int mainRxAudioFrequency() const { return mainRxAudioHz_; }
   int subRxAudioFrequency() const { return subRxAudioHz_; }
   Q_INVOKABLE void setWaterfallFrequency(bool mainReceiver, int hz, bool transmit);
@@ -285,6 +294,7 @@ class AppController final : public QObject {
   Q_INVOKABLE void playAlert();
 
  signals:
+  void cwModeChanged();
   void audioFrequencyChanged();
   void profileChanged();
   void logDraftChanged();
@@ -318,6 +328,11 @@ class AppController final : public QObject {
   static std::optional<quint64> defaultDialFrequency(
       quint64 currentHz, shdigi::DigitalMode mode);
   void retuneForDecodeMode(bool mainReceiver);
+  // CW receive replaces FT8/FT4 slot decoding on that receiver.
+  void applyCwMode(bool mainReceiver, bool enabled);
+  [[nodiscard]] QString decodeModeName(bool mainReceiver) const;
+  // Non-empty when FT8/FT4 transmit would use a receiver that is in CW mode.
+  [[nodiscard]] QString cwTransmitBlock(bool mainReceiver) const;
   QString meterText(bool mainReceiver) const;
   QString lastRadioOperationStatus_;
   QVariantList meterBars(bool mainReceiver) const;
@@ -326,6 +341,10 @@ class AppController final : public QObject {
   QString mainDecodeTimingDetail_{"Main: no completed decode"};
   QString subDecodeTimingDetail_{"Sub: no completed decode"};
   bool subEnabled_{true};
+  bool mainCwMode_{false};
+  bool subCwMode_{false};
+  CwReceiver mainCw_{QStringLiteral("main")};
+  CwReceiver subCw_{QStringLiteral("sub")};
   int signalMain_{-1}, signalSub_{-1}, liveAlc_{-1};
   std::optional<double> mainSignalDbAboveS9_, subSignalDbAboveS9_;
   double livePower_{-1}, liveSwr_{-1};

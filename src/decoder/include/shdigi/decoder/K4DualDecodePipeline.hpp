@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include "shdigi/decoder/ReceiverDecodePipeline.hpp"
@@ -36,10 +36,15 @@ class K4DualDecodePipeline {
   void setMainMode(DigitalMode mode);
   void setSubMode(DigitalMode mode);
   void setSubEnabled(bool enabled);
+  // A receiver used by a non-slotted mode (CW) still returns its audio but
+  // skips FT8/FT4 window accumulation and decoding.
+  void setSlotDecodeEnabled(bool mainReceiver, bool enabled);
   void reset();
 
  private:
   bool subEnabled_{true};
+  bool mainSlotDecode_{true};
+  bool subSlotDecode_{true};
   ReceiverId mainReceiver_;
   ReceiverId subReceiver_;
   ReceiverDecodePipeline main_;

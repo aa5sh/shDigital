@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 add_executable(shdigi_core_tests core/TxRouteTests.cpp)
 target_link_libraries(shdigi_core_tests PRIVATE shdigi_core)
@@ -7,6 +7,10 @@ add_test(NAME shdigi_core_tests COMMAND shdigi_core_tests)
 add_executable(shdigi_audio_tests audio/PcmWindowAccumulatorTests.cpp)
 target_link_libraries(shdigi_audio_tests PRIVATE shdigi_audio)
 add_test(NAME shdigi_audio_tests COMMAND shdigi_audio_tests)
+
+add_executable(shdigi_cw_tests cw/CwDecoderTests.cpp)
+target_link_libraries(shdigi_cw_tests PRIVATE shdigi_cw)
+add_test(NAME shdigi_cw_tests COMMAND shdigi_cw_tests)
 
 add_executable(shdigi_k4_protocol_tests radios/k4/K4ProtocolTests.cpp)
 target_link_libraries(shdigi_k4_protocol_tests PRIVATE shdigi_radio_k4)
@@ -115,7 +119,9 @@ if(TARGET shdigi_app)
     ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp
     ../src/app/OperatingAids.cpp ../src/app/OperatingAids.hpp
     ../src/app/LotwUsers.cpp ../src/app/LotwUsers.hpp
-    ../src/app/AlertSound.cpp ../src/app/AlertSound.hpp)
+    ../src/app/AlertSound.cpp ../src/app/AlertSound.hpp
+    ../src/app/CwReceiver.cpp ../src/app/CwReceiver.hpp
+    ../src/app/CwModelAssets.cpp ../src/app/CwModelAssets.hpp)
   target_include_directories(shdigi_display_tests PRIVATE ../src/app)
   if(APPLE)
     target_link_libraries(shdigi_display_tests PRIVATE "-framework Security" "-framework CoreFoundation")
@@ -124,7 +130,7 @@ if(TARGET shdigi_app)
   endif()
   target_compile_definitions(shdigi_display_tests PRIVATE
     SHDIGI_MAIN_QML="${PROJECT_SOURCE_DIR}/src/app/qml/Main.qml")
-  target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_decoder
+  target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_cw shdigi_decoder
     shdigi_ftx shdigi_radio_k4_qt shdigi_radio_yaesu shdigi_wsjt_udp Qt6::Core Qt6::Gui
     Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Test Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
   qt_add_resources(shdigi_display_tests country_data_test PREFIX "/countries"

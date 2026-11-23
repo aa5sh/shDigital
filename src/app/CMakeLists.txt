@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 if(NOT TARGET shdigi_decoder OR NOT TARGET shdigi_radio_k4_qt OR
    NOT TARGET shdigi_radio_k4_audio)
@@ -15,14 +15,15 @@ qt_add_executable(shdigi_app
   WaterfallItem.hpp
   CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp
   SecretStore.cpp SecretStore.hpp OperatingAids.cpp OperatingAids.hpp
-  LotwUsers.cpp LotwUsers.hpp AlertSound.cpp AlertSound.hpp)
+  LotwUsers.cpp LotwUsers.hpp AlertSound.cpp AlertSound.hpp
+  CwReceiver.cpp CwReceiver.hpp CwModelAssets.cpp CwModelAssets.hpp)
 target_compile_definitions(shdigi_app PRIVATE SHDIGI_VERSION="${PROJECT_VERSION}")
 qt_add_qml_module(shdigi_app
   URI ShDigi
   VERSION 1.0
   QML_FILES qml/Main.qml)
 target_link_libraries(shdigi_app PRIVATE
-  shdigi_core shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp
+  shdigi_core shdigi_cw shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Quick Qt6::QuickControls2 Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
 if(TARGET shdigi_radio_yaesu)
   target_link_libraries(shdigi_app PRIVATE shdigi_radio_yaesu)

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.24)
 
@@ -32,6 +32,7 @@ endif()
 
 add_subdirectory(src/core)
 add_subdirectory(src/audio)
+add_subdirectory(src/cw)
 add_subdirectory(src/ftx)
 add_subdirectory(src/radios/icom)
 add_subdirectory(src/radios/common)

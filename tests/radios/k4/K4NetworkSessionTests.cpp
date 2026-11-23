@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/radios/k4/K4FrameCodec.hpp"
 #include "shdigi/radios/k4/K4NetworkSession.hpp"
 #include "shdigi/radios/k4/K4SessionProtocol.hpp"

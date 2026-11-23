@@ -524,6 +524,8 @@ class AppController final : public QObject {
   bool manualTxSettingsPending_{false};
   void captureQsoReply(const QString& message);
   void noteQsoTransmissionStarted(qint64 milliseconds);
+  // Replaces <...> in decoded messages with calls whose hash matches.
+  void resolveHashedCalls(shdigi::DecodeBatch& batch);
   // Adds an on-air FT8/FT4 message to its receiver's decode list.
   void showSentMessage(const shdigi::TxSequencePlan& plan);
   shdigi::AsyncDecoder decoder_{2, 6};
@@ -575,6 +577,9 @@ class AppController final : public QObject {
   bool houndMode_{};
   shdigi::HoundSequencer hound_;
   shdigi::HoundCallbook houndCalls_;
+  // Calls whose hashes resolve <...> in decodes: this station, the current
+  // partner and calls recently decoded in full.
+  shdigi::HoundCallbook hashCalls_;
   std::optional<shdigi::HoundTransmission> houndTx_;
   QElapsedTimer houndClock_;
   qint64 houndEpoch_{};

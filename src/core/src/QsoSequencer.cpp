@@ -143,6 +143,18 @@ bool QsoSequencer::noteTransmitCompleted(const int messageIndex,
 
 std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
   const auto words = fields(text);
+  // A compound-call station answers a CQ with "<MYCALL> HC1MD/2" (type 4).
+  if (state_ == QsoSequenceState::callingCq && listening_ && words.size() == 2 &&
+      words[0] == myCall_ && words[1] != myCall_ && words[1].size() >= 3 &&
+      text.find('/') != std::string::npos) {
+    dxCall_ = words[1];
+    selectedMessage_ = 1;
+    completedAttempts_ = 0;
+    attemptsExhausted_ = false;
+    automatic_ = true;
+    state_ = QsoSequenceState::awaitingTransmit;
+    return selectedMessage_;
+  }
   if (words.size() < 3) return std::nullopt;
 
   if (state_ == QsoSequenceState::callingCq && listening_ &&

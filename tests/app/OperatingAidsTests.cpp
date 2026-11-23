@@ -59,6 +59,8 @@ class OperatingAidsTests final : public QObject {
     QCOMPARE(aids::CallerQueue::callerOf(message("AA5SH K1ABC FN42", 0), "AA5SH"), std::optional<QString>("K1ABC"));
     QCOMPARE(aids::CallerQueue::callerOf(message("AA5SH K1ABC -05", 0), "AA5SH"), std::optional<QString>("K1ABC"));
     QVERIFY(!aids::CallerQueue::callerOf(message("AA5SH K1ABC R-05", 0), "AA5SH"));
+    QCOMPARE(aids::CallerQueue::callerOf(message("<AA5SH> HC1MD/2", 0), "AA5SH"), std::optional<QString>("HC1MD/2"));
+    QVERIFY(!aids::CallerQueue::callerOf(message("<...> HC1MD/2", 0), "AA5SH"));
     QVERIFY(!aids::CallerQueue::callerOf(message("AA5SH K1ABC RR73", 0), "AA5SH"));
     QVERIFY(!aids::CallerQueue::callerOf(message("W1AW K1ABC FN42", 0), "AA5SH"));
     QVERIFY(!aids::CallerQueue::callerOf(message("CQ K1ABC FN42", 0), "AA5SH"));

@@ -41,6 +41,19 @@ void verifyAutomatic(std::int64_t period) {
   require(qso.noteTransmitCompleted(0, period * 40) && !qso.nextAutomaticMessage() &&
               qso.observeDecode("AA5SH K1ABC -10") == 2 && qso.nextAutomaticMessage() == 2,
           "directed replies also resume after retry exhaustion");
+  // A compound DX call answers with our call in full and his hashed.
+  require(qso.start("AA5SH", "HC1MD/2", 1), "compound call setup");
+  qso.enableAutomatic(2);
+  require(qso.noteTransmitCompleted(1, period * 40) &&
+              qso.beginReceivePeriod(period * 41, period) &&
+              qso.observeDecode("AA5SH <HC1MD/2> R-07") == 3,
+          "a hashed compound reply must advance the exchange");
+  require(qso.startCq("AA5SH"), "compound CQ caller setup");
+  qso.enableAutomatic(2);
+  require(qso.noteTransmitCompleted(5, period * 40) && qso.beginReceivePeriod(period * 41, period) &&
+              !qso.observeDecode("<AA5SH> K1ABC") &&
+              qso.observeDecode("<AA5SH> HC1MD/2") == 1 && qso.targetCall() == "HC1MD",
+          "a compound call answering CQ with a type 4 message gets a report");
   require(qso.startCq("AA5SH"), "CQ halt setup");
   qso.enableAutomatic(2);
   qso.stopAutomatic();

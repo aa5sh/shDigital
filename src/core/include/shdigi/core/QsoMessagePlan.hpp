@@ -18,6 +18,9 @@ struct StationIdentity {
   std::string grid;
 };
 
+// True when a standard FT8/FT4 message can carry the call (optionally /P, /R).
+[[nodiscard]] bool standardFtxCall(const std::string& call);
+
 [[nodiscard]] std::vector<QsoMessageOption> buildQsoMessagePlan(
     const StationIdentity& station, const std::string& targetCallsign,
     float measuredSnrDb);

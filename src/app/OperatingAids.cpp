@@ -93,6 +93,10 @@ std::optional<QString> CallerQueue::callerOf(const shdigi::DecodedMessage& messa
   auto text = QString::fromStdString(message.text).toUpper();
   text.remove('<').remove('>');
   const auto words = text.simplified().split(' ');
+  // "<MYCALL> HC1MD/2": a compound call answering with a type 4 message.
+  if (words.size() == 2 && !myCall.isEmpty() && words[0] == myCall && words[1] != myCall &&
+      words[1].contains('/') && !words[1].contains(QStringLiteral("...")))
+    return words[1];
   if (words.size() != 3 || myCall.isEmpty() || words[0] != myCall || words[1] == myCall) return std::nullopt;
   const auto& payload = words[2];
   static const QRegularExpression report(QStringLiteral("^[+-][0-9]{2}$"));

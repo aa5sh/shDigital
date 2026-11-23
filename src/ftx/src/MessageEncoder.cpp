@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/ftx/MessageEncoder.hpp"
 
+#include "shdigi/core/HoundProtocol.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -95,7 +97,11 @@ std::string baseCall(std::string call, int& suffix, int& type) {
   return call;
 }
 
+// Calls a standard (type 1) message can carry: a base call, optionally with
+// /P or /R. Other compound calls (HC1MD/2, KH6/W1ABC) go hashed or in type 4.
 bool isStandardCall(const std::string& call) {
+  if (call.find('/') != std::string::npos && !call.ends_with("/P") && !call.ends_with("/R"))
+    return false;
   int suffix = 0;
   int type = 0;
   const auto base = baseCall(call, suffix, type);
@@ -126,6 +132,15 @@ std::uint64_t packCall28(const std::string& input, int& suffix, int& type,
   if (input == "DE") return 0;
   if (input == "QRZ") return 1;
   if (input == "CQ") return 2;
+  // <CALL>: the 22-bit hash of any call, as WSJT-X sends a compound call.
+  if (input.size() > 2 && input.front() == '<' && input.back() == '>') {
+    const auto hash = ft8CallHash(input.substr(1, input.size() - 2), 22);
+    if (!hash || input == "<...>") {
+      error = "Callsign cannot be hashed: " + input;
+      return 0;
+    }
+    return tokenCount + *hash;
+  }
   if (!isStandardCall(input)) {
     error = "Only standard callsigns are enabled in this guarded encoder stage.";
     return 0;
@@ -230,6 +245,57 @@ bool packStandard77(const std::string& message, std::vector<std::uint8_t>& bits,
   return bits.size() == 77;
 }
 
+// Type 4: one call in full (up to 11 characters, e.g. a compound call) and
+// the other hashed, with an optional RRR/RR73/73; or CQ with a compound call.
+// Layout as WSJT-X pack77_4: h12 c58 flip r2 cq i3.
+bool packNonstandard77(const std::string& message, std::vector<std::uint8_t>& bits,
+                       std::string& error) {
+  const auto fields = words(message);
+  if (fields.size() < 2 || fields.size() > 3) return false;
+  const auto hashed = [](const std::string& word) {
+    return word.size() > 2 && word.front() == '<' && word.back() == '>';
+  };
+  const bool cq = fields[0] == "CQ";
+  if (!cq && hashed(fields[0]) == hashed(fields[1])) return false;
+  int flip = 0;
+  std::string full, other;
+  if (cq) {
+    if (fields.size() != 2 || hashed(fields[1])) return false;
+    full = fields[1];
+  } else if (hashed(fields[0])) {
+    other = fields[0].substr(1, fields[0].size() - 2);
+    full = fields[1];
+  } else {
+    flip = 1;
+    full = fields[0];
+    other = fields[1].substr(1, fields[1].size() - 2);
+  }
+  int nrpt = 0;
+  if (fields.size() == 3 && !cq) {
+    if (fields[2] == "RRR") nrpt = 1;
+    else if (fields[2] == "RR73") nrpt = 2;
+    else if (fields[2] == "73") nrpt = 3;
+    else return false;
+  }
+  constexpr std::string_view alphabet = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/";
+  if (full.empty() || full.size() > 11 ||
+      full.find_first_not_of(alphabet.substr(1)) != std::string::npos) return false;
+  const auto hash12 = cq ? std::optional<std::uint32_t>{0} : ft8CallHash(other, 12);
+  if (!hash12 || other == "...") return false;
+  std::uint64_t n58 = 0;
+  const auto padded = std::string(11 - full.size(), ' ') + full;  // right-aligned
+  for (const char c : padded) n58 = n58 * 38 + alphabet.find(c);
+  bits.clear();
+  appendBits(bits, *hash12, 12);
+  appendBits(bits, n58, 58);
+  appendBits(bits, flip, 1);
+  appendBits(bits, nrpt, 2);
+  appendBits(bits, cq ? 1 : 0, 1);
+  appendBits(bits, 4, 3);
+  error.clear();
+  return bits.size() == 77;
+}
+
 std::uint16_t crc14(const std::vector<std::uint8_t>& bits) {
   std::uint16_t value = 0;
   auto push = [&value](const std::uint8_t bit) {
@@ -307,7 +373,8 @@ EncodedMessage encodeMessage(const DigitalMode mode,
     result.error = "Select a nonempty transmit message.";
     return result;
   }
-  if (!packStandard77(result.normalizedMessage, packed, result.error)) return result;
+  if (!packStandard77(result.normalizedMessage, packed, result.error) &&
+      !packNonstandard77(result.normalizedMessage, packed, result.error)) return result;
   result.tones = makeTones(mode, codeword(std::move(packed),
                                           isFt4Family(mode)));
   if (result.tones.size() != (isFt4Family(mode) ? 103U : 79U)) {

@@ -113,6 +113,23 @@ int main() {
               messages[2].text == "9J2FI AA5SH R-09" &&
               messages[3].text == "9J2FI AA5SH RR73",
           "report and acknowledgement stages must use a bounded signed report");
+  // Compound calls follow WSJT-X: hashed in standard messages, in full in
+  // type 4 signoffs.
+  const auto compound = shdigi::buildQsoMessagePlan(
+      {.callsign = "AA5SH", .grid = "EM13"}, "HC1MD/2", -1.0F);
+  require(compound.size() == 5 && compound[0].text == "<HC1MD/2> AA5SH EM13" &&
+              compound[1].text == "<HC1MD/2> AA5SH -01" &&
+              compound[2].text == "<HC1MD/2> AA5SH R-01" &&
+              compound[3].text == "HC1MD/2 <AA5SH> RR73" &&
+              compound[4].text == "HC1MD/2 <AA5SH> 73",
+          "a compound DX call must be hashed or sent in a type 4 message");
+  const auto mine = shdigi::buildQsoMessagePlan(
+      {.callsign = "KH6/AA5SH", .grid = "BL11"}, "K1ABC", -12.0F);
+  require(mine[0].text == "<K1ABC> KH6/AA5SH" && mine[1].text == "K1ABC <KH6/AA5SH> -12" &&
+              mine[3].text == "<K1ABC> KH6/AA5SH RR73",
+          "our own compound call must be hashed in report messages");
+  require(shdigi::standardFtxCall("AA5SH/P") && !shdigi::standardFtxCall("HC1MD/2"),
+          "only /P and /R fit a standard message");
   require(shdigi::buildQsoMessagePlan({}, "9J2FI", -5.0F).empty(),
           "missing station identity must block QSO message construction");
 

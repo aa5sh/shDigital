@@ -29,6 +29,8 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <sstream>
+#include <tuple>
 #include <chrono>
 #include <complex>
 #include <numbers>
@@ -2789,6 +2791,7 @@ void AppController::pollDecodes() {
         (mainReceiver && modeGeneration != mainModeGeneration_) ||
         (!mainReceiver && modeGeneration != subModeGeneration_)) continue;
     ++decodeBatches_;
+    resolveHashedCalls(batch);
     (mainReceiver ? mainDecodeTiming_ : subDecodeTiming_) =
         QStringLiteral("%1 %2s").arg(mainReceiver ? "M" : "S")
             .arg(batch.decodeMilliseconds / 1000.0, 0, 'f', 1);
@@ -3295,7 +3298,12 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
       noteTxProgress();
       if (*response != qsoMessageIndex_) autoReplyProgressDeadline_ = 0;
       if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex) {
+        // The sequencer compares base calls; keep the caller's full call
+        // (a compound call such as HC1MD/2 needs hashed/type 4 messages).
         selectedTarget_ = QString::fromStdString(qsoSequencer_.targetCall());
+        if (const auto full = QString::fromStdString(message.call2).remove('<').remove('>');
+            full.startsWith(selectedTarget_) || full.contains(QLatin1Char('/') + selectedTarget_))
+          selectedTarget_ = full;
         selectedMessage_ = QString::fromStdString(message.text);
         callerQueue_.remove(selectedTarget_);
         emit callersChanged();
@@ -3629,6 +3637,50 @@ void AppController::captureQsoReply(const QString& message) {
   else if (report == "73" || report == "RR73" || report == "RRR") qsoLogDraft_["signoffReceived"] = report;
   emit logDraftChanged();
 }
+void AppController::resolveHashedCalls(shdigi::DecodeBatch& batch) {
+  const auto slot = batch.slotStartEpochNanoseconds;
+  const auto learn = [&](std::string call) {
+    if (call.empty() || call == "CQ" || call.find('<') != std::string::npos) return;
+    hashCalls_.learn(std::move(call), slot);
+  };
+  learn(stationCallsign_.toStdString());
+  if (!selectedTarget_.isEmpty() && selectedTarget_ != QStringLiteral("CQ"))
+    learn(selectedTarget_.toStdString());
+  for (const auto& message : batch.messages) {
+    learn(message.call1);
+    learn(message.call2);
+  }
+  // Decoder flags: call1/call2 hashed. Standard messages (types 1, 2) carry
+  // 22-bit hashes; type 4 a 12-bit one.
+  constexpr std::uint32_t call1Hashed = 1, call2Hashed = 2;
+  for (auto& message : batch.messages) {
+    if (message.messageType != 1 && message.messageType != 2 && message.messageType != 4) continue;
+    const unsigned width = message.messageType == 4 ? 12 : 22;
+    std::vector<std::optional<std::string>> resolved;
+    for (const auto& [field, flag, hash] : {std::tuple{&message.call1, call1Hashed, message.hash1},
+                                            std::tuple{&message.call2, call2Hashed, message.hash2}}) {
+      if (!(message.flags & flag) || *field != "<...>") continue;
+      const auto call = hashCalls_.resolve(hash, width, slot);
+      if (call) *field = *call;  // the text keeps WSJT-X's <CALL> form
+      resolved.push_back(call);
+    }
+    if (resolved.empty()) continue;
+    // "<...>" tokens appear in the text in call1, call2 order.
+    std::istringstream input(message.text);
+    std::string text, word;
+    std::size_t next = 0;
+    while (input >> word) {
+      if (word == "<...>" && next < resolved.size()) {
+        if (resolved[next]) word = "<" + *resolved[next] + ">";
+        ++next;
+      }
+      if (!text.empty()) text += ' ';
+      text += word;
+    }
+    message.text = text;
+  }
+}
+
 void AppController::showSentMessage(const shdigi::TxSequencePlan& plan) {
   auto& model = plan.route.receiver == "sub" ? subDecodes_ : mainDecodes_;
   model.appendTransmitted(plan.slotStartEpochNanoseconds / 1'000'000LL, QString::fromStdString(plan.message),

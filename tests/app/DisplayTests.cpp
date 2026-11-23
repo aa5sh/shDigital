@@ -26,6 +26,7 @@
 #include <QSettings>
 #include <QPointer>
 #include <QSignalSpy>
+#include "shdigi/core/HoundProtocol.hpp"
 #include <QTemporaryDir>
 #include <QTest>
 #include <functional>
@@ -1301,6 +1302,47 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.mainRttyMode());
     QCOMPARE(textMode.count(), 1);
     QCOMPARE(controller.decodeModeName(true), controller.savedMainMode());
+  }
+  void hashedCallsResolveInDecodes() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("hash.sqlite"));
+    controller.stationCallsign_ = QStringLiteral("AA5SH");
+    controller.selectedTarget_ = QStringLiteral("HC1MD/2");
+    shdigi::DecodeBatch batch;
+    batch.slotStartEpochNanoseconds = 15'000'000'000LL * 1000;
+    shdigi::DecodedMessage reply{.text = "AA5SH <...> R-07", .call1 = "AA5SH", .call2 = "<...>"};
+    reply.messageType = 1;
+    reply.flags = 2;
+    reply.hash2 = *shdigi::ft8CallHash("HC1MD/2", 22);
+    shdigi::DecodedMessage signoff{.text = "<...> HC1MD/2 RR73", .call1 = "<...>", .call2 = "HC1MD/2"};
+    signoff.messageType = 4;
+    signoff.flags = 1;
+    signoff.hash1 = *shdigi::ft8CallHash("AA5SH", 12);
+    shdigi::DecodedMessage unknown{.text = "<...> K1ABC -10", .call1 = "<...>", .call2 = "K1ABC"};
+    unknown.messageType = 1;
+    unknown.flags = 1;
+    unknown.hash1 = *shdigi::ft8CallHash("ZZ9ZZZ", 22);
+    batch.messages = {reply, signoff, unknown};
+    controller.resolveHashedCalls(batch);
+    QCOMPARE(QString::fromStdString(batch.messages[0].text), QStringLiteral("AA5SH <HC1MD/2> R-07"));
+    QCOMPARE(QString::fromStdString(batch.messages[0].call2), QStringLiteral("HC1MD/2"));
+    QCOMPARE(QString::fromStdString(batch.messages[1].text), QStringLiteral("<AA5SH> HC1MD/2 RR73"));
+    QCOMPARE(QString::fromStdString(batch.messages[2].text), QStringLiteral("<...> K1ABC -10"));
+    // A compound call heard in full resolves later hashes of it.
+    controller.selectedTarget_.clear();
+    shdigi::DecodeBatch heard;
+    heard.slotStartEpochNanoseconds = batch.slotStartEpochNanoseconds + 15'000'000'000LL;
+    shdigi::DecodedMessage cq{.text = "CQ KH6/W1XYZ", .call1 = "CQ", .call2 = "KH6/W1XYZ"};
+    cq.messageType = 4;
+    shdigi::DecodedMessage later{.text = "K1ABC <...> -05", .call1 = "K1ABC", .call2 = "<...>"};
+    later.messageType = 1;
+    later.flags = 2;
+    later.hash2 = *shdigi::ft8CallHash("KH6/W1XYZ", 22);
+    heard.messages = {cq, later};
+    controller.resolveHashedCalls(heard);
+    QCOMPARE(QString::fromStdString(heard.messages[1].text), QStringLiteral("K1ABC <KH6/W1XYZ> -05"));
   }
   void decodeScrollAtHistoryLimit() {
     QTemporaryDir settings;

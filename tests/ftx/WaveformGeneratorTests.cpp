@@ -2,6 +2,7 @@
 #include "shdigi/ftx/WaveformGenerator.hpp"
 #include "shdigi/ftx/MessageEncoder.hpp"
 #include "shdigi/decoder/NativeDecoder.hpp"
+#include "shdigi/core/HoundProtocol.hpp"
 
 #include "ShDigiDecoderCore.h"
 
@@ -150,9 +151,41 @@ void verifyRepeatsCollapse() {
             return message.text == "W4JHV KB2OBF -18";
           }), "other messages must still decode");
 }
+
+// Compound calls: hashed in standard messages, in full in type 4 ones; the
+// native decoder recovers the text, with hashes for <...>.
+void verifyCompoundCalls() {
+  require(!shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, "HC1MD/2 AA5SH -01").succeeded(),
+          "a compound call must not be shortened into a standard message");
+  const auto decode = [](const std::string_view text) {
+    const auto encoded = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, text);
+    require(encoded.succeeded(), "compound-call message must encode");
+    auto waveform = shdigi::ftx::generateWaveform(shdigi::DigitalMode::ft8, encoded.tones, 1200.0, 0.5);
+    std::vector<float> window(180'000, 0.0F);
+    for (std::size_t i = 0; i < waveform.samples.size(); ++i) window[6'000 + i] = waveform.samples[i];
+    const shdigi::NativeDecoder decoder;
+    const auto batch = decoder.decode({.receiver = "main", .mode = shdigi::DigitalMode::ft8,
+                                       .samples = window});
+    require(batch.messages.size() == 1, "compound-call message must decode once");
+    return batch.messages.front();
+  };
+  const auto report = decode("<HC1MD/2> AA5SH -01");
+  require(report.text == "<...> AA5SH -01" && report.messageType == 1 &&
+              report.hash1 == shdigi::ft8CallHash("HC1MD/2", 22),
+          "a hashed call must carry its 22-bit hash");
+  const auto rr73 = decode("HC1MD/2 <AA5SH> RR73");
+  require(rr73.text == "HC1MD/2 <...> RR73" && rr73.messageType == 4 &&
+              rr73.hash2 == shdigi::ft8CallHash("AA5SH", 12),
+          "a type 4 message must carry the full call and a 12-bit hash");
+  const auto signoff = decode("<K1ABC> KH6/AA5SH 73");
+  require(signoff.text == "<...> KH6/AA5SH 73" && signoff.hash1 == shdigi::ft8CallHash("K1ABC", 12),
+          "type 4 must also carry the hash first");
+  require(decode("CQ HC1MD/2").text == "CQ HC1MD/2", "a compound CQ must round-trip");
+}
 }  // namespace
 
 int main() {
+  verifyCompoundCalls();
   verifyRepeatsCollapse();
   verifyFt2();
   verifyFt8();

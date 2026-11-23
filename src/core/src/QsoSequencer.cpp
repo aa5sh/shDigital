@@ -179,9 +179,12 @@ std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
   busyCall_.clear();
   const auto& response = words[2];
   std::optional<int> next;
-  if (state_ == QsoSequenceState::waitingForReport && signalReport(response))
-    next = 2;
-  else if (state_ == QsoSequenceState::waitingForRReport) {
+  if (state_ == QsoSequenceState::waitingForReport) {
+    if (signalReport(response)) next = 2;
+    // Some stations skip ahead and answer our grid with an R-report;
+    // acknowledge it with RR73 as WSJT-X does.
+    else if (acknowledgedReport(response)) next = 3;
+  } else if (state_ == QsoSequenceState::waitingForRReport) {
     if (acknowledgedReport(response)) next = 3;
     else if (signalReport(response)) next = 2;
   } else if (state_ == QsoSequenceState::waitingForRoger) {

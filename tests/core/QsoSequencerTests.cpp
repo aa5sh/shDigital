@@ -105,6 +105,14 @@ void verifyAutomatic(std::int64_t period) {
   qso.reset();
   require(!qso.automatic(), "reset must not carry transmit authorization to a new contact");
 
+  require(qso.start("AA5SH", "K1ABC", 0), "grid call answered with R-report");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(0, firstTx) &&
+              qso.beginReceivePeriod(firstTx + period, period) &&
+              qso.observeDecode("AA5SH K1ABC R-09") == 3 &&
+              qso.nextAutomaticMessage() == 3,
+          "R-report answering our grid call skips ahead to RR73");
+
   require(qso.start("AA5SH", "K1ABC", 1), "report-first start");
   qso.enableAutomatic(3);
   require(qso.noteTransmitCompleted(1, firstTx) &&

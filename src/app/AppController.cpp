@@ -2794,6 +2794,13 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
       // reports; logging does not wait for our own signoff.
       if (!qsoLogSaved_ && stationStore_.autoLog() &&
           (*response == 3 || *response == 4)) {
+        // A partner that skipped our report message still needs one logged.
+        if (qsoLogDraft_.value("reportSent").toString().isEmpty() && qsoMessages_.size() > 1) {
+          auto report = qsoMessages_[1].section(' ', -1);
+          if (report.startsWith('R')) report.remove(0, 1);
+          if (QRegularExpression("^[+-][0-9]{2}$").match(report).hasMatch())
+            qsoLogDraft_["reportSent"] = report;
+        }
         qsoLogDraft_["ended"] = QDateTime::currentMSecsSinceEpoch();
         saveQsoLog(qsoLogDraft_);
       }

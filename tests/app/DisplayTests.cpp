@@ -2511,6 +2511,28 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.autoReply());
     QVERIFY(!controller.waveformTransmission_);
 
+    // A station calling this one beats a stronger new CQ in the same period.
+    controller.toggleAutoReply();
+    QVERIFY(controller.autoReply());
+    auto calledBatch = batch;
+    calledBatch.slotStartEpochNanoseconds =
+        (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / period - 1) * period;
+    calledBatch.messages = {{.text = "CQ K7NEW DN31", .call1 = "CQ", .call2 = "K7NEW", .grid = "DN31",
+                             .frequencyHz = 1600, .estimatedSnrDb = 12},
+                            {.text = "AA5SH W5XYZ EM10", .call1 = "AA5SH", .call2 = "W5XYZ", .grid = "EM10",
+                             .frequencyHz = 900, .estimatedSnrDb = -9}};
+    controller.observeCallers(calledBatch);
+    QVERIFY(!controller.callers().isEmpty());
+    controller.processAutoReplyBatch(calledBatch);
+    QCOMPARE(controller.selectedTarget(), QString("W5XYZ"));
+    QCOMPARE(controller.selectedQsoMessage(), QString("W5XYZ AA5SH -09"));
+    QVERIFY(controller.autoReply());
+    QVERIFY(controller.waveformTransmission_);
+    QVERIFY(controller.callers().isEmpty());
+    controller.haltTx();
+    QVERIFY(!controller.autoReply());
+    controller.waveformTransmission_.reset();
+
     controller.mainDecodes_.append(batch);
     controller.activateDecode(true, 0);
     QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText()));

@@ -4419,15 +4419,16 @@ static float shdigi_sync_score_to_snr(float sync_score) {
   return (float)estimated;
 }
 
-static int shdigi_window_result_is_duplicate(
+/* Index of an earlier result with the same message, or -1.  As in WSJT-X,
+   a message decodes once per window: one station cannot send the same text
+   on two frequencies, so a repeat elsewhere in the passband is an image or a
+   neighbouring hypothesis of the same signal (strong signals can leave weak
+   copies hundreds of hertz away). */
+static int32_t shdigi_window_result_duplicate_index(
     const ShDigiWindowDecodeResult *results,
     uint32_t result_count,
     size_t result_stride_bytes,
-    const ShDigiWindowDecodeResult *candidate,
-    float tone_spacing_hz) {
-  /* Nearby FT8 hypotheses can decode the same signal a tone apart. */
-  const float frequency_tolerance_hz =
-      candidate->mode == SHDIGI_DECODER_MODE_FT8 ? tone_spacing_hz : 1.0f;
+    const ShDigiWindowDecodeResult *candidate) {
   uint32_t index;
   for (index = 0u; index < result_count; ++index) {
     const ShDigiWindowDecodeResult *existing =
@@ -4435,15 +4436,11 @@ static int shdigi_window_result_is_duplicate(
             (const uint8_t *)results + (size_t)index * result_stride_bytes);
     if (strcmp(existing->text, candidate->text) == 0 &&
         existing->hash1 == candidate->hash1 &&
-        existing->hash2 == candidate->hash2 &&
-        fabs(existing->base_frequency_hz - candidate->base_frequency_hz) <=
-            frequency_tolerance_hz &&
-        fabs(existing->delta_time_seconds - candidate->delta_time_seconds) <
-            0.05f) {
-      return 1;
+        existing->hash2 == candidate->hash2) {
+      return (int32_t)index;
     }
   }
-  return 0;
+  return -1;
 }
 
 static float shdigi_ft8_downsampled_sync(
@@ -5769,18 +5766,26 @@ int32_t shdigi_decoder_decode_window_f32(
     decoded.hash1 = message.hash1;
     decoded.hash2 = message.hash2;
     decoded.report_db = message.report_db;
-    if (!shdigi_window_result_is_duplicate(
-            results,
-            *results_written,
-            result_stride_bytes,
-            &decoded,
-            definition.tone_spacing_hz)) {
-      ShDigiWindowDecodeResult *destination =
-          (ShDigiWindowDecodeResult *)(
-              (uint8_t *)results +
-              (size_t)(*results_written) * result_stride_bytes);
-      memcpy(destination, &decoded, sizeof(decoded));
-      ++(*results_written);
+    {
+      const int32_t duplicate = shdigi_window_result_duplicate_index(
+          results, *results_written, result_stride_bytes, &decoded);
+      if (duplicate < 0) {
+        ShDigiWindowDecodeResult *destination =
+            (ShDigiWindowDecodeResult *)(
+                (uint8_t *)results +
+                (size_t)(*results_written) * result_stride_bytes);
+        memcpy(destination, &decoded, sizeof(decoded));
+        ++(*results_written);
+      } else {
+        /* Keep the strongest copy, in the first copy's place. */
+        ShDigiWindowDecodeResult *existing =
+            (ShDigiWindowDecodeResult *)(
+                (uint8_t *)results +
+                (size_t)duplicate * result_stride_bytes);
+        if (decoded.sync_score > existing->sync_score) {
+          memcpy(existing, &decoded, sizeof(decoded));
+        }
+      }
     }
     if (pass == 0u && candidate_index < primary_candidate_count &&
         working_samples != NULL &&

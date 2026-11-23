@@ -3378,6 +3378,17 @@ void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
   const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
   if (batch.slotStartEpochNanoseconds > now || now - batch.slotStartEpochNanoseconds > 2 * duration ||
       batch.slotStartEpochNanoseconds <= qsoSequencer_.lastTransmitSlot()) return;
+  // A station calling this one comes before starting a new contact. Callers
+  // are queued (and ordered by the caller policy) before this runs.
+  if (const auto caller = callerQueue_.best(
+          callerPolicy_, batch.slotStartEpochNanoseconds / 1'000'000LL - 2 * shdigi::slotMilliseconds(batch.mode));
+      caller && shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) {
+    auto attempted = autoReplyAttemptedCalls_;
+    if (!attempted.contains(caller->call)) attempted.push_back(caller->call);
+    workCaller(*caller);
+    autoReplyAttemptedCalls_ = attempted;
+    return;
+  }
   const auto utcDate = QDateTime::currentDateTimeUtc().date();
   const auto band = StationStore::bandForFrequency(mainFrequencyHz_);
   const auto mode = modeName(batch.mode);

@@ -118,9 +118,42 @@ void verifyFt2() {
                                    .samples = std::vector<float>(window.begin(), window.end())});
   require(ft4.messages.empty(), "FT2 audio must not decode as FT4");
 }
+
+// A strong signal's weak image elsewhere in the passband (same message, same
+// DT) is reported once, at the strong signal's frequency.
+void verifyRepeatsCollapse() {
+  const auto cq = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, "CQ TG9AUO EK44");
+  const auto other = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, "W4JHV KB2OBF -18");
+  require(cq.tones.size() == 79 && other.tones.size() == 79, "FT8 messages must encode");
+  const auto strong = shdigi::ftx::generateWaveform(shdigi::DigitalMode::ft8, cq.tones, 1856.0, 0.5);
+  const auto image = shdigi::ftx::generateWaveform(shdigi::DigitalMode::ft8, cq.tones, 1663.0, 0.08);
+  const auto third = shdigi::ftx::generateWaveform(shdigi::DigitalMode::ft8, other.tones, 700.0, 0.3);
+  std::vector<float> window(180'000, 0.0F);
+  std::mt19937 random(11);
+  std::normal_distribution<float> noise(0.0F, 0.05F);
+  for (auto& sample : window) sample = noise(random);
+  for (std::size_t i = 0; i < strong.samples.size(); ++i)
+    window[6'000 + i] += strong.samples[i] + image.samples[i] + third.samples[i];
+  const shdigi::NativeDecoder decoder;
+  const auto batch = decoder.decode({.receiver = "main", .mode = shdigi::DigitalMode::ft8,
+                                     .samples = window});
+  require(batch.succeeded(), "FT8 window must decode");
+  const auto copies = std::ranges::count_if(batch.messages, [](const auto& message) {
+    return message.text == "CQ TG9AUO EK44";
+  });
+  require(copies == 1, "a message must be reported once per window");
+  const auto kept = std::ranges::find_if(batch.messages, [](const auto& message) {
+    return message.text == "CQ TG9AUO EK44";
+  });
+  require(std::abs(kept->baseFrequencyHz - 1856.0F) < 7.0F, "the strongest copy must be kept");
+  require(std::ranges::any_of(batch.messages, [](const auto& message) {
+            return message.text == "W4JHV KB2OBF -18";
+          }), "other messages must still decode");
+}
 }  // namespace
 
 int main() {
+  verifyRepeatsCollapse();
   verifyFt2();
   verifyFt8();
   verifyFt4();

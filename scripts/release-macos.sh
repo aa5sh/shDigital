@@ -183,9 +183,35 @@ if grep -Eq '^[[:space:]]*ERROR:' "$DEPLOY_LOG"; then
   exit 1
 fi
 xattr -cr "$APP"
-# A release must not retain a dependency on the temporary lookup directory.
-if otool -l "$MAIN_BINARY" | grep -F "$QT_LOOKUP"; then
-  echo 'Qt deployment retained its temporary rpath; refusing to sign.' >&2
+# macdeployqt normally replaces the temporary lookup rpath, but with ONNX
+# Runtime's large dependency tree it can leave it behind; copied Homebrew
+# libraries also keep rpaths into the Homebrew Cellar. Every dependency is in
+# Contents/Frameworks by now, so drop all absolute rpaths from staged binaries.
+while IFS= read -r -d '' binary; do
+  case "$(file -b "$binary")" in *Mach-O*) ;; *) continue ;; esac
+  while IFS= read -r rpath; do
+    [[ "$rpath" == /* ]] && install_name_tool -delete_rpath "$rpath" "$binary"
+  done < <(otool -l "$binary" | sed -n 's/^[[:space:]]*path \(.*\) (offset [0-9]*)$/\1/p')
+done < <(find "$APP/Contents" -type f -print0)
+otool -l "$MAIN_BINARY" | grep -qF 'path @executable_path/../Frameworks ' ||
+  install_name_tool -add_rpath '@executable_path/../Frameworks' "$MAIN_BINARY"
+# A release must load nothing from outside the bundle except the system:
+# no temporary lookup, Homebrew or other absolute library paths or rpaths.
+# A library's own install name (its ID) is not a load reference.
+LEAKS="$STAGE/external-references.txt"
+: > "$LEAKS"
+while IFS= read -r -d '' binary; do
+  case "$(file -b "$binary")" in *Mach-O*) ;; *) continue ;; esac
+  library_id="$(otool -D "$binary" | tail -n +2)"
+  { otool -L "$binary" | tail -n +2 | sed -n 's/^[[:space:]]*\(.*\) (compatibility version .*$/\1/p' |
+      { if [[ -n "$library_id" ]]; then grep -vxF "$library_id"; else cat; fi; }
+    otool -l "$binary" | sed -n 's/^[[:space:]]*path \(.*\) (offset [0-9]*)$/\1/p'
+  } | grep -Ev '^(@executable_path(/|$)|@loader_path(/|$)|@rpath/|/usr/lib/|/System/Library/)' |
+    sed "s|^|${binary#"$APP/"}: |" >> "$LEAKS" || true
+done < <(find "$APP/Contents" -type f -print0)
+if [[ -s "$LEAKS" ]]; then
+  cat "$LEAKS" >&2
+  echo 'Qt deployment left references outside the app bundle; refusing to sign.' >&2
   exit 1
 fi
 

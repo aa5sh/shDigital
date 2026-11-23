@@ -97,8 +97,15 @@ staged executable's Qt rpaths
 with that directory so QtCore and subsequent QML/plugin dependencies resolve
 through the same lookup. This addresses `macdeployqt` paths that do not consult
 `-libpath` for `@rpath` dependencies. A separate Qt SDK uses only that SDK's lib
-directory. No SDK or development binary is modified. A remaining temporary
-lookup rpath after deployment causes the script to stop. Deployment
+directory. No SDK or development binary is modified. With ONNX Runtime (the
+neural CW decoders) macdeployqt copies a large dependency tree (Abseil,
+protobuf, re2) and can leave the temporary lookup rpath behind, and copied
+Homebrew libraries keep rpaths into the Homebrew Cellar. After deployment the
+script removes every absolute rpath from the staged binaries, then stops if
+any Mach-O file in the app still loads a library or searches a path outside
+the bundle other than `/usr/lib` and `/System/Library` (a library's own
+install name is not counted). Deployment with ONNX Runtime takes several
+minutes. Deployment
 output is retained as `dist/*-deploy.log`; any reported `ERROR:` stops packaging,
 even with a zero tool exit status.
 

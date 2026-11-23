@@ -144,6 +144,16 @@ ApplicationWindow {
         if (cost < 0.75) return "#8f9cac"
         return "#66727f"
     }
+    // Callsigns in CW/RTTY text: kind 3 is your call, 2 is listed in Super
+    // Check Partial, 1 only looks like a call. Dimmer when the decoder was
+    // less sure of the letters, like the text itself.
+    function callsignStyle(kind, confidence) {
+        const level = confidence > 0.75 ? 0 : confidence > 0.5 ? 1 : 2
+        const colors = kind === 3 ? ["#ff6b9a", "#d95c84", "#a4506c"]
+                     : kind === 2 ? ["#5fe3ff", "#4bb5cc", "#3f8797"]
+                                  : ["#ffd166", "#cfaa55", "#977e44"]
+        return "color:" + colors[level] + (kind >= 2 ? ";font-weight:bold" : ";text-decoration:underline")
+    }
     function htmlEscape(text) {
         return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     }
@@ -635,6 +645,56 @@ ApplicationWindow {
         function html(text) {
             return window.htmlEscape(text).replace(/\n/g, "<br>")
         }
+        // The word being received: where it starts in the text and how sure
+        // the decoder was of its letters. Finished words that read as
+        // callsigns are re-styled in place.
+        property int wordStart: -1
+        property string word: ""
+        property real wordCost: 0
+        property int wordCostCount: 0
+        property bool wordTransmitted: false
+        function span(text, color) {
+            return "<span style=\"white-space:pre-wrap;color:" + color + "\">" + html(text) + "</span>"
+        }
+        function finishWord() {
+            if (wordStart < 0) return
+            const start = wordStart
+            const text = word
+            wordStart = -1
+            if (wordTransmitted || text.length < 3) return
+            const kind = appController.callsignClass(text)
+            if (kind === 0) return
+            const confidence = wordCostCount > 0 ? 1 - wordCost / wordCostCount : 1
+            area.remove(start, area.length)
+            area.insert(start, "<span style=\"white-space:pre-wrap;" + window.callsignStyle(kind, confidence)
+                        + "\">" + html(text) + "</span>")
+        }
+        function appendDecoded(text, cost) {
+            if (area.length > 20000) {
+                const cut = area.length - 15000
+                area.remove(0, cut)
+                wordStart = wordStart >= cut ? wordStart - cut : -1
+            }
+            const color = window.cwTextColor(cost)
+            for (const part of text.split(/(\s+)/)) {
+                if (!part.length) continue
+                if (/^\s+$/.test(part)) {
+                    finishWord()
+                } else {
+                    if (wordStart < 0) {
+                        wordStart = area.length
+                        word = ""
+                        wordCost = 0
+                        wordCostCount = 0
+                        wordTransmitted = false
+                    }
+                    word += part
+                    if (cost <= -2) wordTransmitted = true
+                    else if (cost >= 0) { wordCost += cost * part.length; wordCostCount += part.length }
+                }
+                area.insert(area.length, span(part, color))
+            }
+        }
         clip: true
         TextArea {
             id: area
@@ -661,19 +721,17 @@ ApplicationWindow {
             Component.onCompleted: {
                 // Rebuild after the pane is recreated; colours restart neutral.
                 if (textView.receiver.transcript.length)
-                    insert(0, "<span style=\"white-space:pre-wrap\">" + textView.html(textView.receiver.transcript) + "</span>")
+                    textView.appendDecoded(textView.receiver.transcript, -1)
             }
             Connections {
                 target: textView.receiver
                 function onTextDecoded(text, cost) {
                     const bar = textView.ScrollBar.vertical
                     const atEnd = bar.position + bar.size >= 0.98
-                    if (area.length > 20000) area.remove(0, area.length - 15000)
-                    area.insert(area.length, "<span style=\"white-space:pre-wrap;color:"
-                                + window.cwTextColor(cost) + "\">" + textView.html(text) + "</span>")
+                    textView.appendDecoded(text, cost)
                     if (atEnd) Qt.callLater(function() { bar.position = 1.0 - bar.size })
                 }
-                function onTextCleared() { area.clear() }
+                function onTextCleared() { area.clear(); textView.wordStart = -1 }
             }
         }
     }

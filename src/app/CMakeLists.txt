@@ -16,6 +16,7 @@ qt_add_executable(shdigi_app
   CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp
   SecretStore.cpp SecretStore.hpp OperatingAids.cpp OperatingAids.hpp
   LotwUsers.cpp LotwUsers.hpp AlertSound.cpp AlertSound.hpp
+  SuperCheckPartial.cpp SuperCheckPartial.hpp
   CwReceiver.cpp CwReceiver.hpp CwModelAssets.cpp CwModelAssets.hpp
   TextModeReceiver.cpp TextModeReceiver.hpp RttyReceiver.cpp RttyReceiver.hpp
   CwTransmitter.cpp CwTransmitter.hpp KeyboardOperator.cpp KeyboardOperator.hpp

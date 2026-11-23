@@ -20,8 +20,8 @@ AetherSDR:
   installed. Their models (about 13 MB and 15 MB) download on first use into
   the application data folder and are checked against pinned SHA-256 hashes.
 
-Text brightness follows decoder confidence. Set the radio to CW mode with a
-narrow filter for best results. When the radio reports its CW pitch (K4 `CW`,
+Text brightness follows decoder confidence. Choosing CW on Main also puts the
+radio in CW; use a narrow filter for best results. When the radio reports its CW pitch (K4 `CW`,
 IC-705 CI-V `14 09`, FTX-1 `KP`), decoding starts within ±150 Hz of that
 pitch and follows it when the pitch is changed on the radio.
 
@@ -53,7 +53,7 @@ type-ahead, **Log**, **Stop**/Esc and **HALT TX** work as for CW. How the
 text goes out depends on the radio:
 
 - **K4**: the K4's own FSK encoder (`KY` text in DATA mode, FSK D sub-mode).
-  **Set radio to DATA / FSK D** selects it. Text goes in 60-character pieces
+  Choosing RTTY on Main selects it (as does **Set radio to DATA / FSK D**). Text goes in 60-character pieces
   and ends with EOT (`|`) so the K4 returns to receive; `RX` follows as a
   safety net once the text should be done. The baud rate (45 or 75) is set
   to match the receiver. Leaving RTTY puts the K4 back to DATA A, and FT8/FT4
@@ -62,11 +62,22 @@ text goes out depends on the radio:
   (the same mark, space and polarity), through the same transmit path and
   safety checks as FT8. The radio must be in its data mode (IC-705 USB-D,
   FTX-1 DATA-U), not its own RTTY mode, which cannot be keyed over this
-  connection. One transmission may last up to 60 s (FT8/FT4 stay limited to
+  connection. Choosing RTTY on Main selects the data mode, unless the radio is
+  already in its own RTTY mode (kept for listening, e.g. with the twin peak
+  filter); **Set radio to …** switches it when you want to transmit. One transmission may last up to 60 s (FT8/FT4 stay limited to
   15 s); text typed while sending goes out as the next transmission.
 
 Line breaks are sent as CR LF on AFSK and as spaces on the K4. Not yet tried
 on the air: check the first transmissions into a dummy load.
+
+## Callsigns in CW and RTTY text
+
+Finished words that read as callsigns are highlighted, dimmer when the
+decoder was less sure of their letters: bold cyan when the call is in the
+Super Check Partial database (MASTER.SCP, downloaded from supercheckpartial.com
+the first time CW or RTTY is used and refreshed weekly), underlined amber when
+it only looks like a callsign, and bold pink for your own call. Double-click a
+call to put it in the contact row.
 
 ## RTTY receive
 

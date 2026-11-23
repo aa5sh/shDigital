@@ -11,6 +11,7 @@
 #include "StationStore.hpp"
 #include "AlertSound.hpp"
 #include "LotwUsers.hpp"
+#include "SuperCheckPartial.hpp"
 #include "OperatingAids.hpp"
 #include "shdigi/core/QsoMessagePlan.hpp"
 #include "shdigi/core/QsoSequencer.hpp"
@@ -140,6 +141,7 @@ class AppController final : public QObject {
   Q_PROPERTY(bool rttyTransmitAvailable READ rttyTransmitAvailable NOTIFY rttyTxChanged)
   Q_PROPERTY(QString rttyRadioModeLabel READ rttyRadioModeLabel NOTIFY rttyTxChanged)
   Q_PROPERTY(QString radioToneNote READ radioToneNote NOTIFY rttyTxChanged)
+  Q_PROPERTY(QString scpStatus READ scpStatus NOTIFY scpChanged)
   Q_PROPERTY(bool subRttyMode READ subRttyMode NOTIFY textModeChanged)
 
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
@@ -185,6 +187,11 @@ class AppController final : public QObject {
   QString rttyRadioModeLabel() const;
   // Where the CW/RTTY receive tones came from, for the panels.
   QString radioToneNote() const { return radioToneNote_; }
+  QString scpStatus() const { return scp_.status(); }
+  // How a word in CW/RTTY text reads as a callsign, for highlighting:
+  // 0 not a callsign, 1 callsign-shaped, 2 listed in Super Check Partial,
+  // 3 your own callsign.
+  Q_INVOKABLE int callsignClass(const QString& word) const;
   Q_INVOKABLE bool sendRttyText(const QString& text);
   Q_INVOKABLE bool sendRttyMacro(int index);
   Q_INVOKABLE void stopRtty();
@@ -346,6 +353,7 @@ class AppController final : public QObject {
   void textModeChanged();
   void cwTxChanged();
   void rttyTxChanged();
+  void scpChanged();
   void audioFrequencyChanged();
   void profileChanged();
   void logDraftChanged();
@@ -478,6 +486,7 @@ class AppController final : public QObject {
   qint64 lastTxProgressMs_{};
   bool lotwEnabled_{true};
   LotwUsers lotw_;
+  SuperCheckPartial scp_;
   AlertSound alertSound_;
   qint64 lastAlertMs_{};
   shdigi::psk::Reporter pskReporter_;

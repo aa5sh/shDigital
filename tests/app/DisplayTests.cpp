@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "AppController.hpp"
+#include "SuperCheckPartial.hpp"
+
+#include <QRegularExpression>
 #include "WaterfallItem.hpp"
 #include "HoundTestSession.hpp"
 #include "../radios/yaesu/FTX1TestEndpoints.hpp"
@@ -1413,11 +1416,13 @@ class DisplayTests : public QObject {
     QVERIFY(controller.cwKeyerAvailable());
     QVERIFY(controller.cwTransmitStatus().contains("Switch Main to CW"));
     controller.setMainDecodeMode("CW");
+    // Choosing CW on Main asks the radio for CW; sending waits for it.
+    QCOMPARE(session->modeSelects, 1);
     QVERIFY(controller.cwTransmitStatus().contains("Set the radio to CW"));
     QVERIFY(!controller.sendCwText("TEST"));
     QVERIFY(session->sent.isEmpty());
     controller.setRadioCwMode();
-    QCOMPARE(session->modeSelects, 1);
+    QCOMPARE(session->modeSelects, 2);
     telemetry(3);
     QVERIFY2(controller.cwTransmitStatus().isEmpty(), qPrintable(controller.cwTransmitStatus()));
 
@@ -1556,11 +1561,12 @@ class DisplayTests : public QObject {
     QVERIFY(controller.rttyTransmitAvailable());
     QVERIFY(controller.rttyTransmitStatus().contains("Switch Main to RTTY"));
     controller.setMainDecodeMode("RTTY");
-    // DATA alone is not enough: the K4 must be in FSK D.
+    // Choosing RTTY on Main asks the K4 for FSK D; DATA alone is not enough.
+    QCOMPARE(session->fskSelects, 1);
     QVERIFY2(controller.rttyTransmitStatus().contains("DATA / FSK D"), qPrintable(controller.rttyTransmitStatus()));
     QVERIFY(!controller.sendRttyText("TEST"));
     controller.setRadioRttyMode();
-    QCOMPARE(session->fskSelects, 1);
+    QCOMPARE(session->fskSelects, 2);
     controller.handleTelemetry({.mainDataSubMode = 2});
     QVERIFY2(controller.rttyTransmitStatus().isEmpty(), qPrintable(controller.rttyTransmitStatus()));
     // FT8 must not go out of a K4 left in FSK D.
@@ -1684,6 +1690,80 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.sendRttyText(QString("RYRYRYRYRY ").repeated(40)));
     QVERIFY(controller.errorText_.contains("60 s"));
     QVERIFY(!controller.waveformTransmission_);
+  }
+
+  void callsignHighlighting() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    // Too short to be a real database: refused.
+    QVERIFY(!SuperCheckPartial().load("K1ABC\n"));
+    QByteArray scp = "!!Order,1,1\r\n#\r\n# Super Check Partial\r\nK1ABC\r\nVE3XYZ\r\n";
+    for (int i = 0; i < 1200; ++i) scp += "W" + QByteArray::number(i % 10) + "T" + QByteArray::number(1000 + i) + "\r\n";
+    const auto calls = SuperCheckPartial::parse(scp);
+    QVERIFY(calls.contains("K1ABC") && !calls.contains("!!ORDER,1,1") && !calls.contains("#"));
+
+    auto fake = std::make_unique<CwTestSession>();
+    AppController controller(nullptr, settings.filePath("scp.sqlite"), std::move(fake));
+    controller.decodePollTimer_.stop();
+    controller.setStationIdentity("AA5SH", "EM13");
+    QVERIFY(controller.scp_.load(scp));
+    QVERIFY(controller.scpStatus().contains("1202"));
+    QCOMPARE(controller.callsignClass("K1ABC"), 2);
+    QCOMPARE(controller.callsignClass("k1abc?"), 2);
+    QCOMPARE(controller.callsignClass("K1ABC/7"), 2);   // portable: base call
+    QCOMPARE(controller.callsignClass("N9ZZZ"), 1);     // call-shaped, not listed
+    QCOMPARE(controller.callsignClass("AA5SH"), 3);
+    QCOMPARE(controller.callsignClass("AA5SH/P"), 3);
+    for (const auto* word : {"599", "5NN", "TU", "EM13", "CQ", "73", "QRZ?"})
+      QCOMPARE(controller.callsignClass(word), 0);
+
+    // In the CW window: listed calls bold cyan, unlisted call-shaped words
+    // underlined amber, your call pink; dimmer when the decoder was unsure.
+    controller.handleTelemetry({.mainFrequencyHz = 7'030'000, .subFrequencyHz = 7'074'000,
+                                .mainMode = 3, .subMode = 6, .splitEnabled = false,
+                                .transmitting = false});
+    controller.setMainDecodeMode("CW");
+    QQmlApplicationEngine engine;
+    QSignalSpy qmlWarnings(&engine, &QQmlEngine::warnings);
+    engine.rootContext()->setContextProperty("appController", &controller);
+    engine.rootContext()->setContextProperty("fixedFontFamily", "monospace");
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SHDIGI_MAIN_QML)));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().front());
+    QVERIFY(window);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto* cw = controller.mainCw();
+    emit cw->textDecoded("CQ DE K1", 0.1);
+    emit cw->textDecoded("ABC N9ZZZ ", 0.1);
+    emit cw->textDecoded("W1XYZ ", 0.9);    // unsure letters
+    emit cw->textDecoded("AA5SH 599 ", 0.1);
+    QObject* area = nullptr;
+    for (auto* candidate : engine.rootObjects().front()->findChildren<QObject*>("cwTextArea"))
+      if (qobject_cast<QQuickItem*>(candidate)->isVisible()) area = candidate;
+    QVERIFY(area);
+    const auto html = area->property("text").toString();
+    const auto styled = [&](const QString& word, const QString& color) {
+      static const QRegularExpression span(QStringLiteral("<span style=\"([^\"]*)\">([^<]*)</span>"));
+      for (auto it = span.globalMatch(html); it.hasNext();) {
+        const auto m = it.next();
+        if (m.captured(2) == word) return m.captured(1).contains(color);
+      }
+      return false;
+    };
+    QVERIFY2(styled("K1ABC", "#5fe3ff"), qPrintable(html));
+    QVERIFY(styled("N9ZZZ", "#ffd166"));
+    QVERIFY(styled("W1XYZ", "#977e44"));
+    QVERIFY(styled("AA5SH", "#ff6b9a"));
+    QVERIFY(!styled("599", "#5fe3ff") && !styled("599", "#ffd166"));
+    QCOMPARE(area->property("length").toInt(), QStringLiteral("CQ DE K1ABC N9ZZZ W1XYZ AA5SH 599 ").size());
+    if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT")) {
+      window->setWidth(1180);
+      QTest::qWait(100);
+      window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + "callsigns.png");
+    }
+    QCOMPARE(qmlWarnings.count(), 0);
   }
 
   void rttyReceiveModeTunesAndDecodes() {
@@ -2693,6 +2773,8 @@ class DisplayTests : public QObject {
   }
 };
 int main(int argc, char** argv) {
+  // No Super Check Partial download from the tests.
+  qputenv("SHDIGI_NO_DOWNLOADS", "1");
   QGuiApplication app(argc, argv);
   QGuiApplication::setOrganizationName("shDigitalTests");
   QGuiApplication::setApplicationName("DisplayTests");

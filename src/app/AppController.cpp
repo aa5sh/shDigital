@@ -225,6 +225,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
                             &AppController::qsoMessagePlanChanged, &AppController::cwTxChanged})
     connect(this, signal, this, &AppController::rttyTxChanged);
   connect(&rttyKeyerTx_, &RttyKeyerTransmitter::sendingChanged, this, &AppController::rttyTxChanged);
+  connect(&scp_, &SuperCheckPartial::changed, this, &AppController::scpChanged);
   connect(&rttyKeyerTx_, &RttyKeyerTransmitter::failed, this, [this](const QString& reason) {
     errorText_ = reason;
     emit errorTextChanged();
@@ -1254,6 +1255,9 @@ void AppController::applyTextMode(const bool mainReceiver, const TextMode mode) 
   if (changed && mode == TextMode::cw)
     cw.setPitchCenter(radioCwPitchHz_.value_or(0));
   const bool leftRtty = changed && mainReceiver && current == TextMode::rtty;
+  // Callsign highlighting in CW/RTTY text uses Super Check Partial; fetch
+  // it the first time a text mode is used (then weekly).
+  if (mode != TextMode::none) scp_.updateIfNeeded();
   current = mode;
   cw.setActive(mode == TextMode::cw);
   rtty.setActive(mode == TextMode::rtty);
@@ -1373,6 +1377,24 @@ void AppController::setRadioCwMode() {
     errorText_.clear();
   }
   emit errorTextChanged();
+}
+
+int AppController::callsignClass(const QString& word) const {
+  QString call = word.trimmed().toUpper();
+  // Punctuation a decoder leaves attached, e.g. "K1ABC?" or "<K1ABC>".
+  while (!call.isEmpty() && !call.back().isLetterOrNumber()) call.chop(1);
+  while (!call.isEmpty() && !call.front().isLetterOrNumber()) call.remove(0, 1);
+  if (call.size() < 3) return 0;
+  if (!stationCallsign_.isEmpty()) {
+    if (call == stationCallsign_) return 3;
+    // Portable forms of your call: the longest part is the base call.
+    QString base;
+    for (const auto& part : call.split(QLatin1Char('/')))
+      if (part.size() > base.size()) base = part;
+    if (call.contains(QLatin1Char('/')) && base == stationCallsign_) return 3;
+  }
+  if (!KeyboardOperator::looksLikeCallsign(call)) return 0;
+  return scp_.contains(call) ? 2 : 1;
 }
 
 bool AppController::rttyTransmitting() const {
@@ -1667,6 +1689,17 @@ void AppController::setDecodeMode(const bool mainReceiver, const QString& mode) 
     if (callingCq() || autoReply() || automaticQso() || replyListening()) haltTx();
     if (decodeSelected_ && selectedMainReceiver_ == mainReceiver) clearSelection();
     applyTextMode(mainReceiver, textMode);
+    // Main (VFO A) is where CW and RTTY are sent: put the radio in the
+    // matching mode. A radio already in its own RTTY mode (IC-705 RTTY,
+    // FTX-1 RTTY-L/U) is left there for listening; the K4 always uses FSK D.
+    if (mainReceiver && connected()) {
+      if (textMode == TextMode::cw && cwTx_.keyer() && !radioInCwMode()) {
+        setRadioCwMode();
+      } else if (textMode == TextMode::rtty && rttyTransmitAvailable() && !radioInRttyTxMode() &&
+                 (rttyKeyerTx_.keyer() || !radioRttyMode_.value_or(false))) {
+        setRadioRttyMode();
+      }
+    }
     return;
   }
   applyTextMode(mainReceiver, TextMode::none);

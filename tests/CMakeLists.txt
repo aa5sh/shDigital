@@ -127,6 +127,7 @@ if(TARGET shdigi_app)
     ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp
     ../src/app/OperatingAids.cpp ../src/app/OperatingAids.hpp
     ../src/app/LotwUsers.cpp ../src/app/LotwUsers.hpp
+    ../src/app/SuperCheckPartial.cpp ../src/app/SuperCheckPartial.hpp
     ../src/app/AlertSound.cpp ../src/app/AlertSound.hpp
     ../src/app/CwReceiver.cpp ../src/app/CwReceiver.hpp
     ../src/app/CwModelAssets.cpp ../src/app/CwModelAssets.hpp

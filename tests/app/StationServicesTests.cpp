@@ -266,15 +266,26 @@ class StationServicesTests : public QObject {
                       << "<QRZDatabase><Session><Key>new</Key></Session></QRZDatabase>"
                       << "<QRZDatabase xmlns=\"http://xmldata.qrz.com\">"
                          "<Callsign><call>K1ABC</call><fname>Jane</fname><name>Doe</name>"
-                         "<email>jane@example.com</email><addr2>Somewhere &amp; East</addr2>"
-                         "<grid>fn31pr</grid></Callsign><Session><Key>new</Key></Session></QRZDatabase>"
-                      << "<QRZDatabase><Session><Key>new</Key><Error>Callsign not found</Error></Session></QRZDatabase>";
+                         "<email>jane@example.com</email><addr1>1 Main St</addr1>"
+                         "<addr2>Somewhere &amp; East</addr2><state>ct</state><zip>06111</zip>"
+                         "<country>United States</country><dxcc>291</dxcc><county>Hartford</county>"
+                         "<lat>41.714900</lat><lon>-72.727000</lon><grid>fn20pr</grid>"
+                         "<cqzone>5</cqzone><ituzone>8</ituzone><url>https://example.com/k1abc</url>"
+                         "<qslmgr>LOTW</qslmgr><bio>ignored</bio></Callsign>"
+                         "<Session><Key>new</Key></Session></QRZDatabase>"
+                      << "<QRZDatabase><Session><Key>new</Key><Error>Callsign not found</Error></Session></QRZDatabase>"
+                      << "<QRZDatabase><Callsign><call>K3ABC</call><fname>Pat</fname><name>Roe</name>"
+                         "<addr2>Home Town</addr2><state>PA</state><grid>FN10aa</grid><cqzone>5</cqzone>"
+                         "</Callsign><Session><Key>new</Key></Session></QRZDatabase>"
+                      << "<QRZDatabase><Callsign><call>K4ABC</call><fname>Lee</fname>"
+                         "<addr2>Home Town</addr2><grid>EM73aa</grid><cqzone>5</cqzone>"
+                         "</Callsign><Session><Key>new</Key></Session></QRZDatabase>";
     StationStore store(nullptr, ":memory:", &network);
     QSignalSpy broadcasts(&store, &StationStore::qsoReadyForBroadcast);
     QVERIFY(store.configureQrz(true, "  test-user ", "p+&;"));
     QVariantMap qso{{"eventKey", "qrz-test"}, {"call", "k1abc"}, {"mode", "FT8"},
                    {"frequencyHz", 14'074'000}, {"started", utc("2026-10-16T12:00:00Z")},
-                   {"grid", "FN20"}};
+                   {"grid", "FN20"}, {"dxcc", 291}, {"cqZone", 5}, {"continent", "NA"}};
     QVERIFY(store.saveQso(qso));
     QCOMPARE(store.logEntries().size(), 1);
     QVERIFY(broadcasts.isEmpty());
@@ -287,10 +298,35 @@ class StationServicesTests : public QObject {
         "username=test-user&password=p%2B%26%3B&agent=shDigital", "s=new&callsign=K1ABC"}));
     const auto sent = broadcasts.first().first().toMap();
     QCOMPARE(sent.value("name").toString(), QString("Jane (on air)"));
-    QCOMPARE(sent.value("grid").toString(), QString("FN20"));
+    QCOMPARE(sent.value("grid").toString(), QString("FN20PR"));
     QCOMPARE(sent.value("email").toString(), QString("jane@example.com"));
     QCOMPARE(sent.value("qth").toString(), QString("Somewhere & East"));
+    QCOMPARE(sent.value("state").toString(), QString("CT"));
+    QCOMPARE(sent.value("county").toString(), QString("Hartford"));
+    QCOMPARE(sent.value("cqz").toInt(), 5);
+    QCOMPARE(sent.value("ituz").toInt(), 8);
+    QCOMPARE(sent.value("web").toString(), QString("https://example.com/k1abc"));
+    QCOMPARE(sent.value("qslVia").toString(), QString("LOTW"));
+    QCOMPARE(sent.value("address").toString(),
+             QString("1 Main St\r\nSomewhere & East, CT 06111\r\nUnited States"));
     QCOMPARE(store.logEntries().first().toMap().value("email"), sent.value("email"));
+    const auto adif = StationStore::qsoAdif(sent);
+    for (const char* expected : {"<NAME:13>Jane (on air) ", "<GRIDSQUARE:6>FN20PR ",
+             "<EMAIL:16>jane@example.com ", "<QTH:16>Somewhere & East ", "<STATE:2>CT ",
+             "<CNTY:11>CT,Hartford ", "<LAT:11>N041 42.894 ", "<LON:11>W072 43.620 ",
+             "<CQZ:1>5 ", "<ITUZ:1>8 ", "<CONT:2>NA ", "<WEB:25>https://example.com/k1abc ",
+             "<QSL_VIA:4>LOTW ", "<ADDRESS:52>1 Main St\r\nSomewhere & East, CT 06111\r\nUnited States ",
+             "<DXCC:3>291 "})
+      QVERIFY2(adif.contains(expected), expected);
+    QVERIFY(!adif.contains("ignored"));
+    // Editing a logged QSO neither repeats the lookup nor drops QRZ details.
+    const auto requestCount = network.requests.size();
+    auto edited = store.logEntries().first().toMap();
+    edited.remove("county");
+    edited["notes"] = "edited";
+    QVERIFY(store.saveQso(edited));
+    QCOMPARE(network.requests.size(), requestCount);
+    QCOMPARE(store.logEntries().first().toMap().value("county").toString(), QString("Hartford"));
 
     qso["eventKey"] = "qrz-missing";
     qso["call"] = "K2ABC";
@@ -300,6 +336,30 @@ class StationServicesTests : public QObject {
     QCOMPARE(broadcasts.last().first().toMap().value("call").toString(), QString("K2ABC"));
     QVERIFY(!broadcasts.last().first().toMap().contains("email"));
     QCOMPARE(store.logEntries().size(), 2);
+
+    // A portable station is not at its QRZ home: keep personal details only.
+    qso["eventKey"] = "qrz-portable";
+    qso["call"] = "K3ABC/P";
+    qso["grid"] = "";
+    QVERIFY(store.saveQso(qso));
+    QTRY_COMPARE(broadcasts.size(), 3);
+    auto portable = broadcasts.last().first().toMap();
+    QCOMPARE(portable.value("name").toString(), QString("Pat Roe"));
+    QVERIFY(portable.value("grid").toString().isEmpty());
+    QVERIFY(!portable.contains("qth"));
+    QVERIFY(!portable.contains("cqz"));
+
+    // An on-air grid outside the QRZ grid also means a different location.
+    qso["eventKey"] = "qrz-elsewhere";
+    qso["call"] = "K4ABC";
+    qso["grid"] = "FN20";
+    QVERIFY(store.saveQso(qso));
+    QTRY_COMPARE(broadcasts.size(), 4);
+    auto elsewhere = broadcasts.last().first().toMap();
+    QCOMPARE(elsewhere.value("name").toString(), QString("Lee"));
+    QCOMPARE(elsewhere.value("grid").toString(), QString("FN20"));
+    QVERIFY(!elsewhere.contains("qth"));
+    QVERIFY(!StationStore::qsoAdif(elsewhere).contains("<QTH:"));
   }
 };
 QTEST_GUILESS_MAIN(StationServicesTests)

@@ -10,12 +10,11 @@
 #include <QSqlQuery>
 #include <QTimer>
 #include <QXmlStreamReader>
+#include <cmath>
 #include <algorithm>
 #include <utility>
 
 namespace {
-constexpr auto contactFields = {"name", "email", "qth", "grid"};
-
 struct QrzResponse {
   QString key;
   QString error;
@@ -24,11 +23,19 @@ struct QrzResponse {
   QVariantMap fields;
 };
 
+const QRegularExpression& maidenhead() {
+  static const QRegularExpression pattern("^[A-R]{2}[0-9]{2}(?:[A-X]{2})?$");
+  return pattern;
+}
+
 bool readResponse(const QByteArray& body, QrzResponse& response) {
   QXmlStreamReader xml(body);
   if (!xml.readNextStartElement() || xml.name() != QLatin1String("QRZDatabase"))
     return false;
 
+  static const QSet<QString> wanted{"call", "fname", "name", "nickname", "addr1", "addr2",
+      "state", "zip", "country", "dxcc", "lat", "lon", "grid", "county", "email", "url",
+      "cqzone", "ituzone", "iota", "qslmgr"};
   QHash<QString, QString> station;
   while (xml.readNextStartElement()) {
     if (xml.name() == QLatin1String("Session")) {
@@ -42,9 +49,7 @@ bool readResponse(const QByteArray& body, QrzResponse& response) {
     } else if (xml.name() == QLatin1String("Callsign")) {
       while (xml.readNextStartElement()) {
         const auto field = xml.name().toString();
-        if (field == "call" || field == "fname" || field == "name" ||
-            field == "email" || field == "addr2" || field == "grid")
-          station[field] = xml.readElementText().simplified();
+        if (wanted.contains(field)) station[field] = xml.readElementText().simplified();
         else xml.skipCurrentElement();
       }
     } else {
@@ -55,13 +60,51 @@ bool readResponse(const QByteArray& body, QrzResponse& response) {
   if (xml.hasError()) return false;
 
   response.found = !station.value("call").isEmpty();
-  response.fields = {{"name", (station.value("fname") + ' ' + station.value("name")).trimmed()},
-                     {"email", station.value("email")}, {"qth", station.value("addr2")}};
+  auto& f = response.fields;
+  auto put = [&f](const char* key, const QString& value) { if (!value.isEmpty()) f[key] = value; };
+  put("name", (station.value("fname") + ' ' + station.value("name")).simplified());
+  put("email", station.value("email"));
+  put("web", station.value("url"));
+  put("qslVia", station.value("qslmgr"));
+  put("qth", station.value("addr2"));
+  put("state", station.value("state").toUpper());
+  put("county", station.value("county"));
+  put("iota", station.value("iota").toUpper());
+  put("country", station.value("country"));
+  QStringList address;
+  if (!station.value("addr1").isEmpty()) address << station.value("addr1");
+  auto locality = station.value("addr2");
+  if (!station.value("state").isEmpty())
+    locality += (locality.isEmpty() ? "" : ", ") + station.value("state").toUpper();
+  if (!station.value("zip").isEmpty())
+    locality += (locality.isEmpty() ? "" : " ") + station.value("zip");
+  if (!locality.isEmpty()) address << locality;
+  if (!station.value("country").isEmpty()) address << station.value("country");
+  if (!address.isEmpty()) f["address"] = address.join("\r\n");
+  auto positive = [&](const char* key, const char* source, int maximum) {
+    const int value = station.value(source).toInt();
+    if (value > 0 && value <= maximum) f[key] = value;
+  };
+  positive("dxcc", "dxcc", 999);
+  positive("cqz", "cqzone", 40);
+  positive("ituz", "ituzone", 90);
+  bool latOk = false, lonOk = false;
+  const double lat = station.value("lat").toDouble(&latOk);
+  const double lon = station.value("lon").toDouble(&lonOk);
+  if (latOk && lonOk && std::abs(lat) <= 90 && std::abs(lon) <= 180 && (lat != 0 || lon != 0)) {
+    f["lat"] = lat;
+    f["lon"] = lon;
+  }
   const auto grid = station.value("grid").toUpper();
-  static const QRegularExpression maidenhead("^[A-R]{2}[0-9]{2}(?:[A-X]{2})?$");
-  if (maidenhead.match(grid).hasMatch()) response.fields["grid"] = grid;
+  if (maidenhead().match(grid).hasMatch()) f["grid"] = grid;
   return true;
 }
+}
+
+const QStringList& StationStore::qrzFields() {
+  static const QStringList fields{"name", "email", "web", "qslVia", "qth", "address", "state",
+      "county", "iota", "lat", "lon", "cqz", "ituz", "grid"};
+  return fields;
 }
 
 bool StationStore::configureQrz(bool enabled, const QString& username, const QString& password) {
@@ -88,15 +131,14 @@ bool StationStore::configureQrz(bool enabled, const QString& username, const QSt
   return true;
 }
 
-void StationStore::queueQrz(const QVariantMap& entry, bool broadcast) {
-  const bool missing = std::any_of(contactFields.begin(), contactFields.end(),
-      [&entry](const char* field) { return entry.value(field).toString().trimmed().isEmpty(); });
-  if (!qrzEnabled() || !missing) {
-    if (broadcast) emit qsoReadyForBroadcast(entry);
+void StationStore::queueQrz(const QVariantMap& entry) {
+  // Only newly logged QSOs are looked up; they are broadcast once enriched.
+  if (!qrzEnabled()) {
+    emit qsoReadyForBroadcast(entry);
     return;
   }
   const QrzJob job{entry.value("eventKey").toString(), entry.value("call").toString()};
-  if (broadcast) qrzPendingBroadcasts_.insert(job.key);
+  qrzPendingBroadcasts_.insert(job.key);
   const bool queued = std::any_of(qrzJobs_.cbegin(), qrzJobs_.cend(),
       [&job](const QrzJob& other) { return other.key == job.key && other.call == job.call; });
   if (!queued) qrzJobs_.enqueue(job);
@@ -165,12 +207,32 @@ QString StationStore::applyQrz(const QrzJob& job, const QVariantMap& fields) {
   auto data = QJsonDocument::fromJson(query.value(0).toByteArray()).object();
   query.finish();
   bool changed = false;
-  for (const auto* field : contactFields) {
-    const auto value = fields.value(field).toString();
-    if (data.value(field).toString().trimmed().isEmpty() && !value.isEmpty()) {
-      data[field] = value;
-      changed = true;
-    }
+  auto fill = [&](const QString& key) {
+    const auto value = fields.value(key);
+    if (!value.isValid() || value.toString().isEmpty()) return;
+    if (data.contains(key) && !data.value(key).toVariant().toString().trimmed().isEmpty()) return;
+    data[key] = QJsonValue::fromVariant(value);
+    changed = true;
+  };
+  // Personal details apply wherever the station operates.
+  for (const auto* key : {"name", "email", "web", "qslVia"}) fill(key);
+  // QRZ location data describes the home station. Apply it only when the QSO
+  // does not indicate a different location: no portable designator, the same
+  // DXCC entity, and an on-air grid inside the QRZ grid.
+  const auto loggedGrid = data.value("grid").toString().toUpper();
+  const auto qrzGrid = fields.value("grid").toString();
+  const int loggedDxcc = data.value("dxcc").toInt();
+  const int qrzDxcc = fields.value("dxcc").toInt();
+  const bool atHome = !job.call.contains('/') &&
+      (!loggedDxcc || !qrzDxcc || loggedDxcc == qrzDxcc) &&
+      (loggedGrid.isEmpty() || qrzGrid.isEmpty() || qrzGrid.startsWith(loggedGrid.left(4)));
+  if (atHome) {
+    for (const auto* key : {"qth", "address", "state", "county", "iota", "lat", "lon", "cqz", "ituz"})
+      fill(key);
+    // Refine a 4-character on-air grid with the 6-character QRZ grid.
+    if (qrzGrid.size() > loggedGrid.size()) { data["grid"] = qrzGrid; changed = true; }
+    if (!loggedDxcc && qrzDxcc) { data["dxcc"] = qrzDxcc; changed = true; }
+    fill("country");
   }
   if (!changed) return "QRZ returned no additional details for " + job.call + ".";
 

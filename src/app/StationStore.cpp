@@ -15,6 +15,7 @@
 #include <QTimeZone>
 #include <QUuid>
 #include <QRegularExpression>
+#include <cmath>
 
 StationStore::StationStore(QObject* parent, const QString& databasePath,
                            QNetworkAccessManager* qrzNetwork)
@@ -187,7 +188,7 @@ bool StationStore::saveQso(QVariantMap entry) {
     key = existing.value(0).toString();
     if (existing.value(1) == entry.value("call")) {
       const auto saved = QJsonDocument::fromJson(existing.value(2).toByteArray()).object();
-      for (const auto* field : {"name", "email", "qth", "grid"}) {
+      for (const auto& field : qrzFields()) {
         if (!entry.contains(field) && saved.contains(field))
           entry[field] = saved.value(field).toVariant();
       }
@@ -207,7 +208,7 @@ bool StationStore::saveQso(QVariantMap entry) {
   if (!query.exec() || (id > 0 && query.numRowsAffected() == 0)) return fail("QSO save failed: " + query.lastError().text());
   workedDxccCache_.clear();
   status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged();
-  queueQrz(entry, !found && id <= 0);
+  if (!found && id <= 0) queueQrz(entry);
   return true;
 }
 bool StationStore::deleteQso(qint64 id) {
@@ -259,6 +260,17 @@ bool StationStore::workedOnUtcDate(const QString& call, const QString& band,
 namespace {
 constexpr char adifHeader[] = "\n<ADIF_VER:5>3.1.4 <PROGRAMID:9>shDigital <EOH>\n";
 
+// ADIF Location: "XDDD MM.MMM", hemisphere then degrees and decimal minutes.
+QString adifCoordinate(double value, bool latitude) {
+  const QChar hemisphere = latitude ? (value < 0 ? 'S' : 'N') : (value < 0 ? 'W' : 'E');
+  value = std::abs(value);
+  int degrees = static_cast<int>(std::floor(value));
+  double minutes = std::round((value - degrees) * 60.0 * 1000.0) / 1000.0;
+  if (minutes >= 60.0) { ++degrees; minutes = 0.0; }
+  return QStringLiteral("%1%2 %3").arg(hemisphere).arg(degrees, 3, 10, QChar('0'))
+      .arg(minutes, 6, 'f', 3, QChar('0'));
+}
+
 QByteArray adifRecord(const QVariantMap& row) {
   QByteArray output;
   auto field = [](const char* name, const QString& value) -> QByteArray {
@@ -288,12 +300,28 @@ QByteArray adifRecord(const QVariantMap& row) {
   for (const auto& [tag, key] : {qMakePair("BAND", "band"), qMakePair("GRIDSQUARE", "grid"),
                                 qMakePair("STATION_CALLSIGN", "stationCall"), qMakePair("MY_GRIDSQUARE", "stationGrid"),
                                 qMakePair("RST_SENT", "reportSent"), qMakePair("RST_RCVD", "reportReceived"),
-                                qMakePair("COUNTRY", "country"), qMakePair("NAME", "name"),
-                                qMakePair("EMAIL", "email"), qMakePair("QTH", "qth")}) {
+                                qMakePair("COUNTRY", "country"), qMakePair("CONT", "continent"),
+                                qMakePair("NAME", "name"), qMakePair("EMAIL", "email"),
+                                qMakePair("WEB", "web"), qMakePair("QSL_VIA", "qslVia"),
+                                qMakePair("QTH", "qth"), qMakePair("ADDRESS", "address"),
+                                qMakePair("STATE", "state"), qMakePair("IOTA", "iota")}) {
     output += field(tag, row.value(key).toString());
   }
+  // ADIF defines CNTY as "ST,County" for US entities (USA, Alaska, Hawaii).
+  const int dxcc = row.value("dxcc").toInt();
+  if ((dxcc == 291 || dxcc == 6 || dxcc == 110) && !row.value("state").toString().isEmpty())
+    if (const auto county = row.value("county").toString(); !county.isEmpty())
+      output += field("CNTY", row.value("state").toString() + ',' + county);
+  if (row.contains("lat") && row.contains("lon")) {
+    output += field("LAT", adifCoordinate(row.value("lat").toDouble(), true));
+    output += field("LON", adifCoordinate(row.value("lon").toDouble(), false));
+  }
+  // The QRZ zone is station-specific; the country file gives the entity default.
+  const int cqz = row.value("cqz").toInt() > 0 ? row.value("cqz").toInt() : row.value("cqZone").toInt();
+  if (cqz > 0) output += field("CQZ", QString::number(cqz));
+  if (row.value("ituz").toInt() > 0) output += field("ITUZ", row.value("ituz").toString());
   output += field("COMMENT", row.value("notes", row.value("comments")).toString());
-  if (row.value("dxcc").toInt() > 0) output += field("DXCC", row.value("dxcc").toString());
+  if (dxcc > 0) output += field("DXCC", QString::number(dxcc));
   if (row.value("powerWatts").toDouble() > 0)
     output += field("TX_PWR", QString::number(row.value("powerWatts").toDouble(), 'f', 1));
   return output + "<EOR>\n";

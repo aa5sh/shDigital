@@ -48,6 +48,8 @@ class StationStore final : public QObject {
   bool workedOnUtcDate(const QString& call, const QString& band, const QString& mode,
                        const QDate& date) const;
   static QString bandForFrequency(quint64 frequencyHz);
+  // QSO fields filled from QRZ; kept when a QSO is saved again without them.
+  static const QStringList& qrzFields();
  signals:
   void profilesChanged();
   void logChanged();
@@ -60,7 +62,7 @@ class StationStore final : public QObject {
   bool fail(const QString& message);
   bool writeProfiles(QVariantList profiles);
   static QString passwordKey(const QString& profileId);
-  void queueQrz(const QVariantMap& entry, bool broadcast);
+  void queueQrz(const QVariantMap& entry);
   void requestQrz(bool retry = false);
   void finishQrz(const QString& status);
   void setQrzStatus(const QString& status);

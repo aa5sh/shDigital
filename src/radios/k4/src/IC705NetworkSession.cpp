@@ -245,10 +245,11 @@ class IC705NetworkSession final : public RadioEventSource,
     frame[2] = civAddress_;
     return query(frame);
   }
-  // Icom CI-V CW keying, as Hamlib drives it: 0x17 sends up to 30 characters
-  // ("^" joins a prosign), 0x17 0xFF stops; 0x14 0x0C sets the keyer speed
-  // (0-255 for 6-48 WPM); mode 0x06 03 is CW. The radio transmits the text
-  // only with break-in (semi or full) on. Key commands are never cached, so
+  // Icom CI-V CW keying (IC-705 CI-V Reference Guide, docs/IC-705_ENG_CI-V_4b.pdf):
+  // 0x17 sends up to 30 characters ("^" joins characters with no gap, used
+  // for prosigns), 0x17 0xFF stops; 0x14 0x0C sets the keying speed (0000-0255
+  // BCD for 6-48 WPM); mode 0x06 03 is CW. In CW mode the radio transmits the
+  // text only with break-in (semi or full) on, or with PTT held. Key commands are never cached, so
   // a late UDP retransmit cannot send the text again.
   CwKeyerDialect cwDialect() const noexcept override { return CwKeyerDialect::icomCiv; }
   bool cwKeyerReady() const override {
@@ -721,6 +722,8 @@ class IC705NetworkSession final : public RadioEventSource,
         else if (mode == 3) update.mainMode = 3;
         else if (mode == 4) update.mainMode = 6;
         else if (mode == 5) update.mainMode = 4;
+        else if (mode == 7) update.mainMode = 7;  // CW-R
+        else if (mode == 8) update.mainMode = 6;  // RTTY-R
       } else if (frame->command == 0x1a && frame->data.size() >= 2 && frame->data[0] == 6) {
         receivedDataMode_ = frame->data[1] == 1;
         if (receivedDataMode_) pendingDataMode_ = false;

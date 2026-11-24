@@ -44,15 +44,23 @@ void verifyAutomatic(std::int64_t period) {
   // A compound DX call answers with our call in full and his hashed.
   require(qso.start("AA5SH", "HC1MD/2", 1), "compound call setup");
   qso.enableAutomatic(2);
-  require(qso.noteTransmitCompleted(1, period * 40) &&
+  require(qso.targetCall() == "HC1MD/2" &&
+              qso.noteTransmitCompleted(1, period * 40) &&
               qso.beginReceivePeriod(period * 41, period) &&
               qso.observeDecode("AA5SH <HC1MD/2> R-07") == 3,
           "a hashed compound reply must advance the exchange");
+  require(qso.start("AA5SH", "W1AW/7", 1), "portable call setup");
+  qso.enableAutomatic(2);
+  require(qso.targetCall() == "W1AW/7" &&
+              qso.noteTransmitCompleted(1, period * 40) &&
+              qso.beginReceivePeriod(period * 41, period) &&
+              qso.observeDecode("AA5SH <W1AW/7> R-05") == 3,
+          "a hashed portable-call reply must advance the exchange");
   require(qso.startCq("AA5SH"), "compound CQ caller setup");
   qso.enableAutomatic(2);
   require(qso.noteTransmitCompleted(5, period * 40) && qso.beginReceivePeriod(period * 41, period) &&
               !qso.observeDecode("<AA5SH> K1ABC") &&
-              qso.observeDecode("<AA5SH> HC1MD/2") == 1 && qso.targetCall() == "HC1MD",
+              qso.observeDecode("<AA5SH> HC1MD/2") == 1 && qso.targetCall() == "HC1MD/2",
           "a compound call answering CQ with a type 4 message gets a report");
   require(qso.startCq("AA5SH"), "CQ halt setup");
   qso.enableAutomatic(2);

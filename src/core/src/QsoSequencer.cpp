@@ -16,6 +16,25 @@ std::string normalized(std::string call) {
   return call;
 }
 
+bool sameCall(const std::string& first, const std::string& second) {
+  const auto left = normalized(first);
+  const auto right = normalized(second);
+  if (left == right) return true;
+  const auto matchesComponent = [](const std::string& full,
+                                   const std::string& plain) {
+    if (plain.find('/') != std::string::npos) return false;
+    std::size_t begin = 0;
+    while (begin < full.size()) {
+      const auto end = full.find('/', begin);
+      if (full.substr(begin, end - begin) == plain) return true;
+      if (end == std::string::npos) break;
+      begin = end + 1;
+    }
+    return false;
+  };
+  return matchesComponent(left, right) || matchesComponent(right, left);
+}
+
 std::vector<std::string> fields(const std::string& text) {
   std::istringstream input(text);
   std::vector<std::string> result;
@@ -46,11 +65,12 @@ std::optional<std::string> QsoSequencer::targetActivity(
   if (dx.empty() || words.size() < 3) return std::nullopt;
   if (words[0] == "CQ") {
     // Both CQ CALL GRID and qualified CQ DX/CQ POTA CALL GRID.
-    if (words[1] == dx || (words.size() >= 4 && words[2] == dx)) return std::string{};
+    if (sameCall(words[1], dx) ||
+        (words.size() >= 4 && sameCall(words[2], dx))) return std::string{};
     return std::nullopt;
   }
-  if (words[1] != dx) return std::nullopt;
-  if (words[0] == normalized(myCall) || qsoClosingMessage(words[2])) return std::string{};
+  if (!sameCall(words[1], dx)) return std::nullopt;
+  if (sameCall(words[0], myCall) || qsoClosingMessage(words[2])) return std::string{};
   return words[0];
 }
 
@@ -252,7 +272,7 @@ std::string QsoSequencer::status() const {
 
 bool QsoSequencer::directedToUs(const std::string& first,
                                 const std::string& second) const {
-  return normalized(first) == myCall_ && normalized(second) == dxCall_;
+  return sameCall(first, myCall_) && sameCall(second, dxCall_);
 }
 
 }  // namespace shdigi

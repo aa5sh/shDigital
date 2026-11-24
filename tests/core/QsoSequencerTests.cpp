@@ -56,6 +56,16 @@ void verifyAutomatic(std::int64_t period) {
               qso.beginReceivePeriod(period * 41, period) &&
               qso.observeDecode("AA5SH <W1AW/7> R-05") == 3,
           "a hashed portable-call reply must advance the exchange");
+  require(qso.start("AA5SH", "W3EWL/QRP", 1), "portable base-call setup");
+  qso.enableAutomatic(2);
+  require(qso.targetCall() == "W3EWL/QRP",
+          "the sequencer must retain the full portable target");
+  require(qso.noteTransmitCompleted(1, period * 40),
+          "portable report transmission completes");
+  require(qso.beginReceivePeriod(period * 41, period),
+          "portable target receive period begins");
+  require(qso.observeDecode("AA5SH W3EWL R-05") == 3,
+          "a decoded base call must match without discarding the full target");
   require(qso.startCq("AA5SH"), "compound CQ caller setup");
   qso.enableAutomatic(2);
   require(qso.noteTransmitCompleted(5, period * 40) && qso.beginReceivePeriod(period * 41, period) &&

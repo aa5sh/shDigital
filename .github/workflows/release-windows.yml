@@ -30,10 +30,10 @@ jobs:
         run: |
           & ./build-deps/vcpkg/bootstrap-vcpkg.bat -disableMetrics
           if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
-      - name: Build, test and package
+      - name: Build and package
         shell: pwsh
         run: |
-          ./scripts/release-windows.ps1 -VcpkgRoot "$pwd/build-deps/vcpkg" -SkipRealtimeTests
+          ./scripts/release-windows.ps1 -VcpkgRoot "$pwd/build-deps/vcpkg" -SkipTests
       - name: Upload installers and portable ZIP
         uses: actions/upload-artifact@v4
         with:

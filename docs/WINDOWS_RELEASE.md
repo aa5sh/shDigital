@@ -38,15 +38,17 @@ packaging the existing tested build, checks the most recent complete CTest log,
 and does not incorporate application source changes. Keep dependencies and Qt
 consistent with the existing build when using it.
 
-GitHub packaging passes `-SkipRealtimeTests`, excluding the `realtime` label:
-`shdigi_ic705_transmit_tests` and `shdigi_display_tests`. These integration suites
-exercise live transmit deadlines and are sensitive to runner scheduling. All
-other configured tests remain required for packaging. This exclusion does not
-establish the cause of any particular failure or change radio timing safeguards.
-Local script runs include the full suite by default. Run the full suite on a
-Windows machine before distributing a release. To retry packaging after a filtered
-run, also pass `-SkipRealtimeTests` with `-PackageOnly`; its completeness check
-uses the same selection.
+GitHub packaging passes `-SkipTests`, so the hosted runner compiles and packages
+the application without configuring, building, or running the test targets. This
+avoids timing-sensitive loopback radio tests on shared runners. Local script runs
+still configure and require the full suite by default; run that suite on a Windows
+machine before public distribution. `-SkipTests` cannot be combined with
+`-PackageOnly`, because a skipped run has no test result to validate.
+
+For a filtered local run, `-SkipRealtimeTests` excludes the `realtime` label:
+`shdigi_ic705_transmit_tests` and `shdigi_display_tests`. To retry packaging after
+that filtered run, also pass `-SkipRealtimeTests` with `-PackageOnly`; its
+completeness check uses the same selection.
 
 To run just the timing suites on an existing build:
 

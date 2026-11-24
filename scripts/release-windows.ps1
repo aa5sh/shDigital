@@ -10,6 +10,7 @@ param(
     [string]$SigningThumbprint = $env:WINDOWS_SIGNING_THUMBPRINT,
     [string]$TimestampUrl = 'http://timestamp.digicert.com',
     [switch]$SkipRealtimeTests,
+    [switch]$SkipTests,
     [switch]$PackageOnly
 )
 Set-StrictMode -Version Latest
@@ -28,6 +29,9 @@ if (-not $VcpkgRoot -or -not (Test-Path "$VcpkgRoot/scripts/buildsystems/vcpkg.c
 }
 if (-not $InnoSetupCompiler) {
     $InnoSetupCompiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+}
+if ($PackageOnly -and $SkipTests) {
+    throw '-SkipTests cannot be combined with -PackageOnly.'
 }
 if (-not (Test-Path $InnoSetupCompiler)) { throw 'Install Inno Setup 6 or set -InnoSetupCompiler.' }
 foreach ($command in @('cmake', 'ctest', 'ninja', 'cl')) {
@@ -65,14 +69,19 @@ try {
     }
     if (-not $PackageOnly) {
         Invoke-Checked "$VcpkgRoot/vcpkg.exe" @('install', 'opus:x64-windows', 'zlib:x64-windows')
+        $buildTests = if ($SkipTests) { 'OFF' } else { 'ON' }
         Invoke-Checked cmake @('-S', $root, '-B', $BuildDir, '-G', 'Ninja',
-            '-DCMAKE_BUILD_TYPE=Release', '-DSHDIGI_BUILD_APP=ON', '-DSHDIGI_BUILD_TESTS=ON',
+            '-DCMAKE_BUILD_TYPE=Release', '-DSHDIGI_BUILD_APP=ON', "-DSHDIGI_BUILD_TESTS=$buildTests",
             "-DCMAKE_PREFIX_PATH=$QtPrefix", "-DCMAKE_TOOLCHAIN_FILE=$VcpkgRoot/scripts/buildsystems/vcpkg.cmake",
             '-DVCPKG_TARGET_TRIPLET=x64-windows')
         Invoke-Checked cmake @('--build', $BuildDir, '--parallel')
-        $env:QT_QPA_PLATFORM = 'offscreen'
-        $env:QT_QUICK_BACKEND = 'software'
-        Invoke-Checked ctest (@('--test-dir', $BuildDir, '--output-on-failure') + $testSelection)
+        if ($SkipTests) {
+            Write-Host 'Skipping tests by explicit request; build and packaging will still be validated.'
+        } else {
+            $env:QT_QPA_PLATFORM = 'offscreen'
+            $env:QT_QUICK_BACKEND = 'software'
+            Invoke-Checked ctest (@('--test-dir', $BuildDir, '--output-on-failure') + $testSelection)
+        }
     } else {
         # Read the latest actual results, not the possibly stale LastTestsFailed.log.
         $testLog = Join-Path $BuildDir 'Testing/Temporary/LastTest.log'

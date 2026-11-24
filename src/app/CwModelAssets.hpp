@@ -37,7 +37,7 @@ class CwModelAssets final : public QObject {
   // Starts verification and any downloads; emits ready() or failed().
   void ensure();
   void cancel();
-  [[nodiscard]] bool busy() const { return reply_ != nullptr; }
+  [[nodiscard]] bool busy() const;
 
  signals:
   void checking();

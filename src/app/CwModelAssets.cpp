@@ -53,6 +53,8 @@ CwModelAssets::CwModelAssets(QString directory, QVector<Asset> assets, QObject* 
 
 CwModelAssets::~CwModelAssets() { cancel(); }
 
+bool CwModelAssets::busy() const { return !reply_.isNull(); }
+
 bool CwModelAssets::verified(const Asset& asset) const {
   QFile file(QDir(directory_).filePath(asset.name));
   if (file.size() != asset.bytes || !file.open(QIODevice::ReadOnly)) return false;

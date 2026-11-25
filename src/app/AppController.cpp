@@ -3229,8 +3229,10 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   if (autoReply() && qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
       !autoReplyProgressDeadline_) {
     const qint64 period = shdigi::slotMilliseconds(selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_);
-    // Allow three full periods after TX ends; retries do not extend the wait.
-    autoReplyProgressDeadline_ = slotStart / 1'000'000LL + 4 * period;
+    // Cover every configured attempt plus its reply period, then one more
+    // period so the last reply's decode is processed before giving up.
+    // Retries do not extend the wait.
+    autoReplyProgressDeadline_ = slotStart / 1'000'000LL + (2 * maximumCallAttempts_ + 1) * period;
   }
   if (qsoSequencer_.state() == shdigi::QsoSequenceState::complete)
     autoReplyProgressDeadline_ = 0;

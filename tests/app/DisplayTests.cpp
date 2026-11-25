@@ -2536,7 +2536,7 @@ class DisplayTests : public QObject {
     const auto txSlot = batch.slotStartEpochNanoseconds + period;
     controller.completeQsoTransmission(1, txSlot);
     QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::waitingForRReport);
-    QCOMPARE(controller.autoReplyProgressDeadline_, txSlot / 1'000'000LL + 4 * (period / 1'000'000LL));
+    QCOMPARE(controller.autoReplyProgressDeadline_, txSlot / 1'000'000LL + (2 * controller.maximumCallAttempts_ + 1) * (period / 1'000'000LL));
     controller.autoReplyProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() + 60'000;
     controller.updateRequestedTransmission();
     QCOMPARE(controller.selectedTarget(), QString("W1XYZ"));

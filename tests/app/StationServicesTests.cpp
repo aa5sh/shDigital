@@ -264,6 +264,21 @@ class StationServicesTests : public QObject {
     QVERIFY(StationStore::qsoAdif(reopened.logEntries().first().toMap()).contains("<MODE:4>MFSK"));
   }
 
+  void qrzSettingsPersistAcrossSessions() {
+    {
+      StationStore store(nullptr, ":memory:");
+      QVERIFY(store.configureQrz(true, "persist-user", "persist-pass"));
+    }
+    {
+      StationStore reopened(nullptr, ":memory:");
+      QVERIFY(reopened.qrzEnabled());
+      QCOMPARE(reopened.qrzUsername(), QString("persist-user"));
+      QVERIFY(reopened.configureQrz(false, "persist-user", {}));
+    }
+    StationStore disabled(nullptr, ":memory:");
+    QVERIFY(!disabled.qrzEnabled());
+  }
+
   void qrzEnrichesSavedQsoBeforeBroadcast() {
     QrzNetwork network;
     network.responses << "<QRZDatabase><Session><Key>old</Key></Session></QRZDatabase>"

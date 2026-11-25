@@ -35,6 +35,7 @@ class StationStore final : public QObject {
   bool qrzEnabled() const { return !qrzPassword_.isEmpty(); }
   QString qrzUsername() const { return qrzUsername_; }
   QString qrzStatus() const { return qrzStatus_; }
+  static QString qrzPasswordKey() { return QStringLiteral("qrz/password"); }
   Q_INVOKABLE bool configureQrz(bool enabled, const QString& username, const QString& password);
   Q_INVOKABLE QString saveProfile(QVariantMap profile);
   Q_INVOKABLE bool deleteProfile(const QString& id);

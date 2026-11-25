@@ -1865,7 +1865,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
             }
             Label {
-                text: "Requires a QRZ XML subscription for full details. The app remembers your username and keeps your password for this session."
+                text: "Requires a QRZ XML subscription for full details. Your password is stored in the system keychain."
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }

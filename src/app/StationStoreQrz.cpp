@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "StationStore.hpp"
+#include "SecretStore.hpp"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -121,12 +122,15 @@ bool StationStore::configureQrz(bool enabled, const QString& username, const QSt
   qrzUsername_ = user;
   qrzPassword_ = secret;
   QSettings().setValue("qrz/username", user);
+  const bool saved = secret.isEmpty() ? (static_cast<void>(SecretStore::remove(qrzPasswordKey())), true)
+                                       : SecretStore::write(qrzPasswordKey(), secret);
   qrzKey_.clear();
   qrzJobs_.clear();
   if (auto* reply = std::exchange(qrzReply_, nullptr)) reply->abort();
   const auto pending = qrzPendingBroadcasts_;
   for (const auto& key : pending) broadcastPendingQso(key);
-  setQrzStatus(enabled ? "QRZ lookups enabled for this session." : "QRZ lookups disabled.");
+  setQrzStatus(!enabled ? "QRZ lookups disabled." : saved ? "QRZ lookups enabled."
+      : "QRZ lookups enabled for this session; the password could not be saved to the system keychain.");
   emit qrzSettingsChanged();
   return true;
 }

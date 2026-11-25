@@ -22,6 +22,8 @@ StationStore::StationStore(QObject* parent, const QString& databasePath,
     : QObject(parent),
       qrzNetwork_(qrzNetwork ? qrzNetwork : new QNetworkAccessManager(this)),
       qrzUsername_(QSettings().value("qrz/username").toString()) {
+  if (!qrzUsername_.isEmpty())
+    if (const auto password = SecretStore::read(qrzPasswordKey())) qrzPassword_ = *password;
   if (profiles().isEmpty()) {
     const QSettings settings;
     saveProfile({{"name", "K4"}, {"radioType", "Elecraft K4"}, {"connectionMethod", "Network"},

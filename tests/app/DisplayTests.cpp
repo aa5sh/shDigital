@@ -2374,6 +2374,64 @@ class DisplayTests : public QObject {
     controller.haltTx();
     controller.disconnectK4();
   }
+  void cqResumeResendsMissedRr73() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    FakeRadio radio;
+    radio.radioMode = QByteArray::fromHex("0101");
+    radio.radioData = QByteArray::fromHex("060101");
+    radio.frequencyBcd = QByteArray::fromHex("0040071400");
+    AppController controller(nullptr, settings.filePath("resend.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    const auto icomId = controller.stationStore_.saveProfile({{"name", "Portable"},
+        {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+        {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"},
+        {"mainMode", "FT8"}});
+    QVERIFY(controller.selectRadioProfile(icomId));
+    QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    QTRY_VERIFY(controller.connected());
+    QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+    QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+    QTRY_VERIFY(controller.mainFrequencyHz_ != 0);
+    controller.callCq();
+    QVERIFY(controller.callingCq());
+    controller.cancelTxPreview();
+    controller.setOperatingMode(AppController::OperatingMode::callingCq);
+    QTRY_VERIFY(!controller.txPreviewRunning());
+
+    // RR73 went to F4MXT/P (already logged), but it repeats its R-report:
+    // the RR73 is resent ahead of a new caller in the same period.
+    const qint64 period = 15'000'000'000LL;
+    const auto slot = (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / period - 1) * period;
+    controller.callerQueue_.noteSignoff("F4MXT/P", (slot - period) / 1'000'000LL);
+    QVERIFY(controller.stationStore_.saveQso({{"call", "F4MXT/P"}, {"mode", "FT8"},
+        {"frequencyHz", static_cast<qulonglong>(controller.mainFrequencyHz_ + 1500)},
+        {"started", QDateTime::currentMSecsSinceEpoch()}}));
+    controller.cqResumeAfterSlot_ = slot;
+    controller.cqResumeAtMilliseconds_ = QDateTime::currentMSecsSinceEpoch() + 60'000;
+    shdigi::DecodeBatch batch;
+    batch.slotStartEpochNanoseconds = slot;
+    batch.messages = {{.text = "AA5SH VA3TPS FN04", .call1 = "AA5SH", .call2 = "VA3TPS", .grid = "FN04",
+                       .frequencyHz = 667, .estimatedSnrDb = -5},
+                      {.text = "AA5SH F4MXT/P R-10", .call1 = "AA5SH", .call2 = "F4MXT/P",
+                       .frequencyHz = 2214, .estimatedSnrDb = -8},
+                      {.text = "AA5SH N3ABC R-10", .call1 = "AA5SH", .call2 = "N3ABC",
+                       .frequencyHz = 900, .estimatedSnrDb = -3}};
+    pushDecode(controller, batch, controller.mainFrequencyHz_);
+    controller.pollDecodes();
+    QCOMPARE(controller.cqResumeAtMilliseconds_, 0);
+    QVERIFY(controller.callingCq());
+    QCOMPARE(controller.selectedTarget(), QString("F4MXT/P"));
+    QVERIFY2(controller.selectedQsoMessage().endsWith("AA5SH RR73"), qPrintable(controller.selectedQsoMessage()));
+    QVERIFY(controller.qsoLogSaved_);  // Not logged a second time.
+    // The new caller waits; an R-report from a station never signed off is ignored.
+    const auto callers = controller.callers();
+    QCOMPARE(callers.size(), 1);
+    QCOMPARE(callers.first().toMap().value("call").toString(), QString("VA3TPS"));
+    controller.haltTx();
+    controller.disconnectK4();
+  }
   void switchRadioWithoutRestart() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);

@@ -3242,6 +3242,9 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   if (!qsoLogSaved_ && stationStore_.autoLog() &&
       qsoSequencer_.state() == shdigi::QsoSequenceState::complete)
     saveQsoLog(qsoLogDraft_);
+  // Remember the RR73 so a repeated R-report (RR73 not copied) is answered.
+  if (messageIndex == 3 && qsoSequencer_.state() == shdigi::QsoSequenceState::complete)
+    callerQueue_.noteSignoff(selectedTarget_, slotStart / 1'000'000LL);
   emit qsoMessagePlanChanged();
   emit txWorkflowChanged();
   if (qsoSequencer_.state() == shdigi::QsoSequenceState::complete && callingCq()) {
@@ -3290,6 +3293,12 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
     const auto periodMs = slotDuration / 1'000'000LL;
     preferred = callerQueue_.best(callerPolicy_, batch.slotStartEpochNanoseconds / 1'000'000LL - 2 * periodMs);
     if (preferred) ordered.push_back(&preferred->message);
+  }
+  // A partner that missed our RR73 gets it again before any new caller.
+  if (preferred && preferred->repeatSignoff && !busyInBatch &&
+      shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) {
+    workCaller(*preferred);
+    return;
   }
   for (const auto& message : batch.messages) ordered.push_back(&message);
   for (const auto* candidate : ordered) {
@@ -3999,9 +4008,21 @@ void AppController::observeCallers(const shdigi::DecodeBatch& batch) {
   const auto today = QDateTime::currentDateTimeUtc().date();
   bool changed = false;
   for (const auto& message : batch.messages) {
-    const auto call = aids::CallerQueue::callerOf(message, stationCallsign_);
-    // The current partner's replies belong to the exchange in progress.
-    if (!call || (decodeSelected_ && *call == selectedTarget_)) continue;
+    auto call = aids::CallerQueue::callerOf(message, stationCallsign_);
+    // A station we just sent RR73 to repeating its R-report missed the RR73.
+    bool repeatSignoff = false;
+    if (!call) {
+      const auto roger = aids::CallerQueue::rogerReportOf(message, stationCallsign_);
+      if (roger && callerQueue_.recentlySignedOff(*roger, slotMs, 10 * periodMs)) {
+        call = roger;
+        repeatSignoff = true;
+      }
+    }
+    if (!call) continue;
+    // The current partner's replies belong to the exchange in progress,
+    // unless that exchange is already over and they still need our RR73.
+    if (decodeSelected_ && *call == selectedTarget_ &&
+        !(repeatSignoff && qsoSequencer_.state() == shdigi::QsoSequenceState::complete)) continue;
     const auto dxcc = countries_.lookup(*call, slotMs).value("dxcc").toInt();
     const auto grid = QString::fromStdString(message.grid).toUpper();
     callerQueue_.observe({.call = *call,
@@ -4009,7 +4030,7 @@ void AppController::observeCallers(const shdigi::DecodeBatch& batch) {
         .slotMilliseconds = slotMs, .snrDb = message.estimatedSnrDb,
         .newDxcc = dxcc > 0 && !band.isEmpty() && !stationStore_.workedDxcc(dxcc, band, mode),
         .workedToday = !band.isEmpty() && stationStore_.workedOnUtcDate(*call, band, mode, today),
-        .order = 0, .message = message});
+        .repeatSignoff = repeatSignoff, .order = 0, .message = message});
     changed = true;
   }
   const auto before = callerQueue_.callers().size();
@@ -4050,6 +4071,8 @@ void AppController::workCaller(const aids::Caller& caller) {
   mainDecodes_.setSelectedRow(-1);
   subDecodes_.setSelectedRow(-1);
   selectStation(true, {caller.slotMilliseconds, caller.message});
+  // Resending RR73 to a partner already logged must not log it twice.
+  if (caller.repeatSignoff && caller.workedToday) qsoLogSaved_ = true;
   setOperatingMode(mode);
   requestSelectedTransmission();
 }

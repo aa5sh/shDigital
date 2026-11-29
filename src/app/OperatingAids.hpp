@@ -8,6 +8,7 @@
 
 #include <deque>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace aids {
@@ -50,6 +51,9 @@ struct Caller {
   float snrDb{};
   bool newDxcc{};
   bool workedToday{};
+  // Repeating an R-report after our RR73: they missed it, so it is resent
+  // ahead of new callers even though the contact is already logged.
+  bool repeatSignoff{};
   quint64 order{};
   shdigi::DecodedMessage message;
 };
@@ -61,6 +65,14 @@ class CallerQueue {
   // Returns the caller's call when the message is a fresh call to us.
   static std::optional<QString> callerOf(const shdigi::DecodedMessage& message,
                                          const QString& myCall);
+  // Returns the sender of "<MYCALL> CALL R+NN" (a roger report to us).
+  static std::optional<QString> rogerReportOf(const shdigi::DecodedMessage& message,
+                                              const QString& myCall);
+  // Our RR73 to this station; a repeated R-report from it soon after means
+  // the RR73 was not copied.
+  void noteSignoff(const QString& call, qint64 slotMilliseconds);
+  [[nodiscard]] bool recentlySignedOff(const QString& call, qint64 nowMilliseconds,
+                                       qint64 maximumAgeMilliseconds) const;
   void observe(const Caller& caller);
   void remove(const QString& call);
   void prune(qint64 nowMilliseconds, qint64 maximumAgeMilliseconds);
@@ -72,6 +84,7 @@ class CallerQueue {
 
  private:
   std::vector<Caller> callers_;
+  std::vector<std::pair<QString, qint64>> signoffs_;
   quint64 nextOrder_{};
 };
 

@@ -106,6 +106,31 @@ std::optional<QString> CallerQueue::callerOf(const shdigi::DecodedMessage& messa
   return words[1];
 }
 
+std::optional<QString> CallerQueue::rogerReportOf(const shdigi::DecodedMessage& message,
+                                                  const QString& myCall) {
+  auto text = QString::fromStdString(message.text).toUpper();
+  text.remove('<').remove('>');
+  const auto words = text.simplified().split(' ');
+  static const QRegularExpression roger(QStringLiteral("^R[+-][0-9]{2}$"));
+  if (words.size() != 3 || myCall.isEmpty() || words[0] != myCall || words[1] == myCall ||
+      words[1].contains(QStringLiteral("...")) || !roger.match(words[2]).hasMatch())
+    return std::nullopt;
+  return words[1];
+}
+
+void CallerQueue::noteSignoff(const QString& call, qint64 slotMilliseconds) {
+  std::erase_if(signoffs_, [&call](const auto& entry) { return entry.first == call; });
+  signoffs_.emplace_back(call, slotMilliseconds);
+  if (signoffs_.size() > 16) signoffs_.erase(signoffs_.begin());
+}
+
+bool CallerQueue::recentlySignedOff(const QString& call, qint64 nowMilliseconds,
+                                    qint64 maximumAgeMilliseconds) const {
+  return std::ranges::any_of(signoffs_, [&](const auto& entry) {
+    return entry.first == call && nowMilliseconds - entry.second <= maximumAgeMilliseconds;
+  });
+}
+
 void CallerQueue::observe(const Caller& caller) {
   const auto existing = std::find_if(callers_.begin(), callers_.end(),
       [&caller](const Caller& other) { return other.call == caller.call; });
@@ -134,6 +159,8 @@ void CallerQueue::prune(qint64 nowMilliseconds, qint64 maximumAgeMilliseconds) {
 std::vector<Caller> CallerQueue::ordered(CallerPolicy policy) const {
   auto result = callers_;
   std::stable_sort(result.begin(), result.end(), [policy](const Caller& a, const Caller& b) {
+    // Finishing a contact takes one RR73; it goes before any new caller.
+    if (a.repeatSignoff != b.repeatSignoff) return a.repeatSignoff;
     if (policy == CallerPolicy::newDxccFirst && a.newDxcc != b.newDxcc) return a.newDxcc;
     if (policy == CallerPolicy::firstIn) return a.order < b.order;
     if (a.snrDb != b.snrDb) return a.snrDb > b.snrDb;
@@ -144,7 +171,7 @@ std::vector<Caller> CallerQueue::ordered(CallerPolicy policy) const {
 
 std::optional<Caller> CallerQueue::best(CallerPolicy policy, qint64 notBeforeMilliseconds) const {
   for (const auto& caller : ordered(policy))
-    if (caller.slotMilliseconds >= notBeforeMilliseconds && !caller.workedToday) return caller;
+    if (caller.slotMilliseconds >= notBeforeMilliseconds && (caller.repeatSignoff || !caller.workedToday)) return caller;
   return std::nullopt;
 }
 

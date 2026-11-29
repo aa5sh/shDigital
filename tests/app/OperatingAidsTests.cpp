@@ -85,6 +85,20 @@ class OperatingAidsTests final : public QObject {
     QCOMPARE(queue.callers().size(), std::size_t{2});
     queue.prune(t + 100'000, 10'000);
     QVERIFY(queue.callers().empty());
+
+    // A repeated R-report after our RR73 jumps the line, even when logged today.
+    QCOMPARE(aids::CallerQueue::rogerReportOf(message("AA5SH F4MXT/P R-10", 0), "AA5SH"),
+             std::optional<QString>("F4MXT/P"));
+    QVERIFY(!aids::CallerQueue::rogerReportOf(message("AA5SH K1ABC -10", 0), "AA5SH"));
+    QVERIFY(!aids::CallerQueue::rogerReportOf(message("W1AW K1ABC R-10", 0), "AA5SH"));
+    queue.noteSignoff("F4MXT/P", t);
+    QVERIFY(queue.recentlySignedOff("F4MXT/P", t + 15'000, 150'000));
+    QVERIFY(!queue.recentlySignedOff("F4MXT/P", t + 200'000, 150'000));
+    QVERIFY(!queue.recentlySignedOff("K1ABC", t + 15'000, 150'000));
+    queue.observe({.call = "VA3TPS", .slotMilliseconds = t, .snrDb = 5, .message = message("AA5SH VA3TPS FN04", 5)});
+    queue.observe({.call = "F4MXT/P", .slotMilliseconds = t, .snrDb = -8, .workedToday = true,
+                   .repeatSignoff = true, .message = message("AA5SH F4MXT/P R-10", -8)});
+    QCOMPARE(queue.best(aids::CallerPolicy::strongest, 0)->call, QString("F4MXT/P"));
   }
 };
 

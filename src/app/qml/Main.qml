@@ -1561,6 +1561,7 @@ ApplicationWindow {
             callerPolicy.currentIndex = appController.callerPolicy
             txWatchdog.value = appController.txWatchdogMinutes
             apDecoding.checked = appController.apDecoding
+            ntpClockCheck.checked = appController.ntpClockCheck
             lotwUsers.checked = appController.lotwEnabled
             pskReporter.checked = appController.pskReporterEnabled
             distanceMiles.checked = aidSettings.miles
@@ -1577,6 +1578,7 @@ ApplicationWindow {
             appController.setWsjtUdpRemoteTx(udpRemoteTx.checked)
             appController.setCallAttempts(callAttempts.value)
             appController.setApDecoding(apDecoding.checked)
+            appController.setNtpClockCheck(ntpClockCheck.checked)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
             aidSettings.miles = distanceMiles.checked
@@ -1684,6 +1686,14 @@ ApplicationWindow {
                 ToolTip.visible: hovered
                 ToolTip.text: "While calling or CQing, also tries decoding with the known callsigns "
                               + "filled in. Decodes found this way are marked AP."
+            }
+            CheckBox {
+                id: ntpClockCheck
+                objectName: "ntpClockCheck"
+                text: "Check PC clock against an internet time server"
+                ToolTip.visible: hovered
+                ToolTip.text: "Every 15 minutes and after sleep, asks a time server (NTP) how far off this "
+                              + "computer's clock is. Without it, the clock is judged from decode DT only."
             }
             CheckBox { id: distanceMiles; text: "Show distances in miles" }
             CheckBox { id: lotwUsers; text: "Mark LoTW users (weekly ARRL list)" }

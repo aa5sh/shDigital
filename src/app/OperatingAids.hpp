@@ -21,27 +21,48 @@ struct LatLon { double lat{}, lon{}; };
 struct Path { double kilometres{}; double bearingDegrees{}; };
 [[nodiscard]] std::optional<Path> path(const QString& fromGrid, const QString& toGrid);
 
+// How far off the clock may be for a T/R period: FT8's 0.5 s warning and
+// 2 s TX block, scaled down with shorter periods (FT4 half, FT2 a quarter),
+// but never below 0.2 s and 0.5 s.
+struct ClockLimits {
+  double warningSeconds{0.5};
+  double faultSeconds{2.0};
+};
+[[nodiscard]] ClockLimits clockLimits(qint64 periodMilliseconds);
+
 // Rolling median of decode DT. DT includes the receive audio latency as well
 // as the clock error, so only large offsets are treated as faults.
 class DtMonitor {
  public:
   enum class State { unknown, ok, warning, fault };
-  static constexpr double warningSeconds = 0.5;
-  static constexpr double faultSeconds = 2.0;
-  void add(qint64 slotMilliseconds, float deltaTimeSeconds, float snrDb);
+  void add(qint64 slotMilliseconds, float deltaTimeSeconds, float snrDb,
+           qint64 periodMilliseconds = 15'000);
   void prune(qint64 nowMilliseconds);
   void clear() { samples_.clear(); }
   [[nodiscard]] std::optional<double> median() const;
+  // Limits of the shortest period decoded recently (FT8's when unknown).
+  [[nodiscard]] ClockLimits limits() const;
   [[nodiscard]] State state() const;
   [[nodiscard]] QString status() const;
 
  private:
-  struct Sample { qint64 slotMilliseconds; double dt; };
+  struct Sample { qint64 slotMilliseconds; double dt; qint64 periodMilliseconds; };
   static constexpr qint64 windowMilliseconds = 3 * 60 * 1000;
   static constexpr std::size_t minimumSamples = 8;
   static constexpr std::size_t maximumSamples = 300;
   std::deque<Sample> samples_;
 };
+
+// The clock as shown and enforced: the NTP offset (server minus PC clock),
+// when known, decides; decode DT then only explains itself. Without NTP the
+// DT median alone is used, as before.
+struct ClockHealth {
+  DtMonitor::State state{DtMonitor::State::unknown};
+  QString text;
+  QString reason;  // For a fault: what blocks TX, e.g. "PC clock 2.40 s slow (NTP)".
+};
+[[nodiscard]] ClockHealth clockHealth(const DtMonitor& dt, std::optional<double> ntpOffsetSeconds,
+                                      ClockLimits limits);
 
 // Stations calling us: "MYCALL THEIRCALL <grid|report>".
 struct Caller {

@@ -2930,6 +2930,68 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.automaticQso());
   }
 
+  // A call started by hand that stalls (no reply, or the station stays busy)
+  // stops after its attempts instead of waiting for the TX watchdog.
+  void manualCallGivesUp() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    FakeRadio radio;
+    radio.radioMode = QByteArray::fromHex("0101");
+    radio.radioData = QByteArray::fromHex("060101");
+    radio.frequencyBcd = QByteArray::fromHex("0040070700");
+    QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+        {"id", "705"}, {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+        {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"}, {"mainMode", "FT8"}}});
+    QSettings().setValue("radio/activeProfile", "705");
+    AppController controller(nullptr, settings.filePath("giveup.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.connectK4("127.0.0.1", radio.control.localPort(), "password", "FT8", "FT8");
+    QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    QTRY_VERIFY(controller.connected());
+    QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+    QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+    const qint64 p = 15'000'000'000LL;
+    const qint64 base = (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / p / 2 * 2 - 1) * p;
+    auto batch = [&](qint64 slot, const char* text) {
+      shdigi::DecodeBatch b;
+      b.receiver = controller.decodeReceiverId(true);
+      b.mode = shdigi::DigitalMode::ft8;
+      b.slotStartEpochNanoseconds = slot;
+      const auto w = QString(text).split(' ');
+      b.messages.push_back({.text = text, .call1 = w[0].toStdString(), .call2 = w[1].toStdString(),
+                            .frequencyHz = 1676, .estimatedSnrDb = -7});
+      return b;
+    };
+    controller.mainDecodes_.append(batch(base, "CQ XQ3SK FF46"));
+    controller.activateDecode(true, 0);
+    QVERIFY(!controller.autoReply() && !controller.callingCq());
+    QVERIFY(controller.waveformTransmission_);
+    controller.waveformTransmission_.reset();
+    controller.completeQsoTransmission(controller.qsoMessageIndex_, base + p);
+    QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::waitingForRReport);
+    // Armed for a call started by hand too: attempts plus their replies.
+    QCOMPARE(controller.sequenceProgressDeadline_,
+             (base + p) / 1'000'000LL + (2 * controller.maximumCallAttempts_ + 1) * (p / 1'000'000LL));
+    // The station answers someone else: the call pauses, the deadline stays.
+    const auto busy = batch(base + 2 * p, "KQ4HWA XQ3SK -14");
+    controller.mainDecodes_.append(busy);
+    controller.processQsoReceiveBatch(busy);
+    QVERIFY(controller.qsoSequencer_.pausedForOtherQso());
+    controller.updateRequestedTransmission();
+    QVERIFY(controller.decodeSelected_ && controller.errorText().isEmpty());
+    controller.sequenceProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() - 1;
+    controller.updateRequestedTransmission();
+    QVERIFY2(controller.errorText().startsWith("No reply from XQ3SK after 3 calls"), qPrintable(controller.errorText()));
+    QVERIFY(!controller.automaticQso());
+    QVERIFY(!controller.replyListening());
+    QVERIFY(!controller.waveformTransmission_);
+    QVERIFY(!controller.sequenceProgressDeadline_);
+    // Still selected: Transmit calls again.
+    QVERIFY(controller.decodeSelected_);
+    QCOMPARE(controller.selectedTarget(), QString("XQ3SK"));
+  }
+
   void automaticQsoScheduling_data() {
     QTest::addColumn<bool>("icom");
     QTest::newRow("K4") << false;

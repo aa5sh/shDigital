@@ -19,6 +19,10 @@
 #include <QMediaDevices>
 #include <QAudioDevice>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
 #ifdef Q_OS_MACOS
 #include <QCoreApplication>
 #include <QPermission>
@@ -186,6 +190,11 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   wsjtUdpPort_ = settings.value(QStringLiteral("wsjtUdp/port"), 2237).toInt();
   wsjtUdpRemoteTx_ = settings.value(QStringLiteral("wsjtUdp/remoteTx"), false).toBool();
   apDecoding_ = settings.value(QStringLiteral("decoder/apDecoding"), true).toBool();
+  ntpClockCheck_ = settings.value(QStringLiteral("clock/ntpCheck"), true).toBool();
+  connect(&ntpClock_, &NtpClock::offsetChanged, this, [this] {
+    lastClockStatus_ = clockStatus();
+    emit streamHealthChanged();
+  });
   maximumCallAttempts_ = std::clamp(
       settings.value(QStringLiteral("qso/callAttempts"), 3).toInt(), 1, 10);
   callerPolicy_ = static_cast<aids::CallerPolicy>(
@@ -752,6 +761,16 @@ void AppController::abandonExchange(const QString& reason) {
   if (callingCq()) cqResumeAtMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
 }
 
+void AppController::giveUpManualCall() {
+  const auto target = selectedTarget_;
+  endExchange();
+  errorText_ = QStringLiteral("No reply from %1 after %2 calls; stopped calling. Transmit to try again.")
+                   .arg(target).arg(maximumCallAttempts_);
+  emit errorTextChanged();
+  emit qsoMessagePlanChanged();
+  emit txWorkflowChanged();
+}
+
 bool AppController::recentlyAttempted(const QString& call) const {
   const auto attempt = autoReplyAttemptedCalls_.constFind(call);
   return attempt != autoReplyAttemptedCalls_.cend() &&
@@ -833,11 +852,11 @@ void AppController::requestSelectedTransmission() {
 }
 
 void AppController::updateRequestedTransmission() {
-  if ((autoReply() || callingCq()) && sequenceProgressDeadline_ &&
-      QDateTime::currentMSecsSinceEpoch() >= sequenceProgressDeadline_) {
-    // The partner stopped answering: abandon the contact and go back to
-    // finding the next one instead of waiting on it indefinitely.
-    abandonExchange(QStringLiteral("No reply from %1").arg(selectedTarget_));
+  if (sequenceProgressDeadline_ && QDateTime::currentMSecsSinceEpoch() >= sequenceProgressDeadline_) {
+    // The partner stopped answering (or stayed busy with others): abandon the
+    // contact and find the next one, or, for a call started by hand, stop.
+    if (autoReply() || callingCq()) abandonExchange(QStringLiteral("No reply from %1").arg(selectedTarget_));
+    else giveUpManualCall();
   }
   if (cqResumeAtMilliseconds_ && QDateTime::currentMSecsSinceEpoch() >= cqResumeAtMilliseconds_)
     resumeCqOrWorkCaller();
@@ -1098,8 +1117,8 @@ void AppController::startBenchTransmission() {
 void AppController::startOnAirTransmission() {
   if (clockBlocksTx()) {
     stopAutomaticOperation();
-    errorText_ = QStringLiteral("TX blocked: decodes are %1. Set the PC clock (NTP) before transmitting.")
-                     .arg(dtMonitor_.status().section(QStringLiteral(" · "), 0, 0));
+    errorText_ = QStringLiteral("TX blocked: %1. Set the PC clock (NTP) before transmitting.")
+                     .arg(clockHealth().reason);
     emit errorTextChanged();
     emit qsoMessagePlanChanged();
     emit txWorkflowChanged();
@@ -1883,6 +1902,47 @@ void AppController::setApDecoding(const bool enabled) {
   apDecoding_ = enabled;
   QSettings().setValue(QStringLiteral("decoder/apDecoding"), enabled);
   emit operatingSettingsChanged();
+}
+
+void AppController::setNtpClockCheck(const bool enabled) {
+  ntpClockCheck_ = enabled;
+  QSettings().setValue(QStringLiteral("clock/ntpCheck"), enabled);
+  if (!enabled) ntpClock_.stop();
+  else if (clockCheckStarted_ && !ntpClock_.running()) ntpClock_.start();
+  emit operatingSettingsChanged();
+  emit streamHealthChanged();
+}
+
+void AppController::enableSequenceLog() {
+  const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  if (folder.isEmpty() || !QDir().mkpath(folder)) return;
+  sequenceLogPath_ = folder + QStringLiteral("/sequence.log");
+  logSequenceEvent(QStringLiteral("shDigital %1 started").arg(QStringLiteral(SHDIGI_VERSION)));
+}
+
+void AppController::logSequenceEvent(const QString& text) {
+  if (sequenceLogPath_.isEmpty()) return;
+  // Keep about the last 2-4 MB: the current file and one previous.
+  if (QFileInfo(sequenceLogPath_).size() > 2 * 1024 * 1024) {
+    QFile::remove(sequenceLogPath_ + QStringLiteral(".1"));
+    QFile::rename(sequenceLogPath_, sequenceLogPath_ + QStringLiteral(".1"));
+  }
+  QFile file(sequenceLogPath_);
+  if (!file.open(QIODevice::Append | QIODevice::Text)) return;
+  file.write((QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")) +
+              QStringLiteral("  ") + text + QLatin1Char('\n')).toUtf8());
+}
+
+void AppController::startClockCheck() {
+  clockCheckStarted_ = true;
+  if (ntpClockCheck_ && !ntpClock_.running()) ntpClock_.start();
+}
+
+aids::ClockHealth AppController::clockHealth() const {
+  // The shortest period in use sets how far off the clock may be.
+  auto period = shdigi::slotMilliseconds(mainDecodeMode_);
+  if (subEnabled_) period = std::min(period, shdigi::slotMilliseconds(subDecodeMode_));
+  return aids::clockHealth(dtMonitor_, ntpClock_.offsetSeconds(), aids::clockLimits(period));
 }
 
 void AppController::installApProviders() {
@@ -2950,8 +3010,23 @@ int AppController::initialQsoMessageIndex() const {
 void AppController::pollDecodes() {
   checkHoundHealth();
   checkTxWatchdog();
+  if (!sequenceLogPath_.isEmpty()) {
+    const auto mode = autoReply() ? QStringLiteral("Auto Reply") : callingCq() ? QStringLiteral("CQ")
+                                                                 : QStringLiteral("manual");
+    const auto sequence = QStringLiteral("%1 · %2 · target %3 · message %4")
+        .arg(mode, qsoSequenceStatus(), decodeSelected_ ? selectedTarget_ : QStringLiteral("-"),
+             selectedQsoMessage());
+    if (sequence != lastLoggedSequence_) {
+      lastLoggedSequence_ = sequence;
+      logSequenceEvent(QStringLiteral("state  ") + sequence);
+    }
+    if (errorText_ != lastLoggedError_) {
+      lastLoggedError_ = errorText_;
+      if (!errorText_.isEmpty()) logSequenceEvent(QStringLiteral("note   ") + errorText_);
+    }
+  }
   dtMonitor_.prune(QDateTime::currentMSecsSinceEpoch());
-  if (const auto clock = dtMonitor_.status(); clock != lastClockStatus_) {
+  if (const auto clock = clockStatus(); clock != lastClockStatus_) {
     lastClockStatus_ = clock;
     emit streamHealthChanged();
   }
@@ -3014,7 +3089,8 @@ void AppController::pollDecodes() {
     else if (batch.receiver == decodeReceiverId(false)) statuses = subDecodes_.append(batch, StationStore::bandForFrequency(batchDial));
     for (std::size_t i = 0; i < batch.messages.size(); ++i) {
       const auto& message = batch.messages[i];
-      dtMonitor_.add(batch.slotStartEpochNanoseconds / 1'000'000LL, message.deltaTimeSeconds, message.estimatedSnrDb);
+      dtMonitor_.add(batch.slotStartEpochNanoseconds / 1'000'000LL, message.deltaTimeSeconds,
+                     message.estimatedSnrDb, shdigi::slotMilliseconds(batch.mode));
       const auto status = i < statuses.size() ? statuses[i] : DecodeListModel::WorkedStatus{};
       emit decodeReceived(QString::fromStdString(message.text), status.newCall, status.newDxcc, status.newGrid);
     }
@@ -3433,7 +3509,7 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   // Discard decode windows overlapping TX before accepting the next RX period.
   if (!qsoSequencer_.noteTransmitCompleted(messageIndex, slotStart)) return;
   pipeline_->reset();
-  if ((autoReply() || callingCq()) && messageIndex != shdigi::QsoSequencer::cqMessageIndex &&
+  if (sequenceRunning() && messageIndex != shdigi::QsoSequencer::cqMessageIndex &&
       qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
       !sequenceProgressDeadline_) {
     const qint64 period = shdigi::slotMilliseconds(selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_);
@@ -3481,6 +3557,19 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
     errorText_ = reason + QLatin1Char('.');
     emit errorTextChanged();
     return;
+  }
+  if (!sequenceLogPath_.isEmpty()) {
+    const auto slot = QDateTime::fromMSecsSinceEpoch(batch.slotStartEpochNanoseconds / 1'000'000LL, QTimeZone::UTC)
+                          .toString(QStringLiteral("HH:mm:ss"));
+    for (const auto& message : batch.messages) {
+      const auto text = QString::fromStdString(message.text);
+      const auto words = text.split(' ', Qt::SkipEmptyParts);
+      if (words.contains(stationCallsign_) || (!selectedTarget_.isEmpty() && words.contains(selectedTarget_)))
+        logSequenceEvent(QStringLiteral("RX     %1 %2 dB %3%4 · listening %5")
+                             .arg(slot).arg(message.estimatedSnrDb, 0, 'f', 0).arg(text)
+                             .arg(message.apDecoded() ? QStringLiteral(" (AP)") : QString())
+                             .arg(qsoSequencer_.listening() ? QStringLiteral("yes") : QStringLiteral("no")));
+    }
   }
   if (!qsoSequencer_.listening() || txPreviewRunning()) return;
   const auto slotDuration = shdigi::slotNanoseconds(batch.mode);
@@ -3571,7 +3660,7 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
   if (next && *next >= 0 && *next < qsoMessages_.size()) qsoMessageIndex_ = *next;
   // Progress cleared the deadline; re-arm it now so a reply we never manage
   // to send (target paused, TX not started) cannot stall the sequence.
-  if ((autoReply() || callingCq()) && !sequenceProgressDeadline_ &&
+  if (sequenceRunning() && !sequenceProgressDeadline_ &&
       qsoMessageIndex_ != shdigi::QsoSequencer::cqMessageIndex &&
       qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
       qsoSequencer_.state() != shdigi::QsoSequenceState::idle) {
@@ -3931,6 +4020,7 @@ void AppController::showSentMessage(const shdigi::TxSequencePlan& plan) {
 }
 
 void AppController::noteQsoTransmissionStarted(qint64 milliseconds) {
+  logSequenceEvent(QStringLiteral("TX     %1").arg(selectedQsoMessage()));
   if (houndMode_ && hound_.active()) {
     qsoLogDraft_["frequencyHz"] = static_cast<qulonglong>(selectedDialFrequencyHz_ + selectedAudioFrequencyHz_);
     qsoLogDraft_["audioFrequencyHz"] = selectedAudioFrequencyHz_;

@@ -134,6 +134,7 @@ if(TARGET shdigi_app)
     ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp
     ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp
     ../src/app/OperatingAids.cpp ../src/app/OperatingAids.hpp
+    ../src/app/NtpClock.cpp ../src/app/NtpClock.hpp
     ../src/app/LotwUsers.cpp ../src/app/LotwUsers.hpp
     ../src/app/SuperCheckPartial.cpp ../src/app/SuperCheckPartial.hpp
     ../src/app/AlertSound.cpp ../src/app/AlertSound.hpp
@@ -171,6 +172,12 @@ if(TARGET shdigi_app)
   target_include_directories(shdigi_operating_aids_tests PRIVATE ../src/app)
   target_link_libraries(shdigi_operating_aids_tests PRIVATE shdigi_decoder Qt6::Core Qt6::Test)
   add_test(NAME shdigi_operating_aids_tests COMMAND shdigi_operating_aids_tests)
+  # Talks only to a local stand-in server on the loopback interface.
+  add_executable(shdigi_ntp_clock_tests app/NtpClockTests.cpp
+    ../src/app/NtpClock.cpp ../src/app/NtpClock.hpp)
+  target_include_directories(shdigi_ntp_clock_tests PRIVATE ../src/app)
+  target_link_libraries(shdigi_ntp_clock_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+  add_test(NAME shdigi_ntp_clock_tests COMMAND shdigi_ntp_clock_tests)
 endif()
 
 add_executable(shdigi_qso_sequencer_tests core/QsoSequencerTests.cpp)

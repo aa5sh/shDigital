@@ -14,7 +14,7 @@ qt_add_executable(shdigi_app
   WaterfallItem.cpp
   WaterfallItem.hpp
   CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp
-  SecretStore.cpp SecretStore.hpp OperatingAids.cpp OperatingAids.hpp
+  SecretStore.cpp SecretStore.hpp OperatingAids.cpp OperatingAids.hpp NtpClock.cpp NtpClock.hpp
   LotwUsers.cpp LotwUsers.hpp AlertSound.cpp AlertSound.hpp
   SuperCheckPartial.cpp SuperCheckPartial.hpp
   CwReceiver.cpp CwReceiver.hpp CwModelAssets.cpp CwModelAssets.hpp

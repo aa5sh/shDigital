@@ -49,6 +49,50 @@ class OperatingAidsTests final : public QObject {
     monitor.prune(t + 10 * 60'000);
     QCOMPARE(monitor.state(), aids::DtMonitor::State::unknown);
   }
+  void clockLimitsFollowPeriod() {
+    QCOMPARE(aids::clockLimits(15'000).warningSeconds, 0.5);
+    QCOMPARE(aids::clockLimits(15'000).faultSeconds, 2.0);
+    QCOMPARE(aids::clockLimits(7'500).warningSeconds, 0.25);
+    QCOMPARE(aids::clockLimits(7'500).faultSeconds, 1.0);
+    QCOMPARE(aids::clockLimits(3'750).warningSeconds, 0.2);  // Floors.
+    QCOMPARE(aids::clockLimits(3'750).faultSeconds, 0.5);
+    // FT4 decodes 0.6 s off: a warning there, fine for FT8; 1.2 s blocks FT4.
+    const qint64 t = 1'800'000'000'000;
+    aids::DtMonitor ft8, ft4;
+    for (int i = 0; i < 10; ++i) {
+      ft8.add(t, 0.4F, -5.0F, 15'000);
+      ft4.add(t, 0.4F, -5.0F, 7'500);
+    }
+    QCOMPARE(ft8.state(), aids::DtMonitor::State::ok);
+    QCOMPARE(ft4.state(), aids::DtMonitor::State::warning);
+    for (int i = 0; i < 20; ++i) ft4.add(t, 1.2F, -5.0F, 7'500);
+    QCOMPARE(ft4.state(), aids::DtMonitor::State::fault);
+  }
+  void clockHealthPrefersNtp() {
+    using State = aids::DtMonitor::State;
+    const aids::ClockLimits ft8 = aids::clockLimits(15'000);
+    const qint64 t = 1'800'000'000'000;
+    aids::DtMonitor dt;
+    // No NTP: the DT median decides, as before.
+    QCOMPARE(aids::clockHealth(dt, std::nullopt, ft8).state, State::unknown);
+    for (int i = 0; i < 10; ++i) dt.add(t, 2.5F, -5.0F);
+    QCOMPARE(aids::clockHealth(dt, std::nullopt, ft8).state, State::fault);
+    // NTP says the clock is right: the DT offset is audio delay, a note only.
+    auto health = aids::clockHealth(dt, 0.03, ft8);
+    QCOMPARE(health.state, State::warning);
+    QVERIFY2(health.text.contains("clock OK (NTP)") && health.text.contains("audio delay"), qPrintable(health.text));
+    // NTP finds the clock off, even with no decodes yet.
+    aids::DtMonitor quiet;
+    health = aids::clockHealth(quiet, -1.3, ft8);
+    QCOMPARE(health.state, State::warning);
+    QCOMPARE(health.text, QString("DT — · PC clock 1.30 s fast — set the clock (NTP)"));
+    health = aids::clockHealth(quiet, 2.4, ft8);
+    QCOMPARE(health.state, State::fault);
+    QVERIFY2(health.text.contains("2.40 s slow") && health.text.contains("TX blocked"), qPrintable(health.text));
+    // FT4's tighter limits apply to the NTP offset too.
+    QCOMPARE(aids::clockHealth(quiet, 1.3, aids::clockLimits(7'500)).state, State::fault);
+    QCOMPARE(aids::clockHealth(quiet, 0.1, ft8).text, QString("DT — · clock OK"));
+  }
   void callerQueue() {
     auto message = [](const char* text, float snr) {
       shdigi::DecodedMessage decoded;

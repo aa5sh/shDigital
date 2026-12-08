@@ -48,10 +48,16 @@ std::optional<Path> path(const QString& fromGrid, const QString& toGrid) {
   return Path{kilometres, bearing};
 }
 
-void DtMonitor::add(qint64 slotMilliseconds, float deltaTimeSeconds, float snrDb) {
+ClockLimits clockLimits(const qint64 periodMilliseconds) {
+  const double scale = periodMilliseconds > 0 ? std::min(1.0, periodMilliseconds / 15'000.0) : 1.0;
+  return {std::max(0.2, 0.5 * scale), std::max(0.5, 2.0 * scale)};
+}
+
+void DtMonitor::add(qint64 slotMilliseconds, float deltaTimeSeconds, float snrDb,
+                    const qint64 periodMilliseconds) {
   // Weak decodes have noisy DT estimates; they would only widen the spread.
   if (!std::isfinite(deltaTimeSeconds) || !std::isfinite(snrDb) || snrDb < -20.0F) return;
-  samples_.push_back({slotMilliseconds, deltaTimeSeconds});
+  samples_.push_back({slotMilliseconds, deltaTimeSeconds, periodMilliseconds});
   while (samples_.size() > maximumSamples) samples_.pop_front();
 }
 
@@ -70,11 +76,45 @@ std::optional<double> DtMonitor::median() const {
   return *middle;
 }
 
+ClockLimits DtMonitor::limits() const {
+  qint64 shortest = 15'000;
+  for (const auto& sample : samples_) shortest = std::min(shortest, sample.periodMilliseconds);
+  return clockLimits(shortest);
+}
+
 DtMonitor::State DtMonitor::state() const {
   const auto value = median();
   if (!value) return State::unknown;
   const double offset = std::abs(*value);
-  return offset > faultSeconds ? State::fault : offset > warningSeconds ? State::warning : State::ok;
+  const auto limit = limits();
+  return offset > limit.faultSeconds ? State::fault
+       : offset > limit.warningSeconds ? State::warning : State::ok;
+}
+
+ClockHealth clockHealth(const DtMonitor& dt, const std::optional<double> ntpOffsetSeconds,
+                        const ClockLimits limits) {
+  if (!ntpOffsetSeconds) {
+    const auto status = dt.status();
+    return {dt.state(), status, QStringLiteral("decodes are ") + status.section(QStringLiteral(" · "), 0, 0)};
+  }
+  const auto median = dt.median();
+  const auto dtText = median
+      ? QStringLiteral("DT %1%2 s").arg(*median >= 0 ? "+" : "").arg(*median, 0, 'f', 2)
+      : QStringLiteral("DT —");
+  const double offset = *ntpOffsetSeconds;  // Positive: the PC clock is behind.
+  const double error = std::abs(offset);
+  const auto clockText = QStringLiteral("PC clock %1 s %2")
+                             .arg(error, 0, 'f', 2).arg(offset > 0 ? "slow" : "fast");
+  if (error > limits.faultSeconds)
+    return {DtMonitor::State::fault, dtText + QStringLiteral(" · %1 — TX blocked, set the clock (NTP)").arg(clockText),
+            clockText + QStringLiteral(" (NTP)")};
+  if (error > limits.warningSeconds)
+    return {DtMonitor::State::warning, dtText + QStringLiteral(" · %1 — set the clock (NTP)").arg(clockText)};
+  // The clock is right, so transmit timing is too: a DT offset is receive
+  // audio delay (or other stations' clocks), worth a note but never a block.
+  if (const auto dtState = dt.state(); dtState == DtMonitor::State::warning || dtState == DtMonitor::State::fault)
+    return {DtMonitor::State::warning, dtText + QStringLiteral(" · clock OK (NTP), likely radio audio delay")};
+  return {DtMonitor::State::ok, dtText + QStringLiteral(" · clock OK")};
 }
 
 QString DtMonitor::status() const {

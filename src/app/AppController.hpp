@@ -12,6 +12,7 @@
 #include "AlertSound.hpp"
 #include "LotwUsers.hpp"
 #include "SuperCheckPartial.hpp"
+#include "NtpClock.hpp"
 #include "OperatingAids.hpp"
 #include "shdigi/core/QsoMessagePlan.hpp"
 #include "shdigi/core/QsoSequencer.hpp"
@@ -124,6 +125,7 @@ class AppController final : public QObject {
   Q_PROPERTY(int wsjtUdpPort READ wsjtUdpPort NOTIFY wsjtUdpSettingsChanged)
   Q_PROPERTY(bool wsjtUdpRemoteTx READ wsjtUdpRemoteTx NOTIFY wsjtUdpSettingsChanged)
   Q_PROPERTY(bool apDecoding READ apDecoding NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(bool ntpClockCheck READ ntpClockCheck NOTIFY operatingSettingsChanged)
   Q_PROPERTY(QVariantMap wsjtHighlights READ wsjtHighlights NOTIFY wsjtHighlightsChanged)
   Q_PROPERTY(DecodeListModel* mainDecodes READ mainDecodes CONSTANT)
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
@@ -258,9 +260,17 @@ class AppController final : public QObject {
   [[nodiscard]] int droppedPackets() const { return droppedPackets_; }
   [[nodiscard]] int decodeBatches() const { return decodeBatches_; }
   [[nodiscard]] int droppedDecodeWindows() const { return droppedDecodeWindows_; }
-  [[nodiscard]] QString clockStatus() const { return dtMonitor_.status(); }
+  [[nodiscard]] QString clockStatus() const { return clockHealth().text; }
   // 0 unknown, 1 ok, 2 warning, 3 fault (TX blocked).
-  [[nodiscard]] int clockState() const { return static_cast<int>(dtMonitor_.state()); }
+  [[nodiscard]] int clockState() const { return static_cast<int>(clockHealth().state); }
+  [[nodiscard]] bool ntpClockCheck() const { return ntpClockCheck_; }
+  // Starts the NTP clock check when enabled (the app does at startup; tests
+  // never reach a time server).
+  void startClockCheck();
+  // Writes QSO sequencing events (status, TX, replies, stops) to
+  // sequence.log in the app's data folder (the app does; tests do not).
+  void enableSequenceLog();
+  [[nodiscard]] QString sequenceLogPath() const { return sequenceLogPath_; }
   [[nodiscard]] QVariantList callers() const;
   [[nodiscard]] int callerPolicy() const { return static_cast<int>(callerPolicy_); }
   [[nodiscard]] int txWatchdogMinutes() const { return txWatchdogMinutes_; }
@@ -336,6 +346,7 @@ class AppController final : public QObject {
   // Lets a Reply from GridTracker/JTAlert start a call, not just select it.
   Q_INVOKABLE void setWsjtUdpRemoteTx(bool allowed);
   Q_INVOKABLE void setApDecoding(bool enabled);
+  Q_INVOKABLE void setNtpClockCheck(bool enabled);
   Q_INVOKABLE void setCallAttempts(int callAttempts);
   Q_INVOKABLE void selectDecode(bool mainReceiver, int row);
   Q_INVOKABLE void clearSelection();
@@ -493,6 +504,13 @@ class AppController final : public QObject {
   void endExchange();
   // In CQ / Auto Reply mode, drops the current station and moves on.
   void abandonExchange(const QString& reason);
+  // A call started by hand that stopped progressing: stop calling, keep the
+  // station selected so Transmit tries again.
+  void giveUpManualCall();
+  // Auto Reply, CQ, or a call started by hand that is sequencing on its own.
+  [[nodiscard]] bool sequenceRunning() const {
+    return autoReply() || callingCq() || qsoSequencer_.automatic() || qsoSequencer_.pausedForOtherQso();
+  }
   // clearSelection() without halting automatic operation.
   void resetSelection();
   void showDecode(bool mainReceiver, int row);
@@ -512,9 +530,17 @@ class AppController final : public QObject {
   void configurePskReporter();
   void noteTxProgress();
   void checkTxWatchdog();
-  [[nodiscard]] bool clockBlocksTx() const { return dtMonitor_.state() == aids::DtMonitor::State::fault; }
+  [[nodiscard]] aids::ClockHealth clockHealth() const;
+  [[nodiscard]] bool clockBlocksTx() const { return clockHealth().state == aids::DtMonitor::State::fault; }
+  NtpClock ntpClock_;
+  bool ntpClockCheck_{true};
+  bool clockCheckStarted_{};
   aids::DtMonitor dtMonitor_;
   QString lastClockStatus_;
+  QString sequenceLogPath_;
+  QString lastLoggedSequence_;
+  QString lastLoggedError_;
+  void logSequenceEvent(const QString& text);
   aids::CallerQueue callerQueue_;
   aids::CallerPolicy callerPolicy_{aids::CallerPolicy::firstIn};
   int txWatchdogMinutes_{6};

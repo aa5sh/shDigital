@@ -48,6 +48,36 @@ std::optional<Path> path(const QString& fromGrid, const QString& toGrid) {
   return Path{kilometres, bearing};
 }
 
+namespace {
+double roomAt(const int hz, const int widthHz, const std::vector<BusySignal>& busy) {
+  double room = widthHz;
+  for (const auto& signal : busy) {
+    const double gap = std::max(signal.lowHz - (hz + widthHz), hz - (signal.lowHz + signal.widthHz));
+    room = std::min(room, std::max(0.0, gap));
+  }
+  return room;
+}
+}  // namespace
+
+std::optional<int> clearTxFrequency(const std::vector<BusySignal>& busy, const int widthHz,
+                                    const int currentHz, const int lowHz, const int highHz,
+                                    const std::function<bool(int)>& allowed) {
+  if (widthHz <= 0 || lowHz > highHz) return std::nullopt;
+  const auto ok = [&](int hz) { return hz >= lowHz && hz <= highHz && (!allowed || allowed(hz)); };
+  if (ok(currentHz) && roomAt(currentHz, widthHz, busy) >= widthHz / 2.0) return currentHz;
+  std::optional<int> best;
+  double bestRoom = -1;
+  for (int hz = lowHz; hz <= highHz; hz += 5) {
+    if (!ok(hz)) continue;
+    const double room = roomAt(hz, widthHz, busy);
+    if (room > bestRoom || (room == bestRoom && std::abs(hz - currentHz) < std::abs(*best - currentHz))) {
+      best = hz;
+      bestRoom = room;
+    }
+  }
+  return best;
+}
+
 ClockLimits clockLimits(const qint64 periodMilliseconds) {
   const double scale = periodMilliseconds > 0 ? std::min(1.0, periodMilliseconds / 15'000.0) : 1.0;
   return {std::max(0.2, 0.5 * scale), std::max(0.5, 2.0 * scale)};

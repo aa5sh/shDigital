@@ -195,6 +195,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   ntpClockCheck_ = settings.value(QStringLiteral("clock/ntpCheck"), true).toBool();
   decodeLog_ = settings.value(QStringLiteral("logging/decodeLog"), true).toBool();
   workNextCaller_ = settings.value(QStringLiteral("operating/workNextCaller"), true).toBool();
+  cqClearFrequency_ = settings.value(QStringLiteral("operating/cqClearFrequency"), true).toBool();
   connect(&ntpClock_, &NtpClock::offsetChanged, this, [this] {
     lastClockStatus_ = clockStatus();
     emit streamHealthChanged();
@@ -794,6 +795,9 @@ void AppController::callCq() {
   }
   haltTx();
   if (!connected() || txPreviewRunning()) return;
+  // Starting CQ on top of another station costs replies: move to a clear
+  // spot first (only when the current one is busy).
+  if (cqClearFrequency_) moveToClearFrequency();
   startCqCycle();
 }
 
@@ -1959,6 +1963,54 @@ void AppController::appendDecodeLog(const QStringList& lines) {
   // Large like WSJT-X's ALL.TXT; one previous file is kept past 100 MB.
   appendLogFile(decodeLogPath_, (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8(),
                 100LL * 1024 * 1024);
+}
+
+void AppController::setCqClearFrequency(const bool enabled) {
+  cqClearFrequency_ = enabled;
+  QSettings().setValue(QStringLiteral("operating/cqClearFrequency"), enabled);
+  emit operatingSettingsChanged();
+}
+
+// Width above the lowest tone: 8 tones of 6.25 Hz (FT8), 4 of 20.8 Hz (FT4),
+// 4 of 41.7 Hz (FT2).
+static int ftxSignalWidthHz(const shdigi::DigitalMode mode) {
+  return mode == shdigi::DigitalMode::ft2 ? 167 : mode == shdigi::DigitalMode::ft4 ? 84 : 50;
+}
+
+std::optional<int> AppController::clearMainTxFrequency() const {
+  const auto mode = mainDecodeMode_;
+  if (mode == shdigi::DigitalMode::rtty) return std::nullopt;
+  const qint64 period = shdigi::slotMilliseconds(mode);
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  // The last four periods: both T/R sequences, as stations in ours would
+  // collide with us and stations in the other with our callers' replies.
+  std::vector<aids::BusySignal> busy;
+  for (int row = 0; row < mainDecodes_.rowCount(); ++row) {
+    const auto selection = mainDecodes_.selectionAt(row);
+    if (!selection || selection->mode == shdigi::DigitalMode::rtty ||
+        selection->slotMilliseconds > now || now - selection->slotMilliseconds > 4 * period ||
+        !std::isfinite(selection->message.frequencyHz))
+      continue;
+    // Stations answering us are ours to keep, not signals to avoid.
+    if (QString::fromStdString(selection->message.call1).compare(stationCallsign_, Qt::CaseInsensitive) == 0 &&
+        !stationCallsign_.isEmpty())
+      continue;
+    busy.push_back({selection->message.frequencyHz, static_cast<double>(ftxSignalWidthHz(selection->mode))});
+  }
+  const int width = ftxSignalWidthHz(mode);
+  return aids::clearTxFrequency(busy, width, mainTxAudioHz_, 300, 2800 - width, [&](int hz) {
+    return !mainFrequencyHz_ || shdigi::amateurEmissionAllowed(mainFrequencyHz_, static_cast<std::uint32_t>(hz), mode);
+  });
+}
+
+void AppController::moveToClearFrequency() {
+  const auto hz = clearMainTxFrequency();
+  if (!hz) return;
+  if (*hz == mainTxAudioHz_) return;
+  const int from = mainTxAudioHz_;
+  setWaterfallFrequency(true, *hz, true);
+  if (mainTxAudioHz_ == *hz)
+    logSequenceEvent(QStringLiteral("note   TX moved from %1 to %2 Hz (clear)").arg(from).arg(*hz));
 }
 
 void AppController::setWorkNextCaller(const bool enabled) {

@@ -128,6 +128,7 @@ class AppController final : public QObject {
   Q_PROPERTY(bool ntpClockCheck READ ntpClockCheck NOTIFY operatingSettingsChanged)
   Q_PROPERTY(bool decodeLog READ decodeLog NOTIFY operatingSettingsChanged)
   Q_PROPERTY(bool workNextCaller READ workNextCaller NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(bool cqClearFrequency READ cqClearFrequency NOTIFY operatingSettingsChanged)
   Q_PROPERTY(QVariantMap wsjtHighlights READ wsjtHighlights NOTIFY wsjtHighlightsChanged)
   Q_PROPERTY(DecodeListModel* mainDecodes READ mainDecodes CONSTANT)
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
@@ -277,6 +278,7 @@ class AppController final : public QObject {
   [[nodiscard]] QString decodeLogPath() const { return decodeLogPath_; }
   [[nodiscard]] bool decodeLog() const { return decodeLog_; }
   [[nodiscard]] bool workNextCaller() const { return workNextCaller_; }
+  [[nodiscard]] bool cqClearFrequency() const { return cqClearFrequency_; }
   // One ALL.TXT line: "261208_001730    14.074 Rx FT8    -12  0.2 1525 CQ K1ABC FN42".
   [[nodiscard]] static QString decodeLogLine(qint64 slotMilliseconds, quint64 dialHz, bool transmit,
                                              shdigi::DigitalMode mode, int snrDb, double deltaTimeSeconds,
@@ -359,6 +361,9 @@ class AppController final : public QObject {
   Q_INVOKABLE void setNtpClockCheck(bool enabled);
   Q_INVOKABLE void setDecodeLog(bool enabled);
   Q_INVOKABLE void setWorkNextCaller(bool enabled);
+  Q_INVOKABLE void setCqClearFrequency(bool enabled);
+  // Moves Main TX to the clearest nearby spot among recent decodes.
+  Q_INVOKABLE void moveToClearFrequency();
   // Shows ALL.TXT and sequence.log in Finder (Explorer on Windows).
   Q_INVOKABLE void openLogFolder() const;
   Q_INVOKABLE void setCallAttempts(int callAttempts);
@@ -561,6 +566,8 @@ class AppController final : public QObject {
   QString decodeLogPath_;
   bool decodeLog_{true};
   bool workNextCaller_{true};
+  bool cqClearFrequency_{true};
+  [[nodiscard]] std::optional<int> clearMainTxFrequency() const;
   void appendDecodeLog(const QStringList& lines);
   static void appendLogFile(const QString& path, const QByteArray& text, qint64 rotateBytes);
   QString lastLoggedSequence_;

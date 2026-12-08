@@ -49,6 +49,26 @@ class OperatingAidsTests final : public QObject {
     monitor.prune(t + 10 * 60'000);
     QCOMPARE(monitor.state(), aids::DtMonitor::State::unknown);
   }
+  void clearTxFrequencyFindsRoom() {
+    using aids::BusySignal;
+    // Current spot already clear (half a width of room): stay.
+    QCOMPARE(aids::clearTxFrequency({{1600, 50}}, 50, 1500, 300, 2750), 1500);
+    QCOMPARE(aids::clearTxFrequency({}, 50, 1500, 300, 2750), 1500);
+    // Someone on our frequency: the nearest spot with a full width of room.
+    QCOMPARE(aids::clearTxFrequency({{1510, 50}}, 50, 1500, 300, 2750), 1410);
+    // Packed from 1300 to 1700: just outside, the closer side.
+    std::vector<BusySignal> packed;
+    for (int hz = 1300; hz <= 1650; hz += 50) packed.push_back({double(hz), 50});
+    QCOMPARE(aids::clearTxFrequency(packed, 50, 1600, 300, 2750), 1750);
+    QCOMPARE(aids::clearTxFrequency(packed, 50, 1350, 300, 2750), 1200);
+    // A narrow gap (30 Hz of room) beats overlap when nothing better is allowed.
+    const std::vector<BusySignal> narrow{{1000, 50}, {1130, 50}};
+    QCOMPARE(aids::clearTxFrequency(narrow, 50, 1040, 1040, 1100), 1065);
+    // Nothing allowed in range.
+    QVERIFY(!aids::clearTxFrequency({}, 50, 1500, 300, 2750, [](int) { return false; }));
+    QCOMPARE(aids::clearTxFrequency({}, 50, 1500, 300, 2750, [](int hz) { return hz >= 2000; }), 2000);
+  }
+
   void clockLimitsFollowPeriod() {
     QCOMPARE(aids::clockLimits(15'000).warningSeconds, 0.5);
     QCOMPARE(aids::clockLimits(15'000).faultSeconds, 2.0);

@@ -1564,6 +1564,7 @@ ApplicationWindow {
             ntpClockCheck.checked = appController.ntpClockCheck
             decodeLogCheck.checked = appController.decodeLog
             workNextCallerCheck.checked = appController.workNextCaller
+            cqClearFrequencyCheck.checked = appController.cqClearFrequency
             lotwUsers.checked = appController.lotwEnabled
             pskReporter.checked = appController.pskReporterEnabled
             distanceMiles.checked = aidSettings.miles
@@ -1583,6 +1584,7 @@ ApplicationWindow {
             appController.setNtpClockCheck(ntpClockCheck.checked)
             appController.setDecodeLog(decodeLogCheck.checked)
             appController.setWorkNextCaller(workNextCallerCheck.checked)
+            appController.setCqClearFrequency(cqClearFrequencyCheck.checked)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
             aidSettings.miles = distanceMiles.checked
@@ -1678,6 +1680,14 @@ ApplicationWindow {
                 ToolTip.visible: hovered
                 ToolTip.text: "When a contact you started by clicking ends, a station that called you "
                               + "during it is answered right away, picked by the Next station rule."
+            }
+            CheckBox {
+                id: cqClearFrequencyCheck
+                objectName: "cqClearFrequencyCheck"
+                text: "Call CQ on a clear frequency (move TX if it is busy)"
+                ToolTip.visible: hovered
+                ToolTip.text: "When you press Call CQ and another station was heard on your TX frequency "
+                              + "in the last minute, TX moves to the nearest clear spot first."
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -2163,6 +2173,18 @@ ApplicationWindow {
                     onActivated: appController.setHoundMode(currentIndex === 1)
                     ToolTip.visible: hovered
                     ToolTip.text: "Conventional FT8 Hound only (no SuperFox). Select FT8, tune the announced dial, then click a fresh Fox decode to call."
+                }
+                Button {
+                    visible: appController.transmitSupported && !appController.houndMode
+                    objectName: "clearTxButton"
+                    Layout.preferredWidth: window.width < 800 ? 58 : 72
+                    Layout.minimumWidth: 0
+                    font.pixelSize: window.width < 800 ? 11 : 13
+                    text: "Clear TX"
+                    enabled: appController.connected && !appController.txPreviewRunning
+                    onClicked: appController.moveToClearFrequency()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Move Main TX to the nearest spot with no stations heard in the last minute"
                 }
                 Button {
                     visible: appController.transmitSupported && !appController.houndMode

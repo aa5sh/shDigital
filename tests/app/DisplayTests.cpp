@@ -3098,6 +3098,36 @@ class DisplayTests : public QObject {
     }
   }
 
+  // Recent decodes on our TX frequency move CQ to a clear spot; stations
+  // answering us and old decodes do not count.
+  void clearTxFrequencyUsesRecentDecodes() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("clear.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.mainTxAudioHz_ = 1500;
+    const qint64 p = 15'000LL;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch() / p * p;
+    auto batch = [&](qint64 slotMs, std::vector<shdigi::DecodedMessage> messages) {
+      shdigi::DecodeBatch b;
+      b.mode = shdigi::DigitalMode::ft8;
+      b.receiver = controller.decodeReceiverId(true);
+      b.slotStartEpochNanoseconds = slotMs * 1'000'000LL;
+      b.messages = std::move(messages);
+      controller.mainDecodes_.append(b);
+    };
+    // Old activity and a caller answering us sit on 1500: still clear.
+    batch(now - 10 * p, {{.text = "CQ K1ABC FN42", .call1 = "CQ", .call2 = "K1ABC", .frequencyHz = 1505}});
+    batch(now - p, {{.text = "AA5SH W1XYZ FN42", .call1 = "AA5SH", .call2 = "W1XYZ", .frequencyHz = 1495}});
+    QCOMPARE(controller.clearMainTxFrequency(), 1500);
+    // A fresh CQ on our frequency: move just clear of it.
+    batch(now - 2 * p, {{.text = "CQ K2DEF FN31", .call1 = "CQ", .call2 = "K2DEF", .frequencyHz = 1520}});
+    QCOMPARE(controller.clearMainTxFrequency(), 1420);
+    controller.moveToClearFrequency();
+    QCOMPARE(controller.mainTxAudioFrequency(), 1420);
+  }
+
   // A call started by hand that stalls (no reply, or the station stays busy)
   // stops after its attempts instead of waiting for the TX watchdog.
   void manualCallGivesUp() {

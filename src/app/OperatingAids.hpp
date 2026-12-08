@@ -7,11 +7,27 @@
 #include <QVariantList>
 
 #include <deque>
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
 
 namespace aids {
+
+// A signal heard recently: lowest tone and width above it.
+struct BusySignal {
+  double lowHz{};
+  double widthHz{};
+};
+
+// The TX audio frequency (lowest tone) with the most room for a signal
+// widthHz wide, searched from lowHz to highHz in 5 Hz steps. Room counts up
+// to one signal width; among equally clear spots the one closest to currentHz
+// wins, so TX moves as little as needed. currentHz is kept when it already
+// has half a signal width of room. Empty when no spot in range is allowed.
+[[nodiscard]] std::optional<int> clearTxFrequency(const std::vector<BusySignal>& busy, int widthHz,
+                                                  int currentHz, int lowHz, int highHz,
+                                                  const std::function<bool(int)>& allowed = {});
 
 // Maidenhead grid (4 or 6 characters) to the centre of the square.
 struct LatLon { double lat{}, lon{}; };

@@ -10,6 +10,7 @@
 #include "CountryDatabase.hpp"
 #include "StationStore.hpp"
 #include "AlertSound.hpp"
+#include "DxCluster.hpp"
 #include "LotwUsers.hpp"
 #include "SuperCheckPartial.hpp"
 #include "NtpClock.hpp"
@@ -74,6 +75,11 @@ class AppController final : public QObject {
   Q_PROPERTY(bool lotwEnabled READ lotwEnabled NOTIFY operatingSettingsChanged)
   Q_PROPERTY(QString lotwStatus READ lotwStatus NOTIFY lotwChanged)
   Q_PROPERTY(bool pskReporterEnabled READ pskReporterEnabled NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(bool dxClusterEnabled READ dxClusterEnabled NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(QString dxClusterHost READ dxClusterHost NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(int dxClusterPort READ dxClusterPort NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(QString dxClusterStatus READ dxClusterStatus NOTIFY dxClusterStatusChanged)
+  Q_PROPERTY(int clusterRevision READ clusterRevision NOTIFY clusterSpotsChanged)
   Q_PROPERTY(QString selectedWorkedNote READ selectedWorkedNote NOTIFY workedNoteChanged)
   Q_PROPERTY(QString stationCallsign READ stationCallsign NOTIFY stationIdentityChanged)
   Q_PROPERTY(QString stationGrid READ stationGrid NOTIFY stationIdentityChanged)
@@ -298,6 +304,12 @@ class AppController final : public QObject {
   [[nodiscard]] bool lotwEnabled() const { return lotwEnabled_; }
   [[nodiscard]] QString lotwStatus() const { return lotw_.status(); }
   [[nodiscard]] bool pskReporterEnabled() const { return pskReporterEnabled_; }
+  [[nodiscard]] bool dxClusterEnabled() const { return dxClusterEnabled_; }
+  [[nodiscard]] QString dxClusterHost() const { return dxClusterHost_; }
+  [[nodiscard]] int dxClusterPort() const { return dxClusterPort_; }
+  [[nodiscard]] QString dxClusterStatus() const { return cluster_.status(); }
+  [[nodiscard]] int clusterRevision() const { return clusterRevision_; }
+  DxCluster& dxCluster() { return cluster_; }
   [[nodiscard]] QString selectedWorkedNote() const;
   // Network downloads deferred until the first frame is on screen.
   void startBackgroundUpdates();
@@ -360,6 +372,14 @@ class AppController final : public QObject {
   Q_INVOKABLE void setMainDecodeMode(const QString& mode);
   Q_INVOKABLE void setSubDecodeMode(const QString& mode);
   Q_INVOKABLE void tuneReceiver(bool mainReceiver, const QString& frequency);
+  // Tune so the signal at RF hz lands where the receiver listens: the CW
+  // pitch, the RTTY centre, or the RX audio offset.
+  Q_INVOKABLE void tuneToRf(bool mainReceiver, double hz);
+  Q_INVOKABLE void setDxCluster(bool enabled, const QString& host, int port);
+  // Cluster spots heard in the last half hour within [lowHz, highHz], as
+  // {hz, label, color, tip} for the band spectrum; colour marks new DXCC
+  // (pink), not yet worked on this band and mode (gold) or worked (grey).
+  Q_INVOKABLE QVariantList clusterSpots(bool mainReceiver, double lowHz, double highHz);
   Q_INVOKABLE void setStationIdentity(const QString& callsign,
                                       const QString& grid);
   Q_INVOKABLE void setWsjtUdpSettings(bool enabled, const QString& host,
@@ -416,6 +436,10 @@ class AppController final : public QObject {
   void logDraftChanged();
   void displayChanged();
   void spectrumReady(bool mainReceiver, const QVariantList& bins);
+  // The radio's own panadapter. info: lowHz, highHz (the sweep), dialHz,
+  // audioLowHz/audioHighHz (RF of the 0-3000 Hz audio display) and listenHz.
+  void panadapterReady(bool mainReceiver, const QVariantMap& info,
+                       const QVariantList& levels);
   void connectionStateChanged();
   void errorTextChanged();
   void radioStateChanged();
@@ -435,6 +459,8 @@ class AppController final : public QObject {
   void wsjtUdpSettingsChanged();
   void wsjtHighlightsChanged();
   void operatingSettingsChanged();
+  void dxClusterStatusChanged();
+  void clusterSpotsChanged();
   void callersChanged();
   void lotwChanged();
   void workedNoteChanged();
@@ -492,6 +518,11 @@ class AppController final : public QObject {
   double livePower_{-1}, liveSwr_{-1};
   std::optional<double> ic705Alc_, ic705Swr_, ic705ForwardPower_;
   qint64 ic705AlcAt_{}, ic705SwrAt_{}, ic705ForwardPowerAt_{};
+  struct AudioToRf { double offsetHz; double sign; };
+  [[nodiscard]] AudioToRf audioToRf(bool main) const;
+  [[nodiscard]] double listenAudioHz(bool main) const;
+  void handlePanadapter(const shdigi::RadioPanadapterFrame& frame);
+  qint64 mainPanadapterAt_{}, subPanadapterAt_{};
   qint64 mainSpectrumAt_{}, subSpectrumAt_{}, mainMeterAt_{}, subMeterAt_{}, txMeterAt_{};
   std::vector<float> mainSpectrumSamples_, subSpectrumSamples_;
   struct PendingDecode {
@@ -603,6 +634,13 @@ class AppController final : public QObject {
   qint64 lastAlertMs_{};
   shdigi::psk::Reporter pskReporter_;
   bool pskReporterEnabled_{};
+  void configureDxCluster();
+  DxCluster cluster_;
+  bool dxClusterEnabled_{};
+  bool backgroundStarted_{};
+  QString dxClusterHost_;
+  int dxClusterPort_{7300};
+  int clusterRevision_{};
   QHash<QString, QString> knownGrids_;
   bool requestedRoutePrepared_{};
   // Auto Reply skips a station it already called until this long has passed.

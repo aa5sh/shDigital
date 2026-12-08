@@ -5,6 +5,7 @@
 
 #include <QRegularExpression>
 #include "WaterfallItem.hpp"
+#include "SpectrumItem.hpp"
 #include "HoundTestSession.hpp"
 #include "../radios/yaesu/FTX1TestEndpoints.hpp"
 #include "shdigi/radios/yaesu/FTX1Session.hpp"
@@ -1438,6 +1439,63 @@ class DisplayTests : public QObject {
     QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
                       area->mapToScene({area->width() * 0.25, area->height() / 2}).toPoint());
     QCOMPARE(controller.mainCw()->pitchCenter(), 0);
+
+    // The radio's own panadapter appears above the audio waterfall.
+    auto* rfFrame = root->findChild<QQuickItem*>("mainRfSpectrum");
+    QVERIFY(rfFrame);
+    QVERIFY(!rfFrame->isVisible());
+    {
+      shdigi::RadioTelemetryUpdate update;
+      update.mainFrequencyHz = 14'030'000;
+      update.mainMode = 3;
+      update.cwPitchHz = 600;
+      emit session->telemetryUpdated(update);
+    }
+    QVariantMap lastInfo;
+    QObject::connect(&controller, &AppController::panadapterReady, &controller,
+                     [&lastInfo](bool, const QVariantMap& info, const QVariantList&) { lastInfo = info; });
+    for (int sweep = 0; sweep < 3; ++sweep) {
+      shdigi::RadioPanadapterFrame pan;
+      pan.lowHz = 14'006'000;
+      pan.highHz = 14'054'000;
+      for (int bin = 0; bin < 1024; ++bin) {
+        const double hz = 14'006'000 + bin * 48'000.0 / 1023;
+        float level = -128.0F + static_cast<float>((bin * 7919) % 5);
+        for (const double signal : {14'021'300.0, 14'030'000.0, 14'032'500.0, 14'047'000.0})
+          if (std::abs(hz - signal) < 60) level = -75.0F;
+        pan.levelsDb.push_back(level);
+      }
+      emit session->panadapterFrame(pan);
+      QTest::qWait(80);
+    }
+    QTRY_VERIFY(rfFrame->isVisible());
+    QCOMPARE(lastInfo.value("dialHz").toDouble(), 14'030'000.0);
+    // CW: the audio display (0-3000 Hz) spans dial - pitch to dial - pitch + 3000.
+    QCOMPARE(lastInfo.value("audioLowHz").toDouble(), 14'029'400.0);
+    QCOMPARE(lastInfo.value("audioHighHz").toDouble(), 14'032'400.0);
+    QCOMPARE(lastInfo.value("listenHz").toDouble(), 14'030'000.0);
+    auto* rfSpectrum = rfFrame->findChild<SpectrumItem*>();
+    QVERIFY(rfSpectrum && rfSpectrum->hasData());
+    QCOMPARE(rfSpectrum->viewLowHz(), 14'006'000.0);
+    QCOMPARE(rfSpectrum->frequencyAt(rfSpectrum->width() / 2), 14'030'000.0);
+    // DX cluster spots inside the view are drawn; ones outside are not.
+    const auto now = QDateTime::currentDateTimeUtc();
+    controller.dxCluster().addSpot({"K1ABC", "W3LPL", "CW 599", 14'021'300.0, now});
+    controller.dxCluster().addSpot({"DL1XYZ", "VE7CC-#", "CW 22 dB", 14'032'500.0, now.addSecs(-300)});
+    controller.dxCluster().addSpot({"JA1ZZZ", "N0AX", "RTTY", 14'080'000.0, now});
+    QTRY_COMPARE(rfSpectrum->spots().size(), 2);
+    const auto drawnSpot = rfSpectrum->spots().front().toMap();
+    QVERIFY(drawnSpot.value("tip").toString().contains("by VE7CC-#")
+            || drawnSpot.value("tip").toString().contains("by W3LPL"));
+    QVERIFY(!drawnSpot.value("color").toString().isEmpty());
+    const double spotX = (14'021'300.0 - rfSpectrum->viewLowHz())
+                         / (rfSpectrum->viewHighHz() - rfSpectrum->viewLowHz()) * rfSpectrum->width();
+    QTRY_COMPARE(rfSpectrum->spotAt(spotX, 6).value("label").toString(), QStringLiteral("K1ABC"));
+    QVERIFY(rfSpectrum->spotAt(rfSpectrum->width() - 2, rfSpectrum->height() - 2).isEmpty());
+    if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT")) {
+      QTest::qWait(100);
+      window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + "rfspectrum.png");
+    }
 
     // Keyed 20 WPM Morse at 700 Hz through the radio audio path.
     const QString message = QStringLiteral("CQ CQ DE AA5SH AA5SH K");
@@ -3498,6 +3556,7 @@ int main(int argc, char** argv) {
   QQuickStyle::setStyle(QStringLiteral("Fusion"));
   qmlRegisterType<WaterfallItem>("ShDigi", 1, 0,
                                  "WaterfallItem");
+  qmlRegisterType<SpectrumItem>("ShDigi", 1, 0, "SpectrumItem");
   DisplayTests tests;
   return QTest::qExec(&tests, argc, argv);
 }

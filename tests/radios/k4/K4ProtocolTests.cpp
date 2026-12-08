@@ -163,5 +163,32 @@ int main() {
           "unterminated CAT command must be rejected");
 
   std::cout << "shdigi_k4_protocol_tests: PASS\n";
+  {
+    // PAN: 27-byte header, receiver at 4, centre int64 LE at 11, span kHz
+    // int32 LE at 19, then one byte per bin with dBm = byte - 162.
+    shdigi::k4::Bytes pan(27 + 1024, 0);
+    pan[0] = 2;
+    pan[4] = 1;
+    const std::uint64_t centre = 14'030'000;
+    for (int i = 0; i < 8; ++i) pan[11 + i] = static_cast<std::uint8_t>(centre >> (8 * i));
+    pan[19] = 48;
+    pan[27] = 62;
+    pan[27 + 1023] = 102;
+    const auto frame = shdigi::k4::SessionProtocol::decodePanadapter(pan);
+    require(frame && !frame->main && frame->lowHz == 14'006'000 &&
+                frame->highHz == 14'054'000 && frame->levelsDb.size() == 1024 &&
+                frame->levelsDb.front() == -100.0F && frame->levelsDb.back() == -60.0F,
+            "K4 PAN must decode receiver, sweep edges and dBm bins");
+    pan[0] = 3;
+    require(!shdigi::k4::SessionProtocol::decodePanadapter(pan),
+            "Only PAN payloads decode as the panadapter");
+    pan[0] = 2;
+    pan[19] = 0;
+    require(!shdigi::k4::SessionProtocol::decodePanadapter(pan),
+            "A PAN payload without a span must be ignored");
+    const auto startup = shdigi::k4::SessionProtocol::startupCommands();
+    require(!startup.empty() && startup.front() == "RDY;",
+            "The K4 streams PAN only after RDY");
+  }
   return EXIT_SUCCESS;
 }

@@ -19,6 +19,7 @@ NetworkSession::NetworkSession(QObject* parent) : RadioEventSource(parent) {
   qRegisterMetaType<RadioConnectionState>();
   qRegisterMetaType<RadioPcmFrame>();
   qRegisterMetaType<RadioTelemetryUpdate>();
+  qRegisterMetaType<RadioPanadapterFrame>();
   connectionTimer_.setSingleShot(true);
   authenticationTimer_.setSingleShot(true);
   retryTimer_.setSingleShot(true);
@@ -482,6 +483,9 @@ void NetworkSession::processPayload(const Bytes& payload) {
       publishTelemetry(text);
       emit catResponse(text);
     }
+  } else if (*type == PayloadType::pan) {
+    if (const auto frame = SessionProtocol::decodePanadapter(payload))
+      emit panadapterFrame(*frame);
   } else if (*type == PayloadType::audio && payload.size() >= 7) {
     const auto arrival = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
     auto decoded = receiveAudioStream_.ingest(payload, arrival);

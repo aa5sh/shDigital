@@ -213,6 +213,14 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   txWatchdogMinutes_ = std::clamp(settings.value(QStringLiteral("qso/txWatchdogMinutes"), 6).toInt(), 0, 60);
   lotwEnabled_ = settings.value(QStringLiteral("aids/lotwUsers"), true).toBool();
   pskReporterEnabled_ = settings.value(QStringLiteral("aids/pskReporter"), false).toBool();
+  dxClusterEnabled_ = settings.value(QStringLiteral("cluster/enabled"), false).toBool();
+  dxClusterHost_ = settings.value(QStringLiteral("cluster/host")).toString();
+  dxClusterPort_ = std::clamp(settings.value(QStringLiteral("cluster/port"), 7300).toInt(), 1, 65535);
+  connect(&cluster_, &DxCluster::statusChanged, this, &AppController::dxClusterStatusChanged);
+  connect(&cluster_, &DxCluster::spotsChanged, this, [this] {
+    ++clusterRevision_;
+    emit clusterSpotsChanged();
+  });
   mainDecodes_.setHomeGrid(stationGrid_);
   subDecodes_.setHomeGrid(stationGrid_);
   configurePskReporter();
@@ -289,6 +297,8 @@ void AppController::bindRadioSession() {
   });
   connect(radioSession_.get(), &shdigi::RadioEventSource::telemetryUpdated,
           this, &AppController::handleTelemetry);
+  connect(radioSession_.get(), &shdigi::RadioEventSource::panadapterFrame,
+          this, &AppController::handlePanadapter);
   connect(radioSession_.get(), &shdigi::RadioEventSource::receiveAudioFrame, this,
           [this](const shdigi::RadioPcmFrame& frame) {
     ++audioPackets_;
@@ -1865,6 +1875,64 @@ void AppController::tuneReceiver(const bool mainReceiver,
   }
 }
 
+AppController::AudioToRf AppController::audioToRf(const bool main) const {
+  // RF of an audio tone a: dial + sign * (a - offset).
+  const auto mode = main ? mainModeValue_ : subModeValue_;
+  if (main && radioRttyMode_.value_or(false) && radioRttyMarkHz_)
+    return {static_cast<double>(*radioRttyMarkHz_),
+            radioRttySpaceAboveMark_.value_or(true) ? -1.0 : 1.0};
+  const double pitch = radioCwPitchHz_.value_or(600);
+  if (mode == 3) return {pitch, 1.0};
+  if (mode == 7) return {pitch, -1.0};
+  if (mode == 1 || mode == 9) return {0.0, -1.0};
+  return {0.0, 1.0};
+}
+
+double AppController::listenAudioHz(const bool main) const {
+  const auto mode = main ? mainTextMode_ : subTextMode_;
+  if (mode == TextMode::rtty) return (main ? mainRtty_ : subRtty_).center();
+  if (mode == TextMode::cw) {
+    // A narrowed decoder window wins; otherwise the radio's sidetone pitch.
+    const auto& cw = main ? mainCw_ : subCw_;
+    if (cw.pitchCenter() > 0) return cw.pitchCenter();
+    return radioCwPitchHz_.value_or(600);
+  }
+  return main ? mainRxAudioHz_ : subRxAudioHz_;
+}
+
+void AppController::handlePanadapter(const shdigi::RadioPanadapterFrame& frame) {
+  if (frame.levelsDb.empty() || frame.highHz <= frame.lowHz) return;
+  if (!frame.main && !subEnabled_) return;
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  auto& at = frame.main ? mainPanadapterAt_ : subPanadapterAt_;
+  if (now - at < 66) return;
+  at = now;
+  const auto dial = static_cast<double>(frame.main ? mainFrequencyHz_ : subFrequencyHz_);
+  const auto map = audioToRf(frame.main);
+  const auto rf = [&](double audio) { return dial + map.sign * (audio - map.offsetHz); };
+  QVariantMap info{{QStringLiteral("lowHz"), static_cast<double>(frame.lowHz)},
+                   {QStringLiteral("highHz"), static_cast<double>(frame.highHz)},
+                   {QStringLiteral("dialHz"), dial}};
+  if (dial > 0) {
+    info.insert(QStringLiteral("audioLowHz"), std::min(rf(0), rf(3000)));
+    info.insert(QStringLiteral("audioHighHz"), std::max(rf(0), rf(3000)));
+    info.insert(QStringLiteral("listenHz"), rf(listenAudioHz(frame.main)));
+  }
+  QVariantList levels;
+  levels.reserve(static_cast<qsizetype>(frame.levelsDb.size()));
+  for (const auto level : frame.levelsDb) levels.append(level);
+  emit panadapterReady(frame.main, info, levels);
+}
+
+void AppController::tuneToRf(const bool mainReceiver, const double hz) {
+  if (!std::isfinite(hz) || hz <= 0) return;
+  const auto map = audioToRf(mainReceiver);
+  const auto dial = hz - map.sign * (listenAudioHz(mainReceiver) - map.offsetHz);
+  // Elecraft and Icom tune in 10 Hz steps comfortably; round to that.
+  const auto rounded = std::llround(dial / 10.0) * 10;
+  tuneReceiver(mainReceiver, QString::number(rounded));
+}
+
 void AppController::setStationIdentity(const QString& callsign,
                                        const QString& grid) {
   const auto normalizedCall = callsign.trimmed().toUpper();
@@ -1880,6 +1948,7 @@ void AppController::setStationIdentity(const QString& callsign,
   mainDecodes_.setHomeGrid(stationGrid_);
   subDecodes_.setHomeGrid(stationGrid_);
   configurePskReporter();
+  configureDxCluster();
   emit stationIdentityChanged();
   rebuildQsoMessagePlan();
 }
@@ -4478,6 +4547,52 @@ void AppController::checkHoundHealth() {
 void AppController::startBackgroundUpdates() {
   countries_.updateIfNeeded();
   if (lotwEnabled_) lotw_.updateIfNeeded();
+  backgroundStarted_ = true;
+  configureDxCluster();
+}
+
+void AppController::configureDxCluster() {
+  // Like the other network services, wait until the window is up.
+  if (!backgroundStarted_) return;
+  cluster_.configure(dxClusterEnabled_, dxClusterHost_, static_cast<quint16>(dxClusterPort_), stationCallsign_);
+}
+
+void AppController::setDxCluster(const bool enabled, const QString& host, const int port) {
+  dxClusterEnabled_ = enabled;
+  dxClusterHost_ = host.trimmed();
+  dxClusterPort_ = std::clamp(port, 1, 65535);
+  QSettings settings;
+  settings.setValue(QStringLiteral("cluster/enabled"), dxClusterEnabled_);
+  settings.setValue(QStringLiteral("cluster/host"), dxClusterHost_);
+  settings.setValue(QStringLiteral("cluster/port"), dxClusterPort_);
+  configureDxCluster();
+  emit operatingSettingsChanged();
+}
+
+QVariantList AppController::clusterSpots(const bool mainReceiver, const double lowHz, const double highHz) {
+  QVariantList result;
+  if (!(highHz > lowHz)) return result;
+  const auto dial = mainReceiver ? mainFrequencyHz_ : subFrequencyHz_;
+  const auto band = StationStore::bandForFrequency(dial);
+  const auto mode = modeName(mainReceiver ? mainDecodeMode_ : subDecodeMode_);
+  const auto now = QDateTime::currentDateTimeUtc();
+  for (const auto& spot : cluster_.spotsBetween(lowHz, highHz, now)) {
+    const auto dxcc = countries_.lookup(spot.call, now.toMSecsSinceEpoch()).value("dxcc").toInt();
+    const bool newDxcc = dxcc > 0 && !band.isEmpty() && !stationStore_.workedDxcc(dxcc, band, mode);
+    const bool worked = !band.isEmpty() && stationStore_.worked(spot.call, band, mode);
+    const auto color = newDxcc ? QStringLiteral("#ff7ad9")
+                       : worked ? QStringLiteral("#7d8896") : QStringLiteral("#ffd166");
+    const auto minutes = std::max<qint64>(0, spot.heard.secsTo(now) / 60);
+    const auto tip = QStringLiteral("%1  %2 kHz  %3 min ago by %4%5")
+                         .arg(spot.call, QString::number(spot.hz / 1000.0, 'f', 1))
+                         .arg(minutes).arg(spot.spotter,
+                              spot.comment.isEmpty() ? QString() : QStringLiteral(" — ") + spot.comment);
+    result.append(QVariantMap{{QStringLiteral("hz"), spot.hz},
+                              {QStringLiteral("label"), spot.call},
+                              {QStringLiteral("color"), color},
+                              {QStringLiteral("tip"), tip}});
+  }
+  return result;
 }
 
 void AppController::setOperatingAids(int callerPolicy, int txWatchdogMinutes,

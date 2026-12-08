@@ -70,6 +70,16 @@ struct RadioTelemetryUpdate {
   std::optional<int> mainDataSubMode;
 };
 
+// One sweep of the radio's own panadapter / band scope, evenly spaced from
+// lowHz to highHz (RF). Levels are in dB on the radio's own scale (dBm for
+// the K4, scope units for Icom); displays range them themselves.
+struct RadioPanadapterFrame {
+  bool main{true};
+  std::uint64_t lowHz{};
+  std::uint64_t highHz{};
+  std::vector<float> levelsDb;
+};
+
 // A model and a connection path are separate identities. USB has no credentials.
 struct RadioConnectionOptions {
   std::string pathId{"network"};

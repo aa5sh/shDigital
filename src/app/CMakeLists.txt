@@ -13,9 +13,11 @@ qt_add_executable(shdigi_app
   DecodeListModel.hpp
   WaterfallItem.cpp
   WaterfallItem.hpp
+  SpectrumItem.cpp
+  SpectrumItem.hpp
   CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp
   SecretStore.cpp SecretStore.hpp OperatingAids.cpp OperatingAids.hpp NtpClock.cpp NtpClock.hpp
-  LotwUsers.cpp LotwUsers.hpp AlertSound.cpp AlertSound.hpp
+  LotwUsers.cpp LotwUsers.hpp DxCluster.cpp DxCluster.hpp AlertSound.cpp AlertSound.hpp
   SuperCheckPartial.cpp SuperCheckPartial.hpp
   CwReceiver.cpp CwReceiver.hpp CwModelAssets.cpp CwModelAssets.hpp
   TextModeReceiver.cpp TextModeReceiver.hpp RttyReceiver.cpp RttyReceiver.hpp

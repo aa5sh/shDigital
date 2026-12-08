@@ -197,6 +197,10 @@ class IC705NetworkSession final : public RadioEventSource,
     // Best effort before sockets close; failure must not recurse through fail().
     if (txKeyMayBeActive_ && channels_[1].ready) sendPtt(false);
     txKeyMayBeActive_ = false;
+    // Stop scope data output so CI-V is quiet for the next controller.
+    if (channels_[1].ready && scopeRequestedAt_ >= 0)
+      query(CivCodec::buildFrame(civAddress_, 0x27, Bytes{0x11, 0x00}), false);
+    scope_.reset(); scopeRequestedAt_ = -1; scopeSeenAt_ = 0;
     startupSequence_.reset(); duplexNegotiated_ = rxRestored_ = false;
     radioIdentity_.clear(); radioName_.clear();
     ++generation_;
@@ -574,6 +578,16 @@ class IC705NetworkSession final : public RadioEventSource,
       if (!query(CivCodec::buildFrame(civAddress_, 0x1a, Bytes{0x05, 0x00, 0x50}), false)) return;
       if (!query(CivCodec::buildFrame(civAddress_, 0x1a, Bytes{0x05, 0x00, 0x51}), false)) return;
     }
+    // Band scope: scope on (27 10 01) and waveform output on (27 11 01),
+    // repeated while no waveform arrives.
+    if (channels_[1].ready && ticks_ % 20 == 10 && !txBusy() &&
+        !pendingFrequency_ && !pendingMode_ && !pendingDataMode_ &&
+        now - scopeSeenAt_ > 3000 &&
+        (scopeRequestedAt_ < 0 || now - scopeRequestedAt_ > 5000)) {
+      scopeRequestedAt_ = now;
+      if (!query(CivCodec::buildFrame(civAddress_, 0x27, Bytes{0x10, 0x01}), false)) return;
+      if (!query(CivCodec::buildFrame(civAddress_, 0x27, Bytes{0x11, 0x01}), false)) return;
+    }
     if (authenticated_ && ticks_ % 600 == 0) sendToken(5);
   }
   void read(Channel& c) {
@@ -709,6 +723,13 @@ class IC705NetworkSession final : public RadioEventSource,
       const auto readbackTime = elapsed_.nsecsElapsed();
       const bool validReadback = txReadback_.accept(*frame, readbackTime, civAddress_);
       if (validReadback) civReadbackSeen_ = true;
+      if (frame->command == 0x27) {
+        if (auto scope = scope_.accept(*frame)) {
+          scopeSeenAt_ = elapsed_.elapsed();
+          emit panadapterFrame(*scope);
+        }
+        continue;
+      }
       RadioTelemetryUpdate update;
       if (publishToneSetting(*frame)) continue;
       if (validReadback && frame->command == 0x14) {
@@ -820,6 +841,8 @@ class IC705NetworkSession final : public RadioEventSource,
   RadioConnectionState state_{RadioConnectionState::disconnected};
   std::string username_, password_;
   CivCodec civCodec_;
+  ScopeAssembler scope_;
+  qint64 scopeRequestedAt_{-1}, scopeSeenAt_{};
   Bytes pendingCapabilities_;
   std::optional<std::uint64_t> pendingFrequency_;
   qint64 tuneDeadline_{};

@@ -20,6 +20,8 @@ class RadioEventSource : public QObject {
   void connected();
   void telemetryUpdated(const shdigi::RadioTelemetryUpdate& update);
   void receiveAudioFrame(const shdigi::RadioPcmFrame& frame);
+  // The radio's own panadapter / band scope, where the radio provides one.
+  void panadapterFrame(const shdigi::RadioPanadapterFrame& frame);
   void failure(const QString& detail);
 };
 
@@ -28,3 +30,4 @@ class RadioEventSource : public QObject {
 Q_DECLARE_METATYPE(shdigi::RadioConnectionState)
 Q_DECLARE_METATYPE(shdigi::RadioPcmFrame)
 Q_DECLARE_METATYPE(shdigi::RadioTelemetryUpdate)
+Q_DECLARE_METATYPE(shdigi::RadioPanadapterFrame)

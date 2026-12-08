@@ -68,6 +68,13 @@ ApplicationWindow {
         property real mainContrast: 1.0
         property real subContrast: 1.0
     }
+    Settings {
+        id: spectrumSettings
+        category: "RadioSpectrum"
+        property bool show: true
+        property real mainZoom: 1.0
+        property real subZoom: 1.0
+    }
     property real receiverFraction: 0.5
     function saveCurrentLayout() {
         appController.saveLayout({ x: x, y: y, width: width, height: height,
@@ -1093,6 +1100,111 @@ ApplicationWindow {
             }
 
             Rectangle {
+                // The radio's own panadapter (K4 PAN, Icom scope): what is
+                // above and below on the band. Click a signal to tune to it.
+                id: rfSpectrumFrame
+                objectName: mainReceiver ? "mainRfSpectrum" : "subRfSpectrum"
+                Layout.fillWidth: true
+                Layout.preferredHeight: spectrumSettings.show ? 120 : 18
+                visible: receiverPane.textMode && rfSpectrum.hasData
+                color: "#07101c"
+                border.color: "#22303f"
+                SpectrumItem {
+                    id: rfSpectrum
+                    anchors.fill: parent
+                    visible: spectrumSettings.show
+                    zoom: mainReceiver ? spectrumSettings.mainZoom : spectrumSettings.subZoom
+                    // DX cluster spots in view; re-read when spots arrive or the view moves.
+                    spots: appController.clusterRevision >= 0 && hasData
+                           ? appController.clusterSpots(mainReceiver, viewLowHz, viewHighHz) : []
+                    onZoomChanged: {
+                        if (mainReceiver) spectrumSettings.mainZoom = zoom
+                        else spectrumSettings.subZoom = zoom
+                    }
+                }
+                Label {
+                    visible: !spectrumSettings.show
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 6
+                    text: "Band spectrum hidden"
+                    color: "#8f9cac"
+                    font.pixelSize: 10
+                }
+                MouseArea {
+                    id: rfSpectrumMouse
+                    anchors.fill: parent
+                    enabled: spectrumSettings.show
+                    hoverEnabled: true
+                    cursorShape: Qt.CrossCursor
+                    readonly property var hoveredSpot: containsMouse ? rfSpectrum.spotAt(mouseX, mouseY) : ({})
+                    onClicked: function(mouse) {
+                        // A spot label tunes to the spotted frequency exactly.
+                        const spot = rfSpectrum.spotAt(mouse.x, mouse.y)
+                        const hz = spot.hz !== undefined ? spot.hz : rfSpectrum.frequencyAt(mouse.x)
+                        if (hz > 0) appController.tuneToRf(mainReceiver, hz)
+                    }
+                    onWheel: function(wheel) {
+                        const step = wheel.angleDelta.y > 0 ? 1.25 : 0.8
+                        rfSpectrum.zoom = Math.max(1, Math.min(rfSpectrum.maxZoom, rfSpectrum.zoom * step))
+                    }
+                    ToolTip.visible: containsMouse
+                    ToolTip.delay: 300
+                    ToolTip.text: hoveredSpot.tip !== undefined ? hoveredSpot.tip + " — click to tune"
+                                  : ((rfSpectrum.viewLowHz + Math.max(0, Math.min(1, mouseX / width))
+                                   * (rfSpectrum.viewHighHz - rfSpectrum.viewLowHz)) / 1e6).toFixed(4) + " MHz — click to tune"
+                                  + (receiverPane.cwMode ? " (signal lands on your pitch)" : " (signal lands on the RTTY centre)")
+                }
+                Row {
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 2
+                    spacing: 0
+                    ToolButton {
+                        visible: spectrumSettings.show
+                        width: 22; height: 18; padding: 0
+                        text: "−"
+                        enabled: rfSpectrum.zoom > 1.01
+                        onClicked: rfSpectrum.zoom = Math.max(1, rfSpectrum.zoom / 2)
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Wider (" + ((rfSpectrum.viewHighHz - rfSpectrum.viewLowHz) / 1000).toFixed(1) + " kHz shown; mouse wheel zooms)"
+                    }
+                    ToolButton {
+                        visible: spectrumSettings.show
+                        width: 22; height: 18; padding: 0
+                        text: "+"
+                        enabled: rfSpectrum.zoom < rfSpectrum.maxZoom - 0.01
+                        onClicked: rfSpectrum.zoom = Math.min(rfSpectrum.maxZoom, rfSpectrum.zoom * 2)
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Narrower"
+                    }
+                    ToolButton {
+                        width: 22; height: 18; padding: 0
+                        text: spectrumSettings.show ? "▴" : "▾"
+                        onClicked: spectrumSettings.show = !spectrumSettings.show
+                        ToolTip.visible: hovered
+                        ToolTip.text: spectrumSettings.show ? "Hide the band spectrum" : "Show the band spectrum"
+                    }
+                }
+                Timer {
+                    // Hide when the radio stops sending its spectrum.
+                    id: rfSpectrumStale
+                    interval: 3000
+                    onTriggered: rfSpectrum.clear()
+                }
+                Connections {
+                    target: appController
+                    function onPanadapterReady(main, info, levels) {
+                        if (main !== receiverPane.mainReceiver) return
+                        rfSpectrum.setFrame(info, levels)
+                        rfSpectrumStale.restart()
+                    }
+                    function onConnectionStateChanged() {
+                        rfSpectrum.clear()
+                    }
+                }
+            }
+
+            Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 56
                 color: "#07101c"
@@ -1570,6 +1682,9 @@ ApplicationWindow {
             roundupExchange.text = appController.roundupExchange
             lotwUsers.checked = appController.lotwEnabled
             pskReporter.checked = appController.pskReporterEnabled
+            clusterEnabled.checked = appController.dxClusterEnabled
+            clusterHost.text = appController.dxClusterHost
+            clusterPort.value = appController.dxClusterPort
             distanceMiles.checked = aidSettings.miles
             alertNewDxcc.checked = aidSettings.alertNewDxcc
             alertNewGrid.checked = aidSettings.alertNewGrid
@@ -1591,6 +1706,7 @@ ApplicationWindow {
             appController.setContest(contestCombo.currentIndex, fieldDayExchange.text, roundupExchange.text)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
+            appController.setDxCluster(clusterEnabled.checked, clusterHost.text, clusterPort.value)
             aidSettings.miles = distanceMiles.checked
             aidSettings.alertNewDxcc = alertNewDxcc.checked
             aidSettings.alertNewGrid = alertNewGrid.checked
@@ -1773,6 +1889,43 @@ ApplicationWindow {
             Label {
                 visible: lotwUsers.checked
                 text: appController.lotwStatus
+                color: "#8f9cac"
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            CheckBox {
+                id: clusterEnabled
+                objectName: "dxClusterCheck"
+                text: "DX cluster spots on the band spectrum"
+                ToolTip.visible: hovered
+                ToolTip.text: "Logs in to a DX cluster node with your callsign and shows the last half hour of "
+                              + "spots on the radio's band spectrum (CW and RTTY). Nothing is posted to the cluster."
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                enabled: clusterEnabled.checked
+                TextField {
+                    id: clusterHost
+                    objectName: "dxClusterHost"
+                    Layout.fillWidth: true
+                    placeholderText: "dxc.example.net (cluster node)"
+                }
+                SpinBox {
+                    id: clusterPort
+                    objectName: "dxClusterPort"
+                    from: 1
+                    to: 65535
+                    value: 7300
+                    editable: true
+                    Layout.preferredWidth: 105
+                    textFromValue: function(value) { return String(value) }
+                    valueFromText: function(text) { return parseInt(text) }
+                }
+            }
+            Label {
+                visible: clusterEnabled.checked
+                text: appController.dxClusterStatus
                 color: "#8f9cac"
                 font.pixelSize: 11
                 wrapMode: Text.Wrap

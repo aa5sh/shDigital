@@ -191,5 +191,51 @@ int main() {
           "TX negotiation must reject malformed radio identity");
 
   std::cout << "shdigi_icom_protocol_tests: PASS\n";
+  {
+    // Scope waveform (27 00): WLAN sends one message; USB splits it in 11.
+    shdigi::icom::ScopeAssembler scope;
+    const auto frequency = CivCodec::encodeFrequency(14'030'000);
+    const auto halfSpan = CivCodec::encodeFrequency(25'000);
+    Bytes wlan{0x00, 0x00, 0x01, 0x01, 0x00};
+    wlan.insert(wlan.end(), frequency.begin(), frequency.end());
+    wlan.insert(wlan.end(), halfSpan.begin(), halfSpan.end());
+    wlan.push_back(0x00);
+    for (int i = 0; i < 475; ++i) wlan.push_back(static_cast<std::uint8_t>(i % 161));
+    const shdigi::icom::CivFrame whole{.destination = 0xe0, .source = 0xa4,
+                                       .command = 0x27, .data = wlan};
+    const auto frame = scope.accept(whole);
+    require(frame && frame->main && frame->lowHz == 14'005'000 &&
+                frame->highHz == 14'055'000 && frame->levelsDb.size() == 475 &&
+                frame->levelsDb[160] == 160.0F,
+            "IC-705 WLAN scope data must decode as one centre-mode sweep");
+
+    const auto low = CivCodec::encodeFrequency(14'000'000);
+    const auto high = CivCodec::encodeFrequency(14'100'000);
+    Bytes first{0x00, 0x00, 0x01, 0x11, 0x01};
+    first.insert(first.end(), low.begin(), low.end());
+    first.insert(first.end(), high.begin(), high.end());
+    first.push_back(0x00);
+    require(!scope.accept({0xe0, 0xa4, 0x27, first}),
+            "The first USB division carries only the header");
+    std::optional<shdigi::RadioPanadapterFrame> assembled;
+    for (int division = 2; division <= 11; ++division) {
+      Bytes part{0x00, 0x00, static_cast<std::uint8_t>(((division / 10) << 4) | (division % 10)), 0x11};
+      part.insert(part.end(), division == 11 ? 25 : 50, 40);
+      assembled = scope.accept({0xe0, 0xa4, 0x27, part});
+      require(division == 11 || !assembled, "A sweep completes only with its last division");
+    }
+    require(assembled && assembled->lowHz == 14'000'000 && assembled->highHz == 14'100'000 &&
+                assembled->levelsDb.size() == 475,
+            "IC-705 USB scope divisions must reassemble into a fixed-mode sweep");
+
+    Bytes outOfRange = wlan;
+    outOfRange[15] = 0x01;
+    outOfRange.resize(16);
+    require(!scope.accept({0xe0, 0xa4, 0x27, outOfRange}),
+            "Out-of-range scope data has no waveform");
+    Bytes skipped{0x00, 0x00, 0x03, 0x11, 40, 40};
+    require(!scope.accept({0xe0, 0xa4, 0x27, skipped}),
+            "A division without its header must be ignored");
+  }
   return EXIT_SUCCESS;
 }

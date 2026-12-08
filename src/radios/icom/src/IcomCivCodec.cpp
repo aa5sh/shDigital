@@ -168,4 +168,56 @@ std::optional<int> CivCodec::decodeMeterValue(
   return value;
 }
 
+void ScopeAssembler::reset() {
+  lowHz_.reset();
+  highHz_.reset();
+  expected_ = next_ = 0;
+  levels_.clear();
+}
+
+std::optional<RadioPanadapterFrame> ScopeAssembler::accept(const CivFrame& frame) {
+  const auto& d = frame.data;
+  if (frame.command != 0x27 || d.size() < 4 || d[0] != 0x00) return std::nullopt;
+  const auto bcd = [](std::uint8_t b) -> int {
+    if ((b >> 4) > 9 || (b & 0x0f) > 9) return -1;
+    return (b >> 4) * 10 + (b & 0x0f);
+  };
+  const int division = bcd(d[2]);
+  const int divisions = bcd(d[3]);
+  if (division < 1 || divisions < 1 || division > divisions) {
+    reset();
+    return std::nullopt;
+  }
+  std::size_t waveform = 4;
+  if (division == 1) {
+    reset();
+    if (d.size() < 16 || d[4] > 1 || d[15] != 0) return std::nullopt;
+    const auto first = CivCodec::decodeFrequency(std::span(d).subspan(5, 5));
+    const auto second = CivCodec::decodeFrequency(std::span(d).subspan(10, 5));
+    if (!first || !second) return std::nullopt;
+    if (d[4] == 0) {
+      if (*second == 0 || *second >= *first) return std::nullopt;
+      lowHz_ = *first - *second;
+      highHz_ = *first + *second;
+    } else {
+      if (*second <= *first) return std::nullopt;
+      lowHz_ = *first;
+      highHz_ = *second;
+    }
+    expected_ = divisions;
+    waveform = 16;
+  } else if (!lowHz_ || division != next_ || divisions != expected_) {
+    reset();
+    return std::nullopt;
+  }
+  for (auto i = waveform; i < d.size(); ++i)
+    levels_.push_back(static_cast<float>(std::min<std::uint8_t>(d[i], 160)));
+  next_ = division + 1;
+  if (division != expected_ || levels_.size() < 16) return std::nullopt;
+  RadioPanadapterFrame result{.main = true, .lowHz = *lowHz_, .highHz = *highHz_,
+                              .levelsDb = std::move(levels_)};
+  reset();
+  return result;
+}
+
 }  // namespace shdigi::icom

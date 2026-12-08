@@ -130,12 +130,14 @@ if(TARGET shdigi_app)
     ../src/app/AppController.cpp ../src/app/AppController.hpp
     ../src/app/DecodeListModel.cpp ../src/app/DecodeListModel.hpp
     ../src/app/WaterfallItem.cpp ../src/app/WaterfallItem.hpp
+    ../src/app/SpectrumItem.cpp ../src/app/SpectrumItem.hpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
     ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp
     ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp
     ../src/app/OperatingAids.cpp ../src/app/OperatingAids.hpp
     ../src/app/NtpClock.cpp ../src/app/NtpClock.hpp
     ../src/app/LotwUsers.cpp ../src/app/LotwUsers.hpp
+    ../src/app/DxCluster.cpp ../src/app/DxCluster.hpp
     ../src/app/SuperCheckPartial.cpp ../src/app/SuperCheckPartial.hpp
     ../src/app/AlertSound.cpp ../src/app/AlertSound.hpp
     ../src/app/CwReceiver.cpp ../src/app/CwReceiver.hpp
@@ -178,6 +180,12 @@ if(TARGET shdigi_app)
   target_include_directories(shdigi_ntp_clock_tests PRIVATE ../src/app)
   target_link_libraries(shdigi_ntp_clock_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test)
   add_test(NAME shdigi_ntp_clock_tests COMMAND shdigi_ntp_clock_tests)
+  # Talks only to a local stand-in cluster node on the loopback interface.
+  add_executable(shdigi_dx_cluster_tests app/DxClusterTests.cpp
+    ../src/app/DxCluster.cpp ../src/app/DxCluster.hpp)
+  target_include_directories(shdigi_dx_cluster_tests PRIVATE ../src/app)
+  target_link_libraries(shdigi_dx_cluster_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+  add_test(NAME shdigi_dx_cluster_tests COMMAND shdigi_dx_cluster_tests)
 endif()
 
 add_executable(shdigi_qso_sequencer_tests core/QsoSequencerTests.cpp)

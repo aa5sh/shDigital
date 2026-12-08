@@ -15,6 +15,20 @@ using namespace shdigi::icom;
 
 #include "IC705TestRadio.hpp"
 
+// The session reports ready on the first receive-audio packet, but it refuses
+// frequency and mode changes until a PTT readback no older than 2.5 s shows the
+// radio receiving. That readback comes from the 500 ms CI-V poll, so on a busy
+// machine a test can reach ready before the first one arrives. Wait for a new
+// receive readback rather than assume one came with the first audio packet.
+static bool waitForReceiveReadback(RadioEventSource* session, int timeoutMs = 5000) {
+  QSignalSpy telemetry(session, &RadioEventSource::telemetryUpdated);
+  return QTest::qWaitFor([&] {
+    return std::any_of(telemetry.begin(), telemetry.end(), [](const auto& event) {
+      return qvariant_cast<RadioTelemetryUpdate>(event[0]).transmitting == false;
+    });
+  }, timeoutMs);
+}
+
 class IC705NetworkSessionTests : public QObject {
   Q_OBJECT
  private slots:
@@ -131,8 +145,9 @@ class IC705NetworkSessionTests : public QObject {
     radio.audioId = 0;
     control->connectNetwork("127.0.0.1", radio.control.localPort(), "testpass");
     QTRY_VERIFY(radio.audioId != 0);
-    radio.sendAudio(65535); QTRY_COMPARE(audio.size(), 3);
-    radio.sendAudio(0); QTRY_COMPARE(audio.size(), 4);
+    // Send both at once: a gap over 250 ms between packets is itself a
+    // discontinuity, and this check is only about sequence wraparound.
+    radio.sendAudio(65535); radio.sendAudio(0); QTRY_COMPARE(audio.size(), 4);
     frame = qvariant_cast<RadioPcmFrame>(audio[3][0]);
     QVERIFY(!frame.discontinuity);
     QCOMPARE(connected.size(), 2);
@@ -154,6 +169,7 @@ class IC705NetworkSessionTests : public QObject {
     QTRY_VERIFY(radio.audioId != 0);
     radio.sendAudio(1);
     QTRY_COMPARE(control->connectionState(), RadioConnectionState::ready);
+    QVERIFY(waitForReceiveReadback(session.get()));
     for (const auto& command : plan.commands) QVERIFY(control->sendGuardedControl(command));
     for (const auto& query : plan.confirmationQueries) QVERIFY(control->sendGuardedControl(query));
     QTRY_COMPARE(radio.lastTune, QByteArray::fromHex("fefea6e0050040070700fd"));
@@ -201,6 +217,7 @@ class IC705NetworkSessionTests : public QObject {
     control->connectNetwork("127.0.0.1", radio.control.localPort(), "password");
     QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
     QTRY_COMPARE(control->connectionState(), RadioConnectionState::ready);
+    QVERIFY(waitForReceiveReadback(session.get()));
     const auto plan = ic705AdapterDescriptor().tuneReceiver("main", 7'074'000);
     for (const auto& command : plan.commands) QVERIFY(control->sendGuardedControl(command));
     for (const auto& query : plan.confirmationQueries) QVERIFY(control->sendGuardedControl(query));
@@ -242,7 +259,7 @@ class IC705NetworkSessionTests : public QObject {
     QTest::qWait(2700);
     for (const auto& command : plan.commands) QVERIFY(!control->sendGuardedControl(command));
     radio.pttReplyValue = 0;
-    QTest::qWait(600);
+    QVERIFY(waitForReceiveReadback(session.get()));
     QVERIFY(control->sendGuardedControl(plan.commands[0]));
     for (const auto& request : radio.civRequests)
       if (quint8(request[4]) == 0x1c)
@@ -279,6 +296,7 @@ class IC705NetworkSessionTests : public QObject {
     control->connectNetwork("127.0.0.1", radio.control.localPort(), "password");
     QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
     QTRY_COMPARE(control->connectionState(), RadioConnectionState::ready);
+    QVERIFY(waitForReceiveReadback(session.get()));
     failWrites = true;
     const auto plan = ic705AdapterDescriptor().tuneReceiver("main", 7'074'000);
     QVERIFY(!control->sendGuardedControl(plan.commands[0]));

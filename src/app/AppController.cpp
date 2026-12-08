@@ -716,7 +716,7 @@ void AppController::stopAutomaticOperation() {
   if (hound_.active()) stopHound("Stopped; click Fox to call again");
   qsoSequencer_.stopAutomatic();
   requestedTxDeadline_ = 0;
-  autoReplyProgressDeadline_ = 0;
+  sequenceProgressDeadline_ = 0;
   cqResumeAtMilliseconds_ = 0;
   autoReplyAttemptedCalls_.clear();
   setOperatingMode(OperatingMode::off);
@@ -794,12 +794,29 @@ void AppController::requestSelectedTransmission() {
 }
 
 void AppController::updateRequestedTransmission() {
-  if (autoReply() && autoReplyProgressDeadline_ &&
-      QDateTime::currentMSecsSinceEpoch() >= autoReplyProgressDeadline_) {
+  if ((autoReply() || callingCq()) && sequenceProgressDeadline_ &&
+      QDateTime::currentMSecsSinceEpoch() >= sequenceProgressDeadline_) {
+    // The partner stopped answering: abandon the contact and go back to
+    // finding the next one instead of waiting on it indefinitely.
+    const auto mode = operatingMode_;
     const auto attempted = autoReplyAttemptedCalls_;
+    const auto target = selectedTarget_;
+    sequenceProgressDeadline_ = 0;
     clearSelection();
-    setOperatingMode(OperatingMode::autoReply);
+    setOperatingMode(mode);
     autoReplyAttemptedCalls_ = attempted;
+    if (!target.isEmpty() && target != QStringLiteral("CQ")) {
+      callerQueue_.remove(target);
+      emit callersChanged();
+      errorText_ = QStringLiteral("No reply from %1; %2.")
+          .arg(target, mode == OperatingMode::callingCq ? QStringLiteral("resuming CQ")
+                                                        : QStringLiteral("looking for the next station"));
+      emit errorTextChanged();
+    }
+    if (mode == OperatingMode::callingCq) {
+      cqResumeAfterSlot_ = 0;
+      cqResumeAtMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+    }
   }
   if (cqResumeAtMilliseconds_ && QDateTime::currentMSecsSinceEpoch() >= cqResumeAtMilliseconds_)
     resumeCqOrWorkCaller();
@@ -3226,16 +3243,17 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   // Discard decode windows overlapping TX before accepting the next RX period.
   if (!qsoSequencer_.noteTransmitCompleted(messageIndex, slotStart)) return;
   pipeline_->reset();
-  if (autoReply() && qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
-      !autoReplyProgressDeadline_) {
+  if ((autoReply() || callingCq()) && messageIndex != shdigi::QsoSequencer::cqMessageIndex &&
+      qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
+      !sequenceProgressDeadline_) {
     const qint64 period = shdigi::slotMilliseconds(selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_);
     // Cover every configured attempt plus its reply period, then one more
     // period so the last reply's decode is processed before giving up.
     // Retries do not extend the wait.
-    autoReplyProgressDeadline_ = slotStart / 1'000'000LL + (2 * maximumCallAttempts_ + 1) * period;
+    sequenceProgressDeadline_ = slotStart / 1'000'000LL + (2 * maximumCallAttempts_ + 1) * period;
   }
   if (qsoSequencer_.state() == shdigi::QsoSequenceState::complete)
-    autoReplyProgressDeadline_ = 0;
+    sequenceProgressDeadline_ = 0;
   if (messageIndex == shdigi::QsoSequencer::cqMessageIndex) { emit qsoMessagePlanChanged(); emit txWorkflowChanged(); return; }
   qsoLogDraft_["ended"] = QDateTime::currentMSecsSinceEpoch();
   emit logDraftChanged();
@@ -3307,7 +3325,7 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
     captureQsoReply(QString::fromStdString(message.text));
     if (const auto response = qsoSequencer_.observeDecode(message.text)) {
       noteTxProgress();
-      if (*response != qsoMessageIndex_) autoReplyProgressDeadline_ = 0;
+      if (*response != qsoMessageIndex_) sequenceProgressDeadline_ = 0;
       if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex) {
         // The sequencer compares base calls; keep the caller's full call
         // (a compound call such as HC1MD/2 needs hashed/type 4 messages).
@@ -3359,6 +3377,17 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
   selectedRxSlotEpochNanoseconds_ = batch.slotStartEpochNanoseconds;
   const auto next = qsoSequencer_.nextAutomaticMessage();
   if (next && *next >= 0 && *next < qsoMessages_.size()) qsoMessageIndex_ = *next;
+  // Progress cleared the deadline; re-arm it now so a reply we never manage
+  // to send (target paused, TX not started) cannot stall the sequence.
+  if ((autoReply() || callingCq()) && !sequenceProgressDeadline_ &&
+      qsoMessageIndex_ != shdigi::QsoSequencer::cqMessageIndex &&
+      qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
+      qsoSequencer_.state() != shdigi::QsoSequenceState::idle) {
+    const qint64 periodMs = slotDuration / 1'000'000LL;
+    // Our reply goes out next period; same window as completeQsoTransmission.
+    sequenceProgressDeadline_ = batch.slotStartEpochNanoseconds / 1'000'000LL +
+        (2 * maximumCallAttempts_ + 2) * periodMs;
+  }
   emit qsoMessagePlanChanged();
   emit onAirSafetyChanged();
   emit txWorkflowChanged();

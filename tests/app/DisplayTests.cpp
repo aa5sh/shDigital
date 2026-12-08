@@ -2371,6 +2371,22 @@ class DisplayTests : public QObject {
     QCOMPARE(controller.selectedTarget(), QString("K1ABC"));
     QCOMPARE(controller.selectedQsoMessage(), QString("K1ABC AA5SH -06"));
     QVERIFY(controller.callers().isEmpty());
+
+    // K1ABC never sends its R-report: the attempt window ends the contact
+    // and CQ resumes rather than waiting forever.
+    controller.waveformTransmission_.reset();
+    const auto txSlot = slot + period;
+    controller.completeQsoTransmission(1, txSlot);
+    QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::waitingForRReport);
+    QCOMPARE(controller.sequenceProgressDeadline_,
+             txSlot / 1'000'000LL + (2 * controller.maximumCallAttempts_ + 1) * (period / 1'000'000LL));
+    controller.sequenceProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() - 1;
+    controller.updateRequestedTransmission();
+    QVERIFY(controller.callingCq());
+    QTRY_VERIFY([&] { controller.updateRequestedTransmission();
+                      return controller.selectedTarget() == QString("CQ"); }());
+    QCOMPARE(controller.qsoMessageIndex_, shdigi::QsoSequencer::cqMessageIndex);
+    QCOMPARE(controller.sequenceProgressDeadline_, 0);
     controller.haltTx();
     controller.disconnectK4();
   }
@@ -2594,11 +2610,11 @@ class DisplayTests : public QObject {
     const auto txSlot = batch.slotStartEpochNanoseconds + period;
     controller.completeQsoTransmission(1, txSlot);
     QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::waitingForRReport);
-    QCOMPARE(controller.autoReplyProgressDeadline_, txSlot / 1'000'000LL + (2 * controller.maximumCallAttempts_ + 1) * (period / 1'000'000LL));
-    controller.autoReplyProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() + 60'000;
+    QCOMPARE(controller.sequenceProgressDeadline_, txSlot / 1'000'000LL + (2 * controller.maximumCallAttempts_ + 1) * (period / 1'000'000LL));
+    controller.sequenceProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() + 60'000;
     controller.updateRequestedTransmission();
     QCOMPARE(controller.selectedTarget(), QString("W1XYZ"));
-    controller.autoReplyProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() - 1;
+    controller.sequenceProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() - 1;
     controller.updateRequestedTransmission();
     QVERIFY(controller.autoReply());
     QVERIFY(!controller.replyListening());

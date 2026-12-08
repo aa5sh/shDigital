@@ -468,7 +468,7 @@ class AppController final : public QObject {
   void setOperatingMode(OperatingMode mode);
   OperatingMode operatingMode_{OperatingMode::off};
   qint64 requestedTxDeadline_{};
-  qint64 autoReplyProgressDeadline_{};
+  qint64 sequenceProgressDeadline_{};
   qint64 cqResumeAtMilliseconds_{};
   std::int64_t cqResumeAfterSlot_{};
   void resumeCqOrWorkCaller();

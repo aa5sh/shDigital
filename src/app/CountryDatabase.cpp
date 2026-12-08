@@ -195,7 +195,7 @@ void CountryDatabase::update() {
   QUrl url("https://cdn.clublog.org/cty.php");
   QUrlQuery query; query.addQueryItem("api", QString::fromLatin1(defaultKey)); url.setQuery(query);
   QNetworkRequest request(url);
-  request.setHeader(QNetworkRequest::UserAgentHeader, "shDigital/0.1 country updater");
+  request.setHeader(QNetworkRequest::UserAgentHeader, "shDigital/" SHDIGI_VERSION " country updater");
   request.setTransferTimeout(30000);
   updating_ = true; status_ = "Downloading Club Log country data…"; emit changed();
   auto* reply = network_.get(request);

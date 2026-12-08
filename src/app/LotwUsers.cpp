@@ -87,7 +87,7 @@ void LotwUsers::update() {
   if (updating_) return;
   updating_ = true;
   QNetworkRequest request(QUrl(QStringLiteral("https://lotw.arrl.org/lotw-user-activity.csv")));
-  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("shDigital LoTW user list"));
+  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("shDigital/" SHDIGI_VERSION " LoTW user list"));
   auto* reply = network_->get(request);
   connect(reply, &QNetworkReply::finished, this, [this, reply] {
     reply->deleteLater();

@@ -10,6 +10,8 @@ set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# One version for the app, its network user agents and the bundle plists.
+add_compile_definitions(SHDIGI_VERSION="${PROJECT_VERSION}")
 
 option(SHDIGI_BUILD_APP "Build the Qt Quick application" OFF)
 option(SHDIGI_BUILD_TESTS "Build tests" ON)

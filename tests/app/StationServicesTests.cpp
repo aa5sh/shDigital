@@ -382,5 +382,12 @@ class StationServicesTests : public QObject {
     QVERIFY(!StationStore::qsoAdif(elsewhere).contains("<QTH:"));
   }
 };
-QTEST_GUILESS_MAIN(StationServicesTests)
+int main(int argc, char** argv) {
+  // Never read or write the real keychain, even when run outside ctest.
+  qputenv("SHDIGI_SECRET_STORE", "memory");
+  QCoreApplication app(argc, argv);
+  StationServicesTests tests;
+  QTEST_SET_MAIN_SOURCE_PATH
+  return QTest::qExec(&tests, argc, argv);
+}
 #include "StationServicesTests.moc"

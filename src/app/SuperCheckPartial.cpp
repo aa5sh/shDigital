@@ -75,7 +75,7 @@ void SuperCheckPartial::update() {
   if (updating_ || qEnvironmentVariableIsSet("SHDIGI_NO_DOWNLOADS")) return;
   updating_ = true;
   QNetworkRequest request(QUrl(QStringLiteral("https://www.supercheckpartial.com/MASTER.SCP")));
-  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("shDigital SCP"));
+  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("shDigital/" SHDIGI_VERSION " SCP"));
   auto* reply = network_->get(request);
   connect(reply, &QNetworkReply::finished, this, [this, reply] {
     reply->deleteLater();

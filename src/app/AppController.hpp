@@ -27,6 +27,7 @@
 #include "shdigi/radios/k4/K4TxAudioPacketizer.hpp"
 
 #include <QObject>
+#include <QHash>
 #include <QStringList>
 #include <QVariantList>
 #include <QTimer>
@@ -463,7 +464,23 @@ class AppController final : public QObject {
   bool ensureTargetAvailable();
   void requestSelectedTransmission();
   void updateRequestedTransmission();
+  // Ends CQ / Auto Reply / auto-sequencing and forgets tried stations.
   void stopAutomaticOperation();
+  // Stops RF and returns to receive; leaves automatic operation running.
+  void stopTransmitting();
+  // cancelTxPreview() without ending automatic operation.
+  void abortTxPreview();
+  void clearExchangeTimers();
+  // Ends the current contact but keeps CQ / Auto Reply mode, so it can
+  // move straight on to another station.
+  void endExchange();
+  // In CQ / Auto Reply mode, drops the current station and moves on.
+  void abandonExchange(const QString& reason);
+  // clearSelection() without halting automatic operation.
+  void resetSelection();
+  void showDecode(bool mainReceiver, int row);
+  [[nodiscard]] bool recentlyAttempted(const QString& call) const;
+  void noteAttempted(const QString& call);
   enum class OperatingMode { off, callingCq, autoReply };
   void setOperatingMode(OperatingMode mode);
   OperatingMode operatingMode_{OperatingMode::off};
@@ -494,7 +511,11 @@ class AppController final : public QObject {
   bool pskReporterEnabled_{};
   QHash<QString, QString> knownGrids_;
   bool requestedRoutePrepared_{};
-  QStringList autoReplyAttemptedCalls_;
+  // Auto Reply skips a station it already called until this long has passed.
+  static constexpr qint64 autoReplyRetryAfterMilliseconds = 30 * 60 * 1000;
+  // Watchdog for Auto Reply when the setting is 0 (off).
+  static constexpr int autoReplyWatchdogMinutes = 6;
+  QHash<QString, qint64> autoReplyAttemptedCalls_;  // call -> last attempt (ms)
   void resetSessionData();
   void bindRadioSession();
   void loadAudioFrequencies();

@@ -714,12 +714,47 @@ void AppController::setOperatingMode(OperatingMode mode) {
 
 void AppController::stopAutomaticOperation() {
   if (hound_.active()) stopHound("Stopped; click Fox to call again");
+  clearExchangeTimers();
+  autoReplyAttemptedCalls_.clear();
+  setOperatingMode(OperatingMode::off);
+}
+
+void AppController::clearExchangeTimers() {
   qsoSequencer_.stopAutomatic();
   requestedTxDeadline_ = 0;
   sequenceProgressDeadline_ = 0;
   cqResumeAtMilliseconds_ = 0;
-  autoReplyAttemptedCalls_.clear();
-  setOperatingMode(OperatingMode::off);
+  cqResumeAfterSlot_ = 0;
+}
+
+void AppController::endExchange() {
+  clearExchangeTimers();
+  stopTransmitting();
+}
+
+void AppController::abandonExchange(const QString& reason) {
+  const auto target = selectedTarget_;
+  endExchange();
+  resetSelection();
+  if (!target.isEmpty() && target != QStringLiteral("CQ")) {
+    callerQueue_.remove(target);
+    emit callersChanged();
+  }
+  errorText_ = reason + (callingCq() ? QStringLiteral("; resuming CQ.")
+                                     : QStringLiteral("; looking for the next station."));
+  emit errorTextChanged();
+  // Resumed on the next poll, once a cancelled transmission has restored RX.
+  if (callingCq()) cqResumeAtMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+}
+
+bool AppController::recentlyAttempted(const QString& call) const {
+  const auto attempt = autoReplyAttemptedCalls_.constFind(call);
+  return attempt != autoReplyAttemptedCalls_.cend() &&
+      QDateTime::currentMSecsSinceEpoch() - *attempt < autoReplyRetryAfterMilliseconds;
+}
+
+void AppController::noteAttempted(const QString& call) {
+  autoReplyAttemptedCalls_.insert(call, QDateTime::currentMSecsSinceEpoch());
 }
 
 void AppController::callCq() {
@@ -761,11 +796,8 @@ void AppController::activateDecode(bool mainReceiver, int row) {
   if (!textModeTransmitBlock(mainReceiver).isEmpty()) return;
   if (houndMode_) { activateHoundDecode(mainReceiver, row); return; }
   if (!(mainReceiver ? mainDecodes_ : subDecodes_).selectionAt(row)) return;
-  const auto mode = operatingMode_;
-  const auto attempted = autoReplyAttemptedCalls_;
-  selectDecode(mainReceiver, row);
-  setOperatingMode(mode);
-  autoReplyAttemptedCalls_ = attempted;
+  endExchange();  // A new target keeps CQ / Auto Reply running.
+  showDecode(mainReceiver, row);
   requestSelectedTransmission();
 }
 
@@ -773,8 +805,10 @@ bool AppController::ensureTargetAvailable() {
   if (houndMode_) return hound_.active() && houndTx_.has_value();
   if (qsoMessageIndex_ == shdigi::QsoSequencer::cqMessageIndex ||
       (!qsoSequencer_.pausedForOtherQso() && !targetBusy(selectedMainReceiver_, selectedTarget_))) return true;
+  const auto reason = QStringLiteral("Not calling %1: station is working someone else").arg(selectedTarget_);
+  if (autoReply() || callingCq()) { abandonExchange(reason); return false; }
   stopAutomaticOperation();
-  errorText_ = QStringLiteral("Not calling %1: station is working someone else.").arg(selectedTarget_);
+  errorText_ = reason + QLatin1Char('.');
   emit errorTextChanged();
   return false;
 }
@@ -798,25 +832,7 @@ void AppController::updateRequestedTransmission() {
       QDateTime::currentMSecsSinceEpoch() >= sequenceProgressDeadline_) {
     // The partner stopped answering: abandon the contact and go back to
     // finding the next one instead of waiting on it indefinitely.
-    const auto mode = operatingMode_;
-    const auto attempted = autoReplyAttemptedCalls_;
-    const auto target = selectedTarget_;
-    sequenceProgressDeadline_ = 0;
-    clearSelection();
-    setOperatingMode(mode);
-    autoReplyAttemptedCalls_ = attempted;
-    if (!target.isEmpty() && target != QStringLiteral("CQ")) {
-      callerQueue_.remove(target);
-      emit callersChanged();
-      errorText_ = QStringLiteral("No reply from %1; %2.")
-          .arg(target, mode == OperatingMode::callingCq ? QStringLiteral("resuming CQ")
-                                                        : QStringLiteral("looking for the next station"));
-      emit errorTextChanged();
-    }
-    if (mode == OperatingMode::callingCq) {
-      cqResumeAfterSlot_ = 0;
-      cqResumeAtMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
-    }
+    abandonExchange(QStringLiteral("No reply from %1").arg(selectedTarget_));
   }
   if (cqResumeAtMilliseconds_ && QDateTime::currentMSecsSinceEpoch() >= cqResumeAtMilliseconds_)
     resumeCqOrWorkCaller();
@@ -836,16 +852,11 @@ void AppController::updateRequestedTransmission() {
     }
     if (!onAirCanConfirm()) {
       if (!requestedRoutePrepared_) {
-        const auto mode = operatingMode_;
-        const auto attempted = autoReplyAttemptedCalls_;
-        const auto deadline = requestedTxDeadline_;
+        // Prepare from receive, keeping the pending request and its mode.
         const bool preparingHound = houndMode_ && hound_.active();
         if (preparingHound) prepareOnAirRoute();
-        else prepareOnAir();
+        else if (transmitSupported()) { stopTransmitting(); prepareOnAirRoute(); }
         if (preparingHound && !hound_.active()) return;
-        setOperatingMode(mode);
-        autoReplyAttemptedCalls_ = attempted;
-        requestedTxDeadline_ = deadline;
         requestedRoutePrepared_ = true;
       }
       return;
@@ -1863,11 +1874,16 @@ void AppController::setCallAttempts(const int callAttempts) {
 }
 
 void AppController::selectDecode(const bool mainReceiver, const int row) {
+  if (!(mainReceiver ? mainDecodes_ : subDecodes_).selectionAt(row)) return;
+  haltTx();
+  showDecode(mainReceiver, row);
+}
+
+void AppController::showDecode(const bool mainReceiver, const int row) {
   const auto selected = mainReceiver ? mainDecodes_.selectionAt(row)
                                      : subDecodes_.selectionAt(row);
   if (!selected) return;
-  haltTx();
-  if (txPreviewRunning()) cancelTxPreview();
+  if (txPreviewRunning()) abortTxPreview();
   mainDecodes_.setSelectedRow(mainReceiver ? row : -1);
   subDecodes_.setSelectedRow(mainReceiver ? -1 : row);
   selectStation(mainReceiver, *selected);
@@ -1914,7 +1930,11 @@ void AppController::selectStation(bool mainReceiver, const DecodeListModel::Sele
 
 void AppController::clearSelection() {
   haltTx();
-  if (txPreviewRunning()) cancelTxPreview();
+  resetSelection();
+}
+
+void AppController::resetSelection() {
+  if (txPreviewRunning()) abortTxPreview();
   mainDecodes_.setSelectedRow(-1);
   subDecodes_.setSelectedRow(-1);
   decodeSelected_ = false;
@@ -2386,16 +2406,20 @@ void AppController::toggleTxSafetyArm() {
 }
 
 void AppController::haltTx() {
+  stopAutomaticOperation();
+  stopTransmitting();
+}
+
+void AppController::stopTransmitting() {
   cwTx_.stop();
   rttyAfskQueue_.clear();
   rttyKeyerTx_.stop();
-  if (waveformTransmission_) cancelTxPreview();
-  stopAutomaticOperation();
+  if (waveformTransmission_) abortTxPreview();
   emit qsoMessagePlanChanged();
   emit txWorkflowChanged();
   const bool calibrationWasRunning = autoCalibrationRunning_;
   autoCalibrationRunning_ = false;
-  if (txPreviewGuarded_ && txPreviewRunning()) cancelTxPreview();
+  if (txPreviewGuarded_ && txPreviewRunning()) abortTxPreview();
   restoreBenchPower();
   if (txSafety_.state() == shdigi::TxSafetyState::disarmed) {
     if (calibrationWasRunning) emit txWorkflowChanged();
@@ -2506,6 +2530,10 @@ void AppController::updateRouteTest() {
 
 void AppController::cancelTxPreview() {
   stopAutomaticOperation();
+  abortTxPreview();
+}
+
+void AppController::abortTxPreview() {
   emit qsoMessagePlanChanged();
   emit txWorkflowChanged();
   if (waveformTransmission_) {
@@ -3285,8 +3313,10 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
   if ((txPreviewRunning() || requestedTxDeadline_) &&
       batch.slotStartEpochNanoseconds > qsoSequencer_.lastTransmitSlot() &&
       targetBusy(selectedMainReceiver_, selectedTarget_, &batch)) {
+    const auto reason = QStringLiteral("TX stopped: %1 is working someone else").arg(selectedTarget_);
+    if (autoReply() || callingCq()) { abandonExchange(reason); return; }
     haltTx();
-    errorText_ = QStringLiteral("TX stopped: %1 is working someone else.").arg(selectedTarget_);
+    errorText_ = reason + QLatin1Char('.');
     emit errorTextChanged();
     return;
   }
@@ -3431,16 +3461,19 @@ void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
   if (const auto caller = callerQueue_.best(
           callerPolicy_, batch.slotStartEpochNanoseconds / 1'000'000LL - 2 * shdigi::slotMilliseconds(batch.mode));
       caller && shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) {
-    auto attempted = autoReplyAttemptedCalls_;
-    if (!attempted.contains(caller->call)) attempted.push_back(caller->call);
+    noteAttempted(caller->call);
     workCaller(*caller);
-    autoReplyAttemptedCalls_ = attempted;
     return;
   }
   const auto utcDate = QDateTime::currentDateTimeUtc().date();
   const auto band = StationStore::bandForFrequency(mainFrequencyHz_);
   const auto mode = modeName(batch.mode);
-  const shdigi::DecodedMessage* strongest = nullptr;
+  // Callers are ranked by the caller policy; CQs arrive together, so "first
+  // to call" falls back to strongest, and "new DXCC first" ranks those ahead.
+  const bool dxccFirst = callerPolicy_ == aids::CallerPolicy::newDxccFirst;
+  const auto slotMs = batch.slotStartEpochNanoseconds / 1'000'000LL;
+  const shdigi::DecodedMessage* best = nullptr;
+  bool bestNewDxcc = false;
   for (const auto& message : batch.messages) {
     const auto text = QString::fromStdString(message.text).trimmed().toUpper();
     const auto words = text.split(' ', Qt::SkipEmptyParts);
@@ -3450,26 +3483,32 @@ void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
     if (!std::isfinite(message.frequencyHz) || message.frequencyHz < 200 || message.frequencyHz > 3000 ||
         !shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) continue;
     if (!available || target == stationCallsign_ ||
-        autoReplyAttemptedCalls_.contains(target) || targetBusy(true, target, &batch) ||
+        recentlyAttempted(target) || targetBusy(true, target, &batch) ||
         stationStore_.workedOnUtcDate(target, band, mode, utcDate) ||
         !std::isfinite(message.estimatedSnrDb)) continue;
     const auto plan = shdigi::buildQsoMessagePlan(
         {stationCallsign_.toStdString(), stationGrid_.toStdString()}, target.toStdString(), message.estimatedSnrDb);
     if (plan.empty() || !shdigi::ftx::encodeMessage(batch.mode, plan.front().text).succeeded()) continue;
-    if (!strongest || message.estimatedSnrDb > strongest->estimatedSnrDb) strongest = &message;
+    bool newDxcc = false;
+    if (dxccFirst) {
+      const auto dxcc = countries_.lookup(target, slotMs).value("dxcc").toInt();
+      newDxcc = dxcc > 0 && !band.isEmpty() && !stationStore_.workedDxcc(dxcc, band, mode);
+    }
+    if (best && (newDxcc != bestNewDxcc ? !newDxcc
+                                        : message.estimatedSnrDb <= best->estimatedSnrDb)) continue;
+    best = &message;
+    bestNewDxcc = newDxcc;
   }
-  if (!strongest) return;
-  auto attempted = autoReplyAttemptedCalls_;
-  attempted.push_back(targetCall(*strongest));
-  haltTx();
+  if (!best) return;
+  noteAttempted(targetCall(*best));
+  endExchange();
   mainDecodes_.setSelectedRow(-1);
   subDecodes_.setSelectedRow(-1);
-  selectStation(true, {batch.slotStartEpochNanoseconds / 1'000'000LL, *strongest});
+  selectStation(true, {slotMs, *best});
   // Auto Reply starts a new contact, including after a station's signoff.
   qsoMessageIndex_ = 1;
   qsoSequencer_.selectMessage(1);
-  setOperatingMode(OperatingMode::autoReply);
-  autoReplyAttemptedCalls_ = attempted;
+  emit qsoMessagePlanChanged();
   requestSelectedTransmission();
 }
 
@@ -4001,9 +4040,6 @@ void AppController::setOperatingAids(int callerPolicy, int txWatchdogMinutes,
 }
 
 void AppController::configurePskReporter() {
-#ifndef SHDIGI_VERSION
-#define SHDIGI_VERSION "dev"
-#endif
   const bool valid = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8,
       QStringLiteral("CQ %1 %2").arg(stationCallsign_, stationGrid_.left(4)).toStdString()).succeeded();
   pskReporter_.configure(pskReporterEnabled_ && valid && aids::validGrid(stationGrid_),
@@ -4092,17 +4128,15 @@ void AppController::workCaller(const QString& call) {
 }
 
 void AppController::workCaller(const aids::Caller& caller) {
-  const auto mode = operatingMode_;
   callerQueue_.remove(caller.call);
   emit callersChanged();
-  haltTx();
-  if (txPreviewRunning()) cancelTxPreview();
+  endExchange();  // CQ / Auto Reply carries on with this caller.
+  if (txPreviewRunning()) abortTxPreview();
   mainDecodes_.setSelectedRow(-1);
   subDecodes_.setSelectedRow(-1);
   selectStation(true, {caller.slotMilliseconds, caller.message});
   // Resending RR73 to a partner already logged must not log it twice.
   if (caller.repeatSignoff && caller.workedToday) qsoLogSaved_ = true;
-  setOperatingMode(mode);
   requestSelectedTransmission();
 }
 
@@ -4129,11 +4163,14 @@ void AppController::checkTxWatchdog() {
   if (!active) { lastTxProgressMs_ = 0; return; }
   const auto now = QDateTime::currentMSecsSinceEpoch();
   if (!lastTxProgressMs_) { lastTxProgressMs_ = now; return; }
-  if (txWatchdogMinutes_ <= 0 || now - lastTxProgressMs_ < txWatchdogMinutes_ * 60'000LL) return;
+  // Auto Reply starts contacts on its own, so it always has a watchdog.
+  const int limitMinutes = txWatchdogMinutes_ > 0 ? txWatchdogMinutes_
+                                                  : (autoReply() ? autoReplyWatchdogMinutes : 0);
+  if (limitMinutes <= 0 || now - lastTxProgressMs_ < limitMinutes * 60'000LL) return;
   lastTxProgressMs_ = 0;
   haltTx();
   errorText_ = QStringLiteral("TX watchdog: stopped after %1 min without a reply. Start again when ready.")
-                   .arg(txWatchdogMinutes_);
+                   .arg(limitMinutes);
   emit errorTextChanged();
 }
 

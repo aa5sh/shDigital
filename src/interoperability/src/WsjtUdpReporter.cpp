@@ -28,7 +28,7 @@ void UdpReporter::configure(const bool enabled, const QString& host,
 }
 
 void UdpReporter::sendHeartbeat() {
-  send(heartbeat(id_, QStringLiteral("0.1.0")));
+  send(heartbeat(id_, QStringLiteral(SHDIGI_VERSION)));
 }
 
 void UdpReporter::sendStatus(const StatusMessage& message) {

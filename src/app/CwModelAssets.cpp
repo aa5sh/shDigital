@@ -106,7 +106,7 @@ void CwModelAssets::next() {
   QNetworkRequest request{QUrl(asset.url)};
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                        QNetworkRequest::NoLessSafeRedirectPolicy);
-  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("shDigital"));
+  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("shDigital/" SHDIGI_VERSION));
   reply_ = network_->get(request);
   connect(reply_, &QNetworkReply::readyRead, this, [this] {
     if (!reply_ || !part_) return;

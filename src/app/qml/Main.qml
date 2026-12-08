@@ -1621,7 +1621,7 @@ ApplicationWindow {
             Label { text: "Operating aids"; color: "#65c7e8"; font.bold: true; Layout.topMargin: 6 }
             RowLayout {
                 Layout.fillWidth: true
-                Label { text: "Next caller when CQing"; Layout.fillWidth: true; color: "#aeb9c6" }
+                Label { text: "Next station (CQ callers / Auto Reply)"; Layout.fillWidth: true; color: "#aeb9c6" }
                 ComboBox {
                     id: callerPolicy
                     objectName: "callerPolicyCombo"
@@ -1631,7 +1631,7 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Label { text: "TX watchdog (minutes, 0 = off)"; Layout.fillWidth: true; color: "#aeb9c6" }
+                Label { text: "TX watchdog (minutes, 0 = off; Auto Reply uses 6)"; Layout.fillWidth: true; color: "#aeb9c6" }
                 SpinBox {
                     id: txWatchdog
                     from: 0

@@ -21,7 +21,6 @@ qt_add_executable(shdigi_app
   TextModeReceiver.cpp TextModeReceiver.hpp RttyReceiver.cpp RttyReceiver.hpp
   CwTransmitter.cpp CwTransmitter.hpp KeyboardOperator.cpp KeyboardOperator.hpp
   RttyKeyerTransmitter.cpp RttyKeyerTransmitter.hpp)
-target_compile_definitions(shdigi_app PRIVATE SHDIGI_VERSION="${PROJECT_VERSION}")
 qt_add_qml_module(shdigi_app
   URI ShDigi
   VERSION 1.0

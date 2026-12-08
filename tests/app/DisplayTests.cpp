@@ -2318,6 +2318,22 @@ class DisplayTests : public QObject {
     controller.checkTxWatchdog();
     QVERIFY(!controller.callingCq());
     QVERIFY(controller.errorText().startsWith("TX watchdog: stopped after 1 min"));
+    // Off (0) still leaves Auto Reply with its own watchdog.
+    controller.setOperatingAids(0, 0, false, false);
+    controller.setOperatingMode(AppController::OperatingMode::callingCq);
+    controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() - 3'600'000;
+    controller.checkTxWatchdog();
+    QVERIFY(controller.callingCq());
+    controller.setOperatingMode(AppController::OperatingMode::autoReply);
+    controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() -
+        (AppController::autoReplyWatchdogMinutes * 60'000LL - 1'000);
+    controller.checkTxWatchdog();
+    QVERIFY(controller.autoReply());
+    controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() -
+        (AppController::autoReplyWatchdogMinutes * 60'000LL + 1'000);
+    controller.checkTxWatchdog();
+    QVERIFY(!controller.autoReply());
+    QVERIFY(controller.errorText().startsWith("TX watchdog: stopped after 6 min"));
 
     // Calls to us are queued with their details; R-reports are not new callers.
     batch.messages = {{.text = "AA5SH W2XYZ FN20", .call2 = "W2XYZ", .grid = "FN20", .estimatedSnrDb = -8},
@@ -2622,6 +2638,18 @@ class DisplayTests : public QObject {
     controller.processAutoReplyBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("K1ABC")); // Timed-out W1XYZ is skipped.
     QVERIFY(controller.waveformTransmission_);
+    // A station tried earlier is called again once the retry window passes.
+    QVERIFY(controller.recentlyAttempted("W1XYZ"));
+    controller.autoReplyAttemptedCalls_["W1XYZ"] -= AppController::autoReplyRetryAfterMilliseconds;
+    QVERIFY(!controller.recentlyAttempted("W1XYZ"));
+    // Fresh activity showing K1ABC busy drops it but keeps Auto Reply going.
+    auto busyTarget = batch;
+    busyTarget.messages = {{.text = "W9XYZ K1ABC R-07", .call2 = "K1ABC"}};
+    controller.processQsoReceiveBatch(busyTarget);
+    QVERIFY(controller.autoReply());
+    QVERIFY(!controller.decodeSelected_);
+    QVERIFY(controller.errorText().contains("looking for the next station"));
+    QTRY_VERIFY(!controller.txPreviewRunning());
     controller.haltTx();
     controller.processAutoReplyBatch(batch);
     QVERIFY(!controller.autoReply());
@@ -2648,6 +2676,30 @@ class DisplayTests : public QObject {
     controller.haltTx();
     QVERIFY(!controller.autoReply());
     controller.waveformTransmission_.reset();
+
+    // "New DXCC first" answers a weaker CQ from a country not yet worked.
+    QVERIFY(controller.stationStore()->saveQso({{"call", "W9OLD"}, {"mode", mode}, {"dxcc", 291},
+        {"frequencyHz", static_cast<qulonglong>(controller.mainFrequencyHz_ + 1500)},
+        {"started", QDateTime::currentMSecsSinceEpoch()}}));
+    auto dxBatch = calledBatch;
+    dxBatch.slotStartEpochNanoseconds =
+        (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / period - 1) * period;
+    dxBatch.messages = {{.text = "CQ K8NEW EN80", .call1 = "CQ", .call2 = "K8NEW", .grid = "EN80",
+                         .frequencyHz = 1600, .estimatedSnrDb = 10},
+                        {.text = "CQ JA1XYZ PM95", .call1 = "CQ", .call2 = "JA1XYZ", .grid = "PM95",
+                         .frequencyHz = 1800, .estimatedSnrDb = -18}};
+    controller.toggleAutoReply();
+    controller.processAutoReplyBatch(dxBatch);
+    QCOMPARE(controller.selectedTarget(), QString("K8NEW"));  // Strongest by default.
+    controller.haltTx();
+    controller.waveformTransmission_.reset();
+    controller.setOperatingAids(2, controller.txWatchdogMinutes_, false, false);
+    controller.toggleAutoReply();
+    controller.processAutoReplyBatch(dxBatch);
+    QCOMPARE(controller.selectedTarget(), QString("JA1XYZ"));
+    controller.haltTx();
+    controller.waveformTransmission_.reset();
+    controller.setOperatingAids(0, controller.txWatchdogMinutes_, false, false);
 
     controller.mainDecodes_.append(batch);
     controller.activateDecode(true, 0);
@@ -2964,6 +3016,8 @@ class DisplayTests : public QObject {
 int main(int argc, char** argv) {
   // No Super Check Partial download from the tests.
   qputenv("SHDIGI_NO_DOWNLOADS", "1");
+  // Never read or write the real keychain, even when run outside ctest.
+  qputenv("SHDIGI_SECRET_STORE", "memory");
   QGuiApplication app(argc, argv);
   QGuiApplication::setOrganizationName("shDigitalTests");
   QGuiApplication::setApplicationName("DisplayTests");

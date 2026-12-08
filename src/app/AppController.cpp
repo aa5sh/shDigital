@@ -76,6 +76,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   subDecodeMode_ = digitalMode(savedSubMode());
   pipeline_->setMainMode(mainDecodeMode_);
   pipeline_->setSubMode(subDecodeMode_);
+  installApProviders();
   applyTextMode(true, textModeFor(savedMainMode()));
   applyTextMode(false, textModeFor(savedSubMode()));
   auto lookup = [this](const QString& call, qint64 utc) { return countries_.lookup(call, utc).value("country").toString(); };
@@ -184,6 +185,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
                                 QStringLiteral("127.0.0.1")).toString();
   wsjtUdpPort_ = settings.value(QStringLiteral("wsjtUdp/port"), 2237).toInt();
   wsjtUdpRemoteTx_ = settings.value(QStringLiteral("wsjtUdp/remoteTx"), false).toBool();
+  apDecoding_ = settings.value(QStringLiteral("decoder/apDecoding"), true).toBool();
   maximumCallAttempts_ = std::clamp(
       settings.value(QStringLiteral("qso/callAttempts"), 3).toInt(), 1, 10);
   callerPolicy_ = static_cast<aids::CallerPolicy>(
@@ -1875,6 +1877,52 @@ void AppController::setWsjtUdpRemoteTx(const bool allowed) {
   wsjtUdpRemoteTx_ = allowed;
   QSettings().setValue(QStringLiteral("wsjtUdp/remoteTx"), allowed);
   emit wsjtUdpSettingsChanged();
+}
+
+void AppController::setApDecoding(const bool enabled) {
+  apDecoding_ = enabled;
+  QSettings().setValue(QStringLiteral("decoder/apDecoding"), enabled);
+  emit operatingSettingsChanged();
+}
+
+void AppController::installApProviders() {
+  for (const bool main : {true, false})
+    pipeline_->setApHypothesisProvider(main, [this, main](const shdigi::DigitalMode mode) {
+      return apHypotheses(main, mode);
+    });
+}
+
+std::vector<shdigi::ApHypothesis> AppController::apHypotheses(
+    const bool mainReceiver, const shdigi::DigitalMode mode) const {
+  std::vector<shdigi::ApHypothesis> hypotheses;
+  // Only while this receiver is in use for a CQ or an exchange (Hound has its
+  // own message forms), and only with a call that fits a standard message.
+  if (!apDecoding_ || !decodeSelected_ || selectedMainReceiver_ != mainReceiver ||
+      houndMode_ || stationCallsign_.isEmpty())
+    return hypotheses;
+  const auto standard = [&](const QString& text) -> std::vector<std::uint8_t> {
+    auto encoded = shdigi::ftx::encodeMessage(mode, text.toStdString());
+    const auto& bits = encoded.payload;
+    if (!encoded.succeeded() || bits.size() != 77 || bits[74] || bits[75] || !bits[76]) return {};
+    return std::move(encoded.payload);  // i3 = 1: call1, call2, report.
+  };
+  const auto myCall = stationCallsign_.trimmed().toUpper();
+  // A reply from the partner: both calls known, near the partner's frequency.
+  const auto target = selectedTarget_.trimmed().toUpper();
+  if (!qsoSequencer_.targetCall().empty() && !target.isEmpty() && target != QStringLiteral("CQ")) {
+    const auto payload = standard(myCall + ' ' + target + QStringLiteral(" RRR"));
+    const int partnerHz = mainReceiver ? mainRxAudioHz_ : subRxAudioHz_;
+    if (!payload.empty())
+      hypotheses.push_back(partnerHz > 0
+          ? shdigi::makeApHypothesis(payload, shdigi::ApFields::call1AndCall2,
+                                     static_cast<float>(partnerHz) - 50.0F,
+                                     static_cast<float>(partnerHz) + 50.0F)
+          : shdigi::makeApHypothesis(payload, shdigi::ApFields::call1AndCall2));
+  }
+  // Anyone answering us, anywhere in the passband.
+  if (const auto payload = standard(myCall + QStringLiteral(" K1ABC RRR")); !payload.empty())
+    hypotheses.push_back(shdigi::makeApHypothesis(payload, shdigi::ApFields::call1));
+  return hypotheses;
 }
 
 void AppController::handleWsjtMessage(const shdigi::wsjt::InboundMessage& message) {
@@ -3760,6 +3808,7 @@ bool AppController::activateRadioProfile(const QString& id) {
   subDecodeMode_ = digitalMode(savedSubMode());
   pipeline_ = std::make_unique<shdigi::K4DualDecodePipeline>(decoder_,
       decodeReceiverId(true), decodeReceiverId(false), mainDecodeMode_, subDecodeMode_);
+  installApProviders();
   subEnabled_ = supportsSubReceiver() && profileLayout().value("subEnabled", true).toBool();
   pipeline_->setSubEnabled(subEnabled_);
   // The new pipeline decodes FT8/FT4/FT2; text modes start over with the new

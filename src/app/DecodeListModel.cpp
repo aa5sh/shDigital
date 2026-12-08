@@ -41,6 +41,7 @@ QVariant DecodeListModel::data(const QModelIndex& index, const int role) const {
     case NewDxccRole: return row.worked.newDxcc;
     case SourceRowRole: return index.row();
     case TransmittedRole: return row.transmitted;
+    case ApDecodedRole: return message.apDecoded();
     case AvailableRole: {
       if (row.transmitted) return false;
       static const QRegularExpression endings(QStringLiteral("(?:^|\\s)(?:RR73|73)$"));
@@ -93,7 +94,8 @@ QHash<int, QByteArray> DecodeListModel::roleNames() const {
           {BearingRole, "bearing"},
           {LotwRole, "lotwUser"},
           {BandRole, "band"},
-          {TransmittedRole, "transmitted"}};
+          {TransmittedRole, "transmitted"},
+          {ApDecodedRole, "apDecoded"}};
 }
 
 DecodeListModel::WorkedStatus DecodeListModel::workedFor(const Row& row) const {

@@ -56,10 +56,25 @@ DecodeBatch NativeDecoder::decode(const DecodeRequest& request) const {
   config.minimum_frequency_hz = request.minimumFrequencyHz;
   config.maximum_frequency_hz = request.maximumFrequencyHz;
 
+  std::vector<ShDigiApHypothesis> hypotheses;
+  hypotheses.reserve(request.apHypotheses.size());
+  for (const auto& source : request.apHypotheses) {
+    ShDigiApHypothesis hypothesis{};
+    hypothesis.struct_size = sizeof(hypothesis);
+    hypothesis.abi_version = SHDIGI_DECODER_ABI_VERSION;
+    std::copy(source.payload.begin(), source.payload.end(), hypothesis.payload);
+    std::copy(source.known.begin(), source.known.end(), hypothesis.known);
+    hypothesis.minimum_frequency_hz = source.minimumFrequencyHz;
+    hypothesis.maximum_frequency_hz = source.maximumFrequencyHz;
+    hypothesis.maximum_hard_errors = source.maximumHardErrors;
+    hypotheses.push_back(hypothesis);
+  }
   std::vector<ShDigiWindowDecodeResult> nativeResults(request.maximumResults);
   std::uint32_t written = 0;
-  batch.status = shdigi_decoder_decode_window_f32(
+  batch.status = shdigi_decoder_decode_window_ap_f32(
       request.samples.data(), request.samples.size(), &config,
+      hypotheses.empty() ? nullptr : hypotheses.data(), hypotheses.size(),
+      sizeof(ShDigiApHypothesis),
       nativeResults.data(), nativeResults.size(),
       sizeof(ShDigiWindowDecodeResult), &written, &batch.candidatesExamined);
   if (batch.status < 0) {
@@ -80,6 +95,7 @@ DecodeBatch NativeDecoder::decode(const DecodeRequest& request) const {
                               .estimatedSnrDb = result.estimated_snr_db,
                               .syncScore = result.sync_score,
                               .flags = result.flags,
+                              .correctedBits = result.corrected_bits,
                               .reportDb = result.report_db,
                               .messageType = result.message_type, .subtype = result.subtype,
                               .hash1 = result.hash1, .hash2 = result.hash2,

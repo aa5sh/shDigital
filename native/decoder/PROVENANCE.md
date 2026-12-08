@@ -327,3 +327,31 @@ additional fallback only for candidates still undecoded. A same-binary paired
 66-window replay added 32 messages, 29 present in the WSJT-X reference log,
 with no losses. No Fortran source is embedded or compiled into
 ShDigiDecoderCore.
+
+A priori (AP) decoding adds an optional second attempt for candidates that
+fail regular decoding, using caller-supplied message hypotheses (for example
+this station's callsign and the current QSO partner's). The concept of
+decoding with already-known message bits is described in the QEX paper cited
+above; the C implementation, its ABI (`ShDigiApHypothesis`,
+`shdigi_decoder_decode_window_ap_f32`) and its acceptance rules were written
+for shDigital, and no WSJT-X AP source is embedded or compiled. For each
+hypothesis whose frequency window contains the candidate, the known payload
+bits (whitened for FT4/FT2) are set to a log-likelihood just above the largest
+magnitude in that candidate's metric set, and belief propagation alone is run;
+ordered-statistics search is never applied to AP input. A result is accepted
+only when the CRC is valid, every pinned bit survived, the message unpacks,
+and the codeword differs from the received hard decisions in at most 38 of
+174 bits. Results carry `SHDIGI_MESSAGE_AP_DECODED`.
+
+The 38-bit limit was chosen with `shdigi_ap_calibration` (tests/decoder):
+synthetic FT8 replies at 1 dB SNR steps in Gaussian noise, 20 trials each,
+with partner (both calls, ±25 Hz) and own-call hypotheses. Regular decoding
+recovered 15/20 at -20 dB, 1/20 at -21 dB and 0/20 at -22 dB; with AP the
+counts were 19/20, 18/20 and 4/20, about 1 dB of added sensitivity. True AP
+decodes showed 23 to 45 hard errors (one of 43 above 38). With the limit
+removed, 300 noise-only windows and the 100 signal windows produced no false
+AP decode; the limit remains as a margin against strong signals carrying
+different bits. FT4 (±25 Hz partner window, same trials) gained less, about
+0.5 dB: regular decoding recovered 12/20 at -14 dB, 6/20 at -15 dB and 0/20 at
+-16 dB; with AP, 15/20, 9/20 and 2/20. FT4 AP decodes showed 18 to 30 hard
+errors, and again no false AP decode appeared in 300 noise-only windows.

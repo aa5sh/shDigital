@@ -1360,6 +1360,7 @@ ApplicationWindow {
                     required property int bearing
                     required property bool lotwUser
                     required property bool transmitted
+                    required property bool apDecoded
                     width: decodeList.width
                     height: 23
                     property string ruleColor: transmitted ? "" : window.highlightColor(messageText)
@@ -1395,6 +1396,13 @@ ApplicationWindow {
                             color: transmitted ? "#111111" : "#f1f5f9"
                         }
                         Label {
+                            visible: apDecoded
+                            text: "AP"
+                            color: "#e8b765"
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                        Label {
                             visible: lotwUser
                             text: "L"
                             color: "#7fd8a0"
@@ -1424,6 +1432,7 @@ ApplicationWindow {
                     ToolTip.text: transmitted ? "Sent by this station" : countryName + (resolvedGrid.length ? " · " + resolvedGrid : "")
                                   + (distanceKm >= 0 ? " · " + window.formatDistance(distanceKm) + " at " + bearing + "°" : "")
                                   + (lotwUser ? " · LoTW user" : "")
+                                  + (apDecoded ? " · Decoded with QSO context (AP)" : "")
                                   + (workedToday ? " · Worked today (UTC), same band/mode" : "")
                                   + (newDxcc ? " · New DXCC on band/mode" : newGrid ? " · New grid on band/mode"
                                      : newCall ? " · New callsign on band/mode" : "")
@@ -1551,6 +1560,7 @@ ApplicationWindow {
             callAttempts.value = appController.callAttempts
             callerPolicy.currentIndex = appController.callerPolicy
             txWatchdog.value = appController.txWatchdogMinutes
+            apDecoding.checked = appController.apDecoding
             lotwUsers.checked = appController.lotwEnabled
             pskReporter.checked = appController.pskReporterEnabled
             distanceMiles.checked = aidSettings.miles
@@ -1566,6 +1576,7 @@ ApplicationWindow {
                                              udpPort.value)
             appController.setWsjtUdpRemoteTx(udpRemoteTx.checked)
             appController.setCallAttempts(callAttempts.value)
+            appController.setApDecoding(apDecoding.checked)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
             aidSettings.miles = distanceMiles.checked
@@ -1665,6 +1676,14 @@ ApplicationWindow {
                     editable: true
                     Layout.preferredWidth: 105
                 }
+            }
+            CheckBox {
+                id: apDecoding
+                objectName: "apDecodingCheck"
+                text: "AP decoding (dig out weak replies to my calls)"
+                ToolTip.visible: hovered
+                ToolTip.text: "While calling or CQing, also tries decoding with the known callsigns "
+                              + "filled in. Decodes found this way are marked AP."
             }
             CheckBox { id: distanceMiles; text: "Show distances in miles" }
             CheckBox { id: lotwUsers; text: "Mark LoTW users (weekly ARRL list)" }

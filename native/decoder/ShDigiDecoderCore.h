@@ -159,7 +159,9 @@ typedef enum ShDigiDecodedMessageFlags {
   SHDIGI_MESSAGE_SYNC8_FALLBACK = 1u << 15,
   SHDIGI_MESSAGE_WSJT_FT8_SUBTRACTION = 1u << 16,
   SHDIGI_MESSAGE_WSJT_FT8_RESIDUAL = 1u << 17,
-  SHDIGI_MESSAGE_BP_CANDIDATE_FALLBACK = 1u << 18
+  SHDIGI_MESSAGE_BP_CANDIDATE_FALLBACK = 1u << 18,
+  /* Decoded with a priori (expected) payload bits; see ShDigiApHypothesis. */
+  SHDIGI_MESSAGE_AP_DECODED = 1u << 19
 } ShDigiDecodedMessageFlags;
 
 typedef enum ShDigiWindowDecodeOptions {
@@ -381,6 +383,50 @@ SHDIGI_DECODER_API int32_t shdigi_decoder_decode_window_f32(
     uint32_t *results_written,
     uint32_t *candidates_examined);
 
+/*
+ * A priori (AP) decoding. A hypothesis supplies payload bits the caller
+ * already expects, for example "MYCALL DXCALL ..." during a contact. After
+ * the normal attempt on a candidate fails, those codeword bits are pinned to
+ * a strong log-likelihood and belief propagation is run again. A result is
+ * kept only when its CRC is valid, every pinned bit survived, the message
+ * unpacks, and its hard-decision disagreements with the received soft bits
+ * stay within maximum_hard_errors.
+ *
+ * payload holds the 77 unscrambled payload bits (0/1) in transmitted order;
+ * known marks the bits to pin. The FT4/FT2 whitening is applied internally.
+ * A candidate is tried only when its center frequency lies in
+ * [minimum_frequency_hz, maximum_frequency_hz]; 0 and 0 accept any.
+ */
+typedef struct ShDigiApHypothesis {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint8_t payload[77];
+  uint8_t known[77];
+  uint8_t reserved0[2];
+  float minimum_frequency_hz;
+  float maximum_frequency_hz;
+  /* 0 selects the built-in default. */
+  uint32_t maximum_hard_errors;
+  uint32_t reserved[4];
+} ShDigiApHypothesis;
+
+/*
+ * shdigi_decoder_decode_window_f32 with AP hypotheses for candidates the
+ * normal decoder could not decode. hypothesis_count == 0 behaves exactly
+ * like shdigi_decoder_decode_window_f32.
+ */
+SHDIGI_DECODER_API int32_t shdigi_decoder_decode_window_ap_f32(
+    const float *samples,
+    size_t sample_count,
+    const ShDigiWindowDecodeConfig *config,
+    const ShDigiApHypothesis *hypotheses,
+    size_t hypothesis_count,
+    size_t hypothesis_stride_bytes,
+    ShDigiWindowDecodeResult *results,
+    size_t result_capacity,
+    size_t result_stride_bytes,
+    uint32_t *results_written,
+    uint32_t *candidates_examined);
 SHDIGI_DECODER_API const char *shdigi_decoder_status_string(int32_t status);
 
 #ifdef __cplusplus

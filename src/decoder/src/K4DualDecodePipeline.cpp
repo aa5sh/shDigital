@@ -41,6 +41,11 @@ K4DualPipelineResult K4DualDecodePipeline::ingest(
   return result;
 }
 
+void K4DualDecodePipeline::setApHypothesisProvider(const bool mainReceiver,
+                                                   ApHypothesisProvider provider) {
+  (mainReceiver ? main_ : sub_).setApHypothesisProvider(std::move(provider));
+}
+
 void K4DualDecodePipeline::setSubEnabled(bool enabled) {
   subEnabled_ = enabled;
   sub_.reset();

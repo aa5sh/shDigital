@@ -13,6 +13,8 @@ namespace shdigi::ftx {
 struct EncodedMessage {
   std::string normalizedMessage;
   std::vector<std::uint8_t> tones;
+  // The 77 payload bits before FT4 whitening, CRC and parity.
+  std::vector<std::uint8_t> payload;
   std::string error;
 
   [[nodiscard]] bool succeeded() const { return error.empty(); }

@@ -3,11 +3,42 @@
 
 #include "shdigi/core/TxRoute.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace shdigi {
+
+// A priori decoding: payload bits already expected (e.g. "MYCALL DXCALL ...").
+struct ApHypothesis {
+  std::array<std::uint8_t, 77> payload{};
+  std::array<std::uint8_t, 77> known{};
+  // Center-frequency window for candidates; 0 and 0 accept any.
+  float minimumFrequencyHz{0.0F};
+  float maximumFrequencyHz{0.0F};
+  std::uint32_t maximumHardErrors{0};  // 0: decoder default.
+};
+
+// Which standard-message fields (i3 = 1/2 layout) a hypothesis pins.
+enum class ApFields { call1, call1AndCall2 };
+
+// Builds a hypothesis from the 77 payload bits of a template message such as
+// "AA5SH K1ABC RRR": pins call1 (with its /R bit), optionally call2, and i3.
+[[nodiscard]] inline ApHypothesis makeApHypothesis(
+    const std::vector<std::uint8_t>& payload, const ApFields fields,
+    const float minimumFrequencyHz = 0.0F, const float maximumFrequencyHz = 0.0F) {
+  ApHypothesis hypothesis;
+  if (payload.size() != 77) return hypothesis;
+  std::copy(payload.begin(), payload.end(), hypothesis.payload.begin());
+  const std::size_t pinnedCalls = fields == ApFields::call1 ? 29 : 58;
+  for (std::size_t bit = 0; bit < pinnedCalls; ++bit) hypothesis.known[bit] = 1;
+  for (std::size_t bit = 74; bit < 77; ++bit) hypothesis.known[bit] = 1;
+  hypothesis.minimumFrequencyHz = minimumFrequencyHz;
+  hypothesis.maximumFrequencyHz = maximumFrequencyHz;
+  return hypothesis;
+}
 
 struct DecodeRequest {
   ReceiverId receiver;
@@ -18,6 +49,7 @@ struct DecodeRequest {
   float minimumFrequencyHz{200.0F};
   float maximumFrequencyHz{3000.0F};
   std::uint32_t maximumResults{64};
+  std::vector<ApHypothesis> apHypotheses;
 };
 
 struct DecodedMessage {
@@ -31,6 +63,8 @@ struct DecodedMessage {
   float estimatedSnrDb{0.0F};
   float syncScore{0.0F};
   std::uint32_t flags{0};
+  std::uint32_t correctedBits{0};  // For AP decodes: hard errors vs received bits.
+  [[nodiscard]] bool apDecoded() const noexcept { return (flags & (1U << 19)) != 0; }
   std::int32_t reportDb{0};
   std::uint32_t messageType{1}, subtype{}, hash1{}, hash2{};
   float baseFrequencyHz{};

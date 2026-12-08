@@ -41,7 +41,8 @@ class DecodeListModel final : public QAbstractListModel {
     BearingRole,
     LotwRole,
     BandRole,
-    TransmittedRole
+    TransmittedRole,
+    ApDecodedRole
   };
 
   struct Selection {

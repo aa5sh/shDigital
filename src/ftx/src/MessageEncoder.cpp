@@ -375,10 +375,12 @@ EncodedMessage encodeMessage(const DigitalMode mode,
   }
   if (!packStandard77(result.normalizedMessage, packed, result.error) &&
       !packNonstandard77(result.normalizedMessage, packed, result.error)) return result;
+  result.payload = packed;
   result.tones = makeTones(mode, codeword(std::move(packed),
                                           isFt4Family(mode)));
   if (result.tones.size() != (isFt4Family(mode) ? 103U : 79U)) {
     result.tones.clear();
+    result.payload.clear();
     result.error = "Native tone generation failed.";
   }
   return result;

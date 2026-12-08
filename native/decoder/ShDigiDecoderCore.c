@@ -4104,16 +4104,19 @@ static int shdigi_unpack_exchange15(
   return 1;
 }
 
+/* FT4/FT2 payload whitening (published protocol constant). */
+static const uint8_t shdigi_ft4_whitening[77] = {
+    0,1,0,0,1,0,1,0,0,1,0,1,1,1,1,0,1,0,0,0,1,0,
+    0,1,1,0,1,1,0,1,0,0,1,0,1,1,0,0,0,0,1,0,0,0,
+    1,0,1,0,0,1,1,1,1,0,0,1,0,1,0,1,0,1,0,1,1,0,
+    1,1,1,1,1,0,0,0,1,0,1};
+
 int32_t shdigi_decoder_unpack_message(
     int32_t mode,
     const uint8_t *message_bits,
     size_t message_bit_count,
     ShDigiDecodedMessage *result) {
-  static const uint8_t ft4_whitening[77] = {
-      0,1,0,0,1,0,1,0,0,1,0,1,1,1,1,0,1,0,0,0,1,0,
-      0,1,1,0,1,1,0,1,0,0,1,0,1,1,0,0,0,0,1,0,0,0,
-      1,0,1,0,0,1,1,1,1,0,0,1,0,1,0,1,0,1,0,1,1,0,
-      1,1,1,1,1,0,0,0,1,0,1};
+  const uint8_t *const ft4_whitening = shdigi_ft4_whitening;
   uint8_t payload[77];
   uint32_t c28a;
   uint32_t c28b;
@@ -5267,10 +5270,184 @@ static void shdigi_cancel_decoded_ft8_signal(
   }
 }
 
-int32_t shdigi_decoder_decode_window_f32(
+/* Default bound on hard-decision disagreements between an AP decode and the
+   received soft bits, counted over all 174 codeword bits. Pure noise gives
+   about half (87); see PROVENANCE.md for how this was chosen. */
+#define SHDIGI_AP_DEFAULT_MAX_HARD_ERRORS 38u
+#define SHDIGI_AP_MAX_METRIC_SETS 5u
+
+/* Tries each applicable AP hypothesis on one candidate the normal decoder
+   failed. Belief propagation only: the deep searches are what produce
+   CRC-valid noise, and pinned bits make them far more willing to. */
+static int32_t shdigi_decode_candidate_ap(
     const float *samples,
     size_t sample_count,
     const ShDigiWindowDecodeConfig *config,
+    const ShDigiSignalCandidate *candidate,
+    ShDigiFT8DownsampleContext *ft8_context,
+    const ShDigiApHypothesis *hypotheses,
+    size_t hypothesis_count,
+    size_t hypothesis_stride_bytes,
+    ShDigiLDPCResult *ldpc,
+    ShDigiDecodedMessage *message,
+    uint8_t recovered_codeword[174],
+    uint32_t *refined_frame_start_sample,
+    float *refined_base_frequency_hz) {
+  float metrics[SHDIGI_AP_MAX_METRIC_SETS][174];
+  float pinned[174];
+  uint8_t message_bits[91];
+  uint32_t set_count = 0u;
+  uint32_t set;
+  size_t index;
+  int any_applicable = 0;
+  const uint32_t maximum_iterations =
+      config->maximum_ldpc_iterations == 0u ||
+          config->maximum_ldpc_iterations > 30u
+      ? 30u
+      : config->maximum_ldpc_iterations;
+
+  for (index = 0u; index < hypothesis_count; ++index) {
+    const ShDigiApHypothesis *hypothesis = (const ShDigiApHypothesis *)(
+        (const uint8_t *)hypotheses + index * hypothesis_stride_bytes);
+    if ((hypothesis->minimum_frequency_hz == 0.0f &&
+         hypothesis->maximum_frequency_hz == 0.0f) ||
+        (candidate->center_frequency_hz >= hypothesis->minimum_frequency_hz &&
+         candidate->center_frequency_hz <= hypothesis->maximum_frequency_hz)) {
+      any_applicable = 1;
+      break;
+    }
+  }
+  if (!any_applicable) {
+    return SHDIGI_DECODER_LDPC_FAILED;
+  }
+
+  *refined_frame_start_sample = candidate->frame_start_sample;
+  *refined_base_frequency_hz = candidate->base_frequency_hz;
+  if (config->mode == SHDIGI_DECODER_MODE_FT8 && ft8_context != NULL) {
+    if (shdigi_ft8_downsampled_metrics(
+            ft8_context,
+            candidate->frame_start_sample,
+            candidate->base_frequency_hz,
+            0,
+            metrics,
+            refined_frame_start_sample,
+            refined_base_frequency_hz) == SHDIGI_DECODER_OK) {
+      set_count = 5u;
+    }
+  }
+  if (set_count == 0u) {
+    ShDigiDecoderConfig demodulator;
+    float likelihoods[87u * 8u];
+    uint32_t data_symbols = 0u;
+    uint32_t tone_count = 0u;
+    uint32_t bit_count = 0u;
+    if (shdigi_decoder_default_config(config->mode, &demodulator) !=
+        SHDIGI_DECODER_OK) {
+      return SHDIGI_DECODER_LDPC_FAILED;
+    }
+    demodulator.frame_start_sample = candidate->frame_start_sample;
+    if (shdigi_decoder_extract_likelihoods_f32(
+            samples, sample_count, &demodulator,
+            candidate->base_frequency_hz, candidate->drift_hz_per_second,
+            likelihoods, sizeof(likelihoods) / sizeof(likelihoods[0]),
+            &data_symbols, &tone_count) != SHDIGI_DECODER_OK ||
+        shdigi_decoder_likelihoods_to_llr_f32(
+            config->mode, likelihoods, (size_t)data_symbols * tone_count,
+            metrics[0], 174u, &bit_count) != SHDIGI_DECODER_OK ||
+        bit_count != 174u) {
+      return SHDIGI_DECODER_LDPC_FAILED;
+    }
+    set_count = 1u;
+  }
+
+  for (index = 0u; index < hypothesis_count; ++index) {
+    const ShDigiApHypothesis *hypothesis = (const ShDigiApHypothesis *)(
+        (const uint8_t *)hypotheses + index * hypothesis_stride_bytes);
+    uint8_t expected[77];
+    const uint32_t maximum_hard_errors = hypothesis->maximum_hard_errors != 0u
+        ? hypothesis->maximum_hard_errors
+        : SHDIGI_AP_DEFAULT_MAX_HARD_ERRORS;
+    uint32_t bit;
+    if (!((hypothesis->minimum_frequency_hz == 0.0f &&
+           hypothesis->maximum_frequency_hz == 0.0f) ||
+          (candidate->center_frequency_hz >= hypothesis->minimum_frequency_hz &&
+           candidate->center_frequency_hz <= hypothesis->maximum_frequency_hz))) {
+      continue;
+    }
+    for (bit = 0u; bit < 77u; ++bit) {
+      expected[bit] = (uint8_t)(hypothesis->payload[bit] & 1u);
+      if (config->mode != SHDIGI_DECODER_MODE_FT8) {
+        expected[bit] ^= shdigi_ft4_whitening[bit];
+      }
+    }
+    for (set = 0u; set < set_count; ++set) {
+      float strongest = 0.0f;
+      uint32_t hard_errors = 0u;
+      int pinned_bits_kept = 1;
+      for (bit = 0u; bit < 174u; ++bit) {
+        const float magnitude = fabsf(metrics[set][bit]);
+        if (magnitude > strongest) {
+          strongest = magnitude;
+        }
+      }
+      if (!(strongest > 0.0f) || !isfinite(strongest)) {
+        continue;
+      }
+      memcpy(pinned, metrics[set], sizeof(pinned));
+      for (bit = 0u; bit < 77u; ++bit) {
+        if (hypothesis->known[bit]) {
+          /* Slightly stronger than any received bit, as a near-certain prior. */
+          pinned[bit] = expected[bit] ? 1.01f * strongest : -1.01f * strongest;
+        }
+      }
+      memset(ldpc, 0, sizeof(*ldpc));
+      ldpc->struct_size = (uint32_t)sizeof(*ldpc);
+      if (shdigi_decode_ldpc_174_91_internal(
+              pinned, 174u, maximum_iterations, message_bits,
+              sizeof(message_bits), ldpc, recovered_codeword, NULL, 0) !=
+              SHDIGI_DECODER_OK ||
+          ldpc->decode_method != SHDIGI_LDPC_DECODE_BELIEF_PROPAGATION) {
+        continue;
+      }
+      for (bit = 0u; bit < 77u; ++bit) {
+        if (hypothesis->known[bit] && message_bits[bit] != expected[bit]) {
+          pinned_bits_kept = 0;
+          break;
+        }
+      }
+      if (!pinned_bits_kept) {
+        continue;
+      }
+      for (bit = 0u; bit < 174u; ++bit) {
+        const uint8_t received = metrics[set][bit] > 0.0f ? 1u : 0u;
+        if (received != recovered_codeword[bit]) {
+          ++hard_errors;
+        }
+      }
+      if (hard_errors > maximum_hard_errors) {
+        continue;
+      }
+      memset(message, 0, sizeof(*message));
+      message->struct_size = (uint32_t)sizeof(*message);
+      if (shdigi_decoder_unpack_message(
+              config->mode, message_bits, sizeof(message_bits), message) ==
+              SHDIGI_DECODER_OK &&
+          message->text[0] != '\0') {
+        ldpc->corrected_bits = hard_errors;
+        return SHDIGI_DECODER_OK;
+      }
+    }
+  }
+  return SHDIGI_DECODER_LDPC_FAILED;
+}
+
+static int32_t shdigi_decode_window_internal(
+    const float *samples,
+    size_t sample_count,
+    const ShDigiWindowDecodeConfig *config,
+    const ShDigiApHypothesis *ap_hypotheses,
+    size_t ap_hypothesis_count,
+    size_t ap_hypothesis_stride_bytes,
     ShDigiWindowDecodeResult *results,
     size_t result_capacity,
     size_t result_stride_bytes,
@@ -5583,6 +5760,7 @@ int32_t shdigi_decoder_decode_window_f32(
             : 1u;
     uint32_t hypothesis;
     int decoded_hypothesis = 0;
+    int ap_decoded = 0;
 
     if (candidate_decoded[candidate_index] != 0u) {
       continue;
@@ -5691,6 +5869,25 @@ int32_t shdigi_decoder_decode_window_f32(
         break;
       }
     }
+    if (!decoded_hypothesis && ap_hypothesis_count > 0u && pass == 0u &&
+        !sync8_fallback &&
+        shdigi_decode_candidate_ap(
+            pass_samples,
+            sample_count,
+            config,
+            &candidates[candidate_index],
+            config->mode == SHDIGI_DECODER_MODE_FT8 ? &ft8_context : NULL,
+            ap_hypotheses,
+            ap_hypothesis_count,
+            ap_hypothesis_stride_bytes,
+            &ldpc,
+            &message,
+            selected_codeword,
+            &selected_start,
+            &selected_base) == SHDIGI_DECODER_OK) {
+      ap_decoded = 1;
+      decoded_hypothesis = 1;
+    }
     if (!decoded_hypothesis) {
       continue;
     }
@@ -5757,6 +5954,9 @@ int32_t shdigi_decoder_decode_window_f32(
     }
     if (bp_candidate_fallback) {
       decoded.flags |= SHDIGI_MESSAGE_BP_CANDIDATE_FALLBACK;
+    }
+    if (ap_decoded) {
+      decoded.flags |= SHDIGI_MESSAGE_AP_DECODED;
     }
     memcpy(decoded.text, message.text, sizeof(decoded.text));
     memcpy(decoded.call1, message.call1, sizeof(decoded.call1));
@@ -5937,6 +6137,61 @@ int32_t shdigi_decoder_decode_window_f32(
   free(wsjt_working_samples);
   free(working_samples);
   return SHDIGI_DECODER_OK;
+}
+
+int32_t shdigi_decoder_decode_window_f32(
+    const float *samples,
+    size_t sample_count,
+    const ShDigiWindowDecodeConfig *config,
+    ShDigiWindowDecodeResult *results,
+    size_t result_capacity,
+    size_t result_stride_bytes,
+    uint32_t *results_written,
+    uint32_t *candidates_examined) {
+  return shdigi_decode_window_internal(
+      samples, sample_count, config, NULL, 0u, 0u, results, result_capacity,
+      result_stride_bytes, results_written, candidates_examined);
+}
+
+int32_t shdigi_decoder_decode_window_ap_f32(
+    const float *samples,
+    size_t sample_count,
+    const ShDigiWindowDecodeConfig *config,
+    const ShDigiApHypothesis *hypotheses,
+    size_t hypothesis_count,
+    size_t hypothesis_stride_bytes,
+    ShDigiWindowDecodeResult *results,
+    size_t result_capacity,
+    size_t result_stride_bytes,
+    uint32_t *results_written,
+    uint32_t *candidates_examined) {
+  size_t index;
+  if (hypothesis_count > 0u) {
+    if (hypotheses == NULL ||
+        hypothesis_stride_bytes < sizeof(ShDigiApHypothesis) ||
+        hypothesis_count > 16u) {
+      if (results_written != NULL) *results_written = 0u;
+      if (candidates_examined != NULL) *candidates_examined = 0u;
+      return SHDIGI_DECODER_INVALID_ARGUMENT;
+    }
+    for (index = 0u; index < hypothesis_count; ++index) {
+      const ShDigiApHypothesis *hypothesis = (const ShDigiApHypothesis *)(
+          (const uint8_t *)hypotheses + index * hypothesis_stride_bytes);
+      if (hypothesis->struct_size < sizeof(*hypothesis) ||
+          hypothesis->abi_version != SHDIGI_DECODER_ABI_VERSION ||
+          !isfinite(hypothesis->minimum_frequency_hz) ||
+          !isfinite(hypothesis->maximum_frequency_hz) ||
+          hypothesis->minimum_frequency_hz > hypothesis->maximum_frequency_hz) {
+        if (results_written != NULL) *results_written = 0u;
+        if (candidates_examined != NULL) *candidates_examined = 0u;
+        return SHDIGI_DECODER_INVALID_ARGUMENT;
+      }
+    }
+  }
+  return shdigi_decode_window_internal(
+      samples, sample_count, config, hypothesis_count > 0u ? hypotheses : NULL,
+      hypothesis_count, hypothesis_stride_bytes, results, result_capacity,
+      result_stride_bytes, results_written, candidates_examined);
 }
 
 const char *shdigi_decoder_status_string(int32_t status) {

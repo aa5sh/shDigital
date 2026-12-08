@@ -123,6 +123,7 @@ class AppController final : public QObject {
   Q_PROPERTY(QString wsjtUdpHost READ wsjtUdpHost NOTIFY wsjtUdpSettingsChanged)
   Q_PROPERTY(int wsjtUdpPort READ wsjtUdpPort NOTIFY wsjtUdpSettingsChanged)
   Q_PROPERTY(bool wsjtUdpRemoteTx READ wsjtUdpRemoteTx NOTIFY wsjtUdpSettingsChanged)
+  Q_PROPERTY(bool apDecoding READ apDecoding NOTIFY operatingSettingsChanged)
   Q_PROPERTY(QVariantMap wsjtHighlights READ wsjtHighlights NOTIFY wsjtHighlightsChanged)
   Q_PROPERTY(DecodeListModel* mainDecodes READ mainDecodes CONSTANT)
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
@@ -310,6 +311,11 @@ class AppController final : public QObject {
   [[nodiscard]] QString wsjtUdpHost() const { return wsjtUdpHost_; }
   [[nodiscard]] int wsjtUdpPort() const { return wsjtUdpPort_; }
   [[nodiscard]] bool wsjtUdpRemoteTx() const { return wsjtUdpRemoteTx_; }
+  [[nodiscard]] bool apDecoding() const { return apDecoding_; }
+  // A priori hypotheses for a receiver's next decode: this station's call,
+  // and the QSO partner's, so their weak replies can still decode.
+  [[nodiscard]] std::vector<shdigi::ApHypothesis> apHypotheses(bool mainReceiver,
+                                                               shdigi::DigitalMode mode) const;
   // Callsign -> "#rrggbb" set by GridTracker/JTAlert HighlightCallsign.
   [[nodiscard]] QVariantMap wsjtHighlights() const { return wsjtHighlights_; }
   [[nodiscard]] DecodeListModel* mainDecodes() { return &mainDecodes_; }
@@ -329,6 +335,7 @@ class AppController final : public QObject {
                                       int port);
   // Lets a Reply from GridTracker/JTAlert start a call, not just select it.
   Q_INVOKABLE void setWsjtUdpRemoteTx(bool allowed);
+  Q_INVOKABLE void setApDecoding(bool enabled);
   Q_INVOKABLE void setCallAttempts(int callAttempts);
   Q_INVOKABLE void selectDecode(bool mainReceiver, int row);
   Q_INVOKABLE void clearSelection();
@@ -694,5 +701,7 @@ class AppController final : public QObject {
   QString wsjtUdpHost_{QStringLiteral("127.0.0.1")};
   int wsjtUdpPort_{2237};
   bool wsjtUdpRemoteTx_{};
+  bool apDecoding_{true};
+  void installApProviders();
   QVariantMap wsjtHighlights_;
 };

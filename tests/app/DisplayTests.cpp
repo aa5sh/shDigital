@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "AppController.hpp"
+#include "shdigi/ftx/MessageEncoder.hpp"
 #include "SuperCheckPartial.hpp"
 
 #include <QRegularExpression>
@@ -2781,6 +2782,44 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.automaticQso());
     QVERIFY(controller.errorText().contains("working someone else"));
     controller.haltTx();
+  }
+
+  void apHypothesesFollowQso() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("ap.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    QVERIFY(controller.apDecoding());
+    // Idle: no QSO context, so no a priori decoding.
+    QVERIFY(controller.apHypotheses(true, shdigi::DigitalMode::ft8).empty());
+    shdigi::DecodeBatch decoded;
+    decoded.receiver = controller.decodeReceiverId(true);
+    decoded.slotStartEpochNanoseconds = 285'000'000'000LL;
+    decoded.messages.push_back({.text = "AA5SH K1ABC -08", .call1 = "AA5SH",
+        .call2 = "K1ABC", .grid = "FN20", .frequencyHz = 1512, .estimatedSnrDb = -10});
+    controller.mainDecodes()->append(decoded);
+    controller.selectDecode(true, 0);
+    QVERIFY(controller.decodeSelected_);
+    const auto known = [](const shdigi::ApHypothesis& hypothesis) {
+      return std::count(hypothesis.known.begin(), hypothesis.known.end(), 1);
+    };
+    auto hypotheses = controller.apHypotheses(true, shdigi::DigitalMode::ft8);
+    QCOMPARE(hypotheses.size(), std::size_t{2});
+    // The partner's reply: both calls and i3, within 50 Hz of the partner.
+    const auto reply = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, "AA5SH K1ABC RRR");
+    QVERIFY(std::equal(reply.payload.begin(), reply.payload.end(), hypotheses[0].payload.begin()));
+    QCOMPARE(known(hypotheses[0]), 61);
+    QCOMPARE(hypotheses[0].minimumFrequencyHz, 1462.0F);
+    QCOMPARE(hypotheses[0].maximumFrequencyHz, 1562.0F);
+    // Anyone calling this station, band-wide.
+    QCOMPARE(known(hypotheses[1]), 32);
+    QCOMPARE(hypotheses[1].maximumFrequencyHz, 0.0F);
+    QVERIFY(controller.apHypotheses(false, shdigi::DigitalMode::ft8).empty());
+    QCOMPARE(controller.apHypotheses(true, shdigi::DigitalMode::ft4).size(), std::size_t{2});
+    controller.setApDecoding(false);
+    QVERIFY(controller.apHypotheses(true, shdigi::DigitalMode::ft8).empty());
+    QVERIFY(!QSettings().value("decoder/apDecoding").toBool());
   }
 
   void wsjtUdpCommands() {

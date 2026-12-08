@@ -92,6 +92,14 @@ if(TARGET shdigi_decoder)
   add_executable(shdigi_decoder_wrapper_tests decoder/DecoderWrapperTests.cpp)
   target_link_libraries(shdigi_decoder_wrapper_tests PRIVATE shdigi_decoder)
   add_test(NAME shdigi_decoder_wrapper_tests COMMAND shdigi_decoder_wrapper_tests)
+  if(TARGET shdigi_ftx)
+    # Manual AP decoding calibration (sensitivity gain and false decodes).
+    add_executable(shdigi_ap_calibration decoder/ApCalibration.cpp)
+    target_link_libraries(shdigi_ap_calibration PRIVATE shdigi_decoder shdigi_ftx)
+    add_executable(shdigi_ap_decode_tests decoder/ApDecodeTests.cpp)
+    target_link_libraries(shdigi_ap_decode_tests PRIVATE shdigi_decoder shdigi_ftx)
+    add_test(NAME shdigi_ap_decode_tests COMMAND shdigi_ap_decode_tests)
+  endif()
 
   if(TARGET shdigi_radio_k4_audio)
     add_executable(shdigi_k4_dual_decode_tests

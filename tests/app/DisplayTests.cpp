@@ -2390,6 +2390,85 @@ class DisplayTests : public QObject {
     QCOMPARE(callers.first().toMap().value("call").toString(), QString("W2XYZ"));
     QCOMPARE(callers.first().toMap().value("grid").toString(), QString("FN20"));
   }
+  // Field Day: CQ FD, a caller's exchange gets R + ours, their RR73 logs the
+  // contact with both exchanges and CQ carries on without a 73.
+  void fieldDayCqContact() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    FakeRadio radio;
+    radio.radioMode = QByteArray::fromHex("0101");
+    radio.radioData = QByteArray::fromHex("060101");
+    radio.frequencyBcd = QByteArray::fromHex("0040071400");
+    AppController controller(nullptr, settings.filePath("fd.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.stationStore_.setAutoLog(true);
+    QVERIFY(controller.setContest(1, "1d  stx", "").isEmpty());
+    QCOMPARE(controller.fieldDayExchange(), QString("1D STX"));
+    QVERIFY(!controller.setContest(2, "1D STX", "ZZ").isEmpty());  // invalid: unchanged
+    QCOMPARE(controller.contest(), 1);
+    const auto icomId = controller.stationStore_.saveProfile({{"name", "Portable"},
+        {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+        {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"},
+        {"mainMode", "FT8"}});
+    QVERIFY(controller.selectRadioProfile(icomId));
+    QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    QTRY_VERIFY(controller.connected());
+    QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+    QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+    QTRY_VERIFY(controller.mainFrequencyHz_ != 0);
+    controller.callCq();
+    QVERIFY(controller.callingCq());
+    QCOMPARE(controller.selectedQsoMessage(), QString("CQ FD AA5SH EM13"));
+    controller.cancelTxPreview();
+    controller.setOperatingMode(AppController::OperatingMode::callingCq);
+    QTRY_VERIFY(!controller.txPreviewRunning());
+    controller.waveformTransmission_.reset();
+
+    const qint64 period = 15'000'000'000LL;
+    // The whole contact lies in the past, so every decode is current.
+    const auto slot = (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / period - 3) * period;
+    controller.qsoSequencer_.enableAutomatic(3);
+    controller.completeQsoTransmission(shdigi::QsoSequencer::cqMessageIndex, slot - period);
+    shdigi::DecodeBatch caller;
+    caller.slotStartEpochNanoseconds = slot;
+    caller.messages = {{.text = "AA5SH W9XYZ 6A WI", .call1 = "AA5SH", .call2 = "W9XYZ",
+                        .frequencyHz = 1300, .estimatedSnrDb = -6}};
+    pushDecode(controller, caller, controller.mainFrequencyHz_);
+    controller.pollDecodes();
+    QCOMPARE(controller.selectedTarget(), QString("W9XYZ"));
+    QCOMPARE(controller.selectedQsoMessage(), QString("W9XYZ AA5SH R 1D STX"));
+    controller.waveformTransmission_.reset();
+    controller.noteQsoTransmissionStarted((slot + period) / 1'000'000LL);
+    controller.completeQsoTransmission(2, slot + period);
+    QCOMPARE(controller.stationStore()->logEntries().size(), 0);
+
+    shdigi::DecodeBatch signoff;
+    signoff.slotStartEpochNanoseconds = slot + 2 * period;
+    signoff.messages = {{.text = "AA5SH W9XYZ RR73", .call1 = "AA5SH", .call2 = "W9XYZ",
+                         .frequencyHz = 1300, .estimatedSnrDb = -6}};
+    pushDecode(controller, signoff, controller.mainFrequencyHz_);
+    controller.pollDecodes();
+    QTRY_COMPARE(controller.stationStore()->logEntries().size(), 1);
+    const auto entry = controller.stationStore()->logEntries().front().toMap();
+    QCOMPARE(entry.value("call").toString(), QString("W9XYZ"));
+    QCOMPARE(entry.value("contestId").toString(), QString("ARRL-FD"));
+    QCOMPARE(entry.value("exchangeSent").toString(), QString("1D STX"));
+    QCOMPARE(entry.value("exchangeReceived").toString(), QString("6A WI"));
+    QCOMPARE(entry.value("contestClass").toString(), QString("6A"));
+    QCOMPARE(entry.value("arrlSection").toString(), QString("WI"));
+    // No 73: CQ FD goes out again.
+    QVERIFY(controller.callingCq());
+    QCOMPARE(controller.selectedTarget(), QString("CQ"));
+    QCOMPARE(controller.selectedQsoMessage(), QString("CQ FD AA5SH EM13"));
+    const auto adif = QString::fromUtf8(StationStore::qsoAdif(entry));
+    QVERIFY2(adif.contains("<CONTEST_ID:7>ARRL-FD") && adif.contains("<CLASS:2>6A") &&
+             adif.contains("<ARRL_SECT:2>WI") && adif.contains("<STX_STRING:6>1D STX") &&
+             adif.contains("<SRX_STRING:5>6A WI"), qPrintable(adif));
+    controller.haltTx();
+    controller.disconnectK4();
+  }
+
   void cqResumeAnswersQueuedCaller() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);

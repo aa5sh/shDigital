@@ -97,7 +97,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
     if (call.isEmpty() || call == "..." || band.isEmpty()) return status;
     const auto name = modeName(mode);
     const auto dxcc = countries_.lookup(call, utc).value("dxcc").toInt();
-    status.today = stationStore_.workedOnUtcDate(call, band, name, QDateTime::currentDateTimeUtc().date());
+    status.today = workedRecently(call, band, name);
     status.newCall = !stationStore_.worked(call, band, name);
     status.newDxcc = dxcc > 0 && !stationStore_.workedDxcc(dxcc, band, name);
     return status;
@@ -196,6 +196,12 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   decodeLog_ = settings.value(QStringLiteral("logging/decodeLog"), true).toBool();
   workNextCaller_ = settings.value(QStringLiteral("operating/workNextCaller"), true).toBool();
   cqClearFrequency_ = settings.value(QStringLiteral("operating/cqClearFrequency"), true).toBool();
+  contest_ = static_cast<shdigi::FtxContest>(std::clamp(settings.value(QStringLiteral("contest/mode"), 0).toInt(), 0, 2));
+  fieldDayExchange_ = settings.value(QStringLiteral("contest/fieldDayExchange")).toString();
+  roundupExchange_ = settings.value(QStringLiteral("contest/roundupExchange")).toString();
+  if (!validContestExchange(static_cast<int>(contest_), contest_ == shdigi::FtxContest::fieldDay ? fieldDayExchange_ : roundupExchange_))
+    contest_ = shdigi::FtxContest::none;
+  qsoSequencer_.setContest(contest_ != shdigi::FtxContest::none);
   connect(&ntpClock_, &NtpClock::offsetChanged, this, [this] {
     lastClockStatus_ = clockStatus();
     emit streamHealthChanged();
@@ -901,7 +907,8 @@ void AppController::updateRequestedTransmission() {
 void AppController::prepareCq() {
   if (houndMode_) return;
   if (txPreviewRunning() || automaticQso() || routeTestRunning()) return;
-  const auto message = QStringLiteral("CQ %1 %2").arg(stationCallsign_, stationGrid_.left(4));
+  const auto message = QStringLiteral("%1 %2 %3").arg(QString::fromStdString(shdigi::cqWord(contest_)),
+                                                     stationCallsign_, stationGrid_.left(4));
   if (!shdigi::ftx::encodeMessage(mainDecodeMode_, message.toStdString()).succeeded() ||
       stationCallsign_.isEmpty() || stationGrid_.size() < 4) {
     errorText_ = QStringLiteral("Set a valid callsign and grid in Settings before calling CQ.");
@@ -1963,6 +1970,66 @@ void AppController::appendDecodeLog(const QStringList& lines) {
   // Large like WSJT-X's ALL.TXT; one previous file is kept past 100 MB.
   appendLogFile(decodeLogPath_, (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8(),
                 100LL * 1024 * 1024);
+}
+
+bool AppController::validContestExchange(const int contest, const QString& exchange) const {
+  if (contest == 0) return true;
+  if (contest < 0 || contest > 2) return false;
+  return shdigi::validContestExchange(static_cast<shdigi::FtxContest>(contest),
+                                      exchange.simplified().toUpper().toStdString());
+}
+
+QString AppController::contestName() const {
+  switch (contest_) {
+    case shdigi::FtxContest::fieldDay: return QStringLiteral("ARRL Field Day");
+    case shdigi::FtxContest::rttyRoundup: return QStringLiteral("RTTY Roundup");
+    case shdigi::FtxContest::none: break;
+  }
+  return {};
+}
+
+QString AppController::setContest(const int contest, const QString& fieldDayExchange,
+                                  const QString& roundupExchange) {
+  const auto fieldDay = fieldDayExchange.simplified().toUpper();
+  const auto roundup = roundupExchange.simplified().toUpper();
+  QString error;
+  if (contest < 0 || contest > 2) error = QStringLiteral("Unknown contest.");
+  else if (contest == 1 && !validContestExchange(1, fieldDay))
+    error = QStringLiteral("Contest not changed: Field Day exchange must be transmitters and class, then section (e.g. 1D STX).");
+  else if (contest == 2 && !validContestExchange(2, roundup))
+    error = QStringLiteral("Contest not changed: RTTY Roundup exchange must be a state, province or serial number (e.g. TX).");
+  if (!error.isEmpty()) {
+    errorText_ = error;
+    emit errorTextChanged();
+    return error;
+  }
+  QSettings settings;
+  settings.setValue(QStringLiteral("contest/mode"), contest);
+  settings.setValue(QStringLiteral("contest/fieldDayExchange"), fieldDay);
+  settings.setValue(QStringLiteral("contest/roundupExchange"), roundup);
+  const bool changed = static_cast<int>(contest_) != contest ||
+      (contest == 1 && fieldDay != fieldDayExchange_) || (contest == 2 && roundup != roundupExchange_);
+  contest_ = static_cast<shdigi::FtxContest>(contest);
+  fieldDayExchange_ = fieldDay;
+  roundupExchange_ = roundup;
+  qsoSequencer_.setContest(contest_ != shdigi::FtxContest::none);
+  // A contact not yet transmitting picks up the new messages.
+  if (changed && decodeSelected_ && !transmitRequested() && !txPreviewRunning() &&
+      qsoMessageIndex_ != shdigi::QsoSequencer::cqMessageIndex && operatingMode_ == OperatingMode::off)
+    rebuildQsoMessagePlan();
+  emit operatingSettingsChanged();
+  return {};
+}
+
+shdigi::StationIdentity AppController::stationIdentity() const {
+  return {.callsign = stationCallsign_.toStdString(), .grid = stationGrid_.toStdString(), .contest = contest_,
+          .exchange = (contest_ == shdigi::FtxContest::fieldDay ? fieldDayExchange_ : roundupExchange_).toStdString()};
+}
+
+bool AppController::workedRecently(const QString& call, const QString& band, const QString& mode) const {
+  const auto today = QDateTime::currentDateTimeUtc().date();
+  return stationStore_.workedOnUtcDate(call, band, mode, today) ||
+      (contest_ != shdigi::FtxContest::none && stationStore_.workedOnUtcDate(call, band, mode, today.addDays(-1)));
 }
 
 void AppController::setCqClearFrequency(const bool enabled) {
@@ -3071,10 +3138,7 @@ void AppController::rebuildQsoMessagePlan() {
   qsoMessageIndex_ = -1;
   qsoSequencer_.reset();
   if (decodeSelected_) {
-    const auto plan = shdigi::buildQsoMessagePlan(
-        {.callsign = stationCallsign_.toStdString(),
-         .grid = stationGrid_.toStdString()},
-        selectedTarget_.toStdString(), selectedSnrDb_);
+    const auto plan = shdigi::buildQsoMessagePlan(stationIdentity(), selectedTarget_.toStdString(), selectedSnrDb_);
     for (const auto& option : plan)
       qsoMessages_.push_back(QString::fromStdString(option.text));
     if (!qsoMessages_.isEmpty()) {
@@ -3726,9 +3790,7 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
           (selectedMainReceiver_ ? mainRxAudioHz_ : subRxAudioHz_) = std::clamp(qRound(message.frequencyHz), 0, 3000);
         emit audioFrequencyChanged();
         selectedSnrDb_ = message.estimatedSnrDb;
-        const auto plan = shdigi::buildQsoMessagePlan(
-            {stationCallsign_.toStdString(), stationGrid_.toStdString()},
-            selectedTarget_.toStdString(), selectedSnrDb_);
+        const auto plan = shdigi::buildQsoMessagePlan(stationIdentity(), selectedTarget_.toStdString(), selectedSnrDb_);
         qsoMessages_.clear();
         for (const auto& option : plan) qsoMessages_.push_back(QString::fromStdString(option.text));
         qsoLogSaved_ = false;
@@ -3761,6 +3823,14 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
     }
   }
   selectedRxSlotEpochNanoseconds_ = batch.slotStartEpochNanoseconds;
+  // A contest contact ends on the partner's RR73 with nothing more to send:
+  // CQ carries on now (with any station already calling), as after our RR73.
+  if (qsoSequencer_.contest() && qsoSequencer_.state() == shdigi::QsoSequenceState::complete &&
+      callingCq() && !cqResumeAtMilliseconds_ && qsoMessageIndex_ != shdigi::QsoSequencer::cqMessageIndex &&
+      batch.slotStartEpochNanoseconds > qsoSequencer_.lastTransmitSlot()) {
+    cqResumeAfterSlot_ = batch.slotStartEpochNanoseconds;
+    cqResumeAtMilliseconds_ = QDateTime::currentMSecsSinceEpoch();
+  }
   const auto next = qsoSequencer_.nextAutomaticMessage();
   if (next && *next >= 0 && *next < qsoMessages_.size()) qsoMessageIndex_ = *next;
   // Progress cleared the deadline; re-arm it now so a reply we never manage
@@ -3833,17 +3903,18 @@ void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
   for (const auto& message : batch.messages) {
     const auto text = QString::fromStdString(message.text).trimmed().toUpper();
     const auto words = text.split(' ', Qt::SkipEmptyParts);
-    const bool available = text.startsWith("CQ ") ||
-        (words.size() == 3 && (words.back() == "RR73" || words.back() == "73"));
+    // In a contest only that contest's CQs are answered with an exchange.
+    const bool available = contest_ != shdigi::FtxContest::none
+        ? text.startsWith(QString::fromStdString(shdigi::cqWord(contest_)) + QLatin1Char(' '))
+        : text.startsWith("CQ ") || (words.size() == 3 && (words.back() == "RR73" || words.back() == "73"));
     const auto target = targetCall(message);
     if (!std::isfinite(message.frequencyHz) || message.frequencyHz < 200 || message.frequencyHz > 3000 ||
         !shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) continue;
     if (!available || target == stationCallsign_ ||
         recentlyAttempted(target) || targetBusy(true, target, &batch) ||
-        stationStore_.workedOnUtcDate(target, band, mode, utcDate) ||
+        workedRecently(target, band, mode) ||
         !std::isfinite(message.estimatedSnrDb)) continue;
-    const auto plan = shdigi::buildQsoMessagePlan(
-        {stationCallsign_.toStdString(), stationGrid_.toStdString()}, target.toStdString(), message.estimatedSnrDb);
+    const auto plan = shdigi::buildQsoMessagePlan(stationIdentity(), target.toStdString(), message.estimatedSnrDb);
     if (plan.empty() || !shdigi::ftx::encodeMessage(batch.mode, plan.front().text).succeeded()) continue;
     bool newDxcc = false;
     if (dxccFirst) {
@@ -4063,8 +4134,24 @@ void AppController::saveLayout(const QVariantMap& layout) {
 }
 void AppController::captureQsoReply(const QString& message) {
   auto words = message.toUpper(); words.remove('<').remove('>');
-  const auto fields = words.simplified().split(' ');
+  auto fields = words.simplified().split(' ');
+  if (!fields.isEmpty() && fields.front() == QStringLiteral("TU;")) fields.removeFirst();
   if (fields.size() < 3 || fields[0] != stationCallsign_ || fields[1] != selectedTarget_) return;
+  // Contest exchange: "6A WI" (Field Day) or "579 WI" / "559 0013" (Roundup).
+  if (const auto exchange = fields.mid(fields[2] == QStringLiteral("R") ? 3 : 2);
+      exchange.size() == 2 && shdigi::QsoSequencer::contestExchange(exchange[0].toStdString(), exchange[1].toStdString())) {
+    qsoLogDraft_["exchangeReceived"] = exchange.join(QLatin1Char(' '));
+    if (exchange[0].size() == 3 && exchange[0].startsWith('5') && exchange[0].endsWith('9')) {
+      qsoLogDraft_["reportReceived"] = exchange[0];
+      if (exchange[1].front().isDigit()) qsoLogDraft_["serialReceived"] = QString::number(exchange[1].toInt());
+      else qsoLogDraft_["state"] = exchange[1];
+    } else {
+      qsoLogDraft_["contestClass"] = exchange[0];
+      qsoLogDraft_["arrlSection"] = exchange[1];
+    }
+    emit logDraftChanged();
+    return;
+  }
   auto report = fields[2];
   if (QRegularExpression("^R?[+-][0-9]{2}$").match(report).hasMatch()) {
     if (report.startsWith('R')) report.remove(0, 1);
@@ -4143,6 +4230,16 @@ void AppController::noteQsoTransmissionStarted(qint64 milliseconds) {
   if (QRegularExpression("^R?[+-][0-9]{2}$").match(report).hasMatch()) {
     if (report.startsWith('R')) report.remove(0, 1);
     qsoLogDraft_["reportSent"] = report;
+  }
+  // Contest exchange sent: the last two words of "THEM ME [R] 1D STX".
+  if (const auto sent = selectedQsoMessage().split(' ', Qt::SkipEmptyParts); contest_ != shdigi::FtxContest::none &&
+      sent.size() >= 4 && shdigi::QsoSequencer::contestExchange(sent[sent.size() - 2].toStdString(), sent.back().toStdString())) {
+    qsoLogDraft_["contestId"] = contest_ == shdigi::FtxContest::fieldDay ? QStringLiteral("ARRL-FD") : QStringLiteral("ARRL-RTTY");
+    qsoLogDraft_["exchangeSent"] = sent.mid(sent.size() - 2).join(QLatin1Char(' '));
+    if (contest_ == shdigi::FtxContest::rttyRoundup) {
+      qsoLogDraft_["reportSent"] = sent[sent.size() - 2];
+      if (sent.back().front().isDigit()) qsoLogDraft_["serialSent"] = QString::number(sent.back().toInt());
+    }
   }
   emit logDraftChanged();
 }
@@ -4458,7 +4555,7 @@ void AppController::observeCallers(const shdigi::DecodeBatch& batch) {
         .grid = aids::validGrid(grid) ? grid : knownGrids_.value(*call),
         .slotMilliseconds = slotMs, .snrDb = message.estimatedSnrDb,
         .newDxcc = dxcc > 0 && !band.isEmpty() && !stationStore_.workedDxcc(dxcc, band, mode),
-        .workedToday = !band.isEmpty() && stationStore_.workedOnUtcDate(*call, band, mode, today),
+        .workedToday = !band.isEmpty() && workedRecently(*call, band, mode),
         .repeatSignoff = repeatSignoff, .order = 0, .message = message});
     changed = true;
   }
@@ -4588,8 +4685,9 @@ QString AppController::selectedWorkedNote() const {
   const auto band = StationStore::bandForFrequency(selectedDialFrequencyHz_);
   if (band.isEmpty()) return {};
   const auto mode = modeName(selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_);
-  if (stationStore_.workedOnUtcDate(selectedTarget_, band, mode, QDateTime::currentDateTimeUtc().date()))
-    return QStringLiteral("Worked today on %1 %2").arg(band, mode);
+  if (workedRecently(selectedTarget_, band, mode))
+    return contest_ != shdigi::FtxContest::none ? QStringLiteral("Dupe: worked in this contest on %1 %2").arg(band, mode)
+                                                : QStringLiteral("Worked today on %1 %2").arg(band, mode);
   if (stationStore_.worked(selectedTarget_, band, mode))
     return QStringLiteral("Worked before on %1 %2").arg(band, mode);
   return {};

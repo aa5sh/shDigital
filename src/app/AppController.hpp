@@ -129,6 +129,11 @@ class AppController final : public QObject {
   Q_PROPERTY(bool decodeLog READ decodeLog NOTIFY operatingSettingsChanged)
   Q_PROPERTY(bool workNextCaller READ workNextCaller NOTIFY operatingSettingsChanged)
   Q_PROPERTY(bool cqClearFrequency READ cqClearFrequency NOTIFY operatingSettingsChanged)
+  // 0 none, 1 ARRL Field Day, 2 RTTY Roundup (shdigi::FtxContest).
+  Q_PROPERTY(int contest READ contest NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(QString contestName READ contestName NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(QString fieldDayExchange READ fieldDayExchange NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(QString roundupExchange READ roundupExchange NOTIFY operatingSettingsChanged)
   Q_PROPERTY(QVariantMap wsjtHighlights READ wsjtHighlights NOTIFY wsjtHighlightsChanged)
   Q_PROPERTY(DecodeListModel* mainDecodes READ mainDecodes CONSTANT)
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
@@ -279,6 +284,10 @@ class AppController final : public QObject {
   [[nodiscard]] bool decodeLog() const { return decodeLog_; }
   [[nodiscard]] bool workNextCaller() const { return workNextCaller_; }
   [[nodiscard]] bool cqClearFrequency() const { return cqClearFrequency_; }
+  [[nodiscard]] int contest() const { return static_cast<int>(contest_); }
+  [[nodiscard]] QString contestName() const;
+  [[nodiscard]] QString fieldDayExchange() const { return fieldDayExchange_; }
+  [[nodiscard]] QString roundupExchange() const { return roundupExchange_; }
   // One ALL.TXT line: "261208_001730    14.074 Rx FT8    -12  0.2 1525 CQ K1ABC FN42".
   [[nodiscard]] static QString decodeLogLine(qint64 slotMilliseconds, quint64 dialHz, bool transmit,
                                              shdigi::DigitalMode mode, int snrDb, double deltaTimeSeconds,
@@ -362,6 +371,9 @@ class AppController final : public QObject {
   Q_INVOKABLE void setDecodeLog(bool enabled);
   Q_INVOKABLE void setWorkNextCaller(bool enabled);
   Q_INVOKABLE void setCqClearFrequency(bool enabled);
+  // Returns an error for an invalid exchange (nothing is changed then).
+  Q_INVOKABLE QString setContest(int contest, const QString& fieldDayExchange, const QString& roundupExchange);
+  Q_INVOKABLE bool validContestExchange(int contest, const QString& exchange) const;
   // Moves Main TX to the clearest nearby spot among recent decodes.
   Q_INVOKABLE void moveToClearFrequency();
   // Shows ALL.TXT and sequence.log in Finder (Explorer on Windows).
@@ -567,6 +579,13 @@ class AppController final : public QObject {
   bool decodeLog_{true};
   bool workNextCaller_{true};
   bool cqClearFrequency_{true};
+  shdigi::FtxContest contest_{shdigi::FtxContest::none};
+  QString fieldDayExchange_;
+  QString roundupExchange_;
+  [[nodiscard]] shdigi::StationIdentity stationIdentity() const;
+  // Worked on this band and mode today (in a contest: today or yesterday UTC,
+  // as Field Day and the Roundup span two UTC days).
+  [[nodiscard]] bool workedRecently(const QString& call, const QString& band, const QString& mode) const;
   [[nodiscard]] std::optional<int> clearMainTxFrequency() const;
   void appendDecodeLog(const QStringList& lines);
   static void appendLogFile(const QString& path, const QByteArray& text, qint64 rotateBytes);

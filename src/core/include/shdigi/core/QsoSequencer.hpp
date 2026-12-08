@@ -18,6 +18,12 @@ class QsoSequencer {
   [[nodiscard]] bool start(std::string myCall, std::string dxCall,
                            int messageIndex);
   [[nodiscard]] bool startCq(std::string myCall);
+  // Contest exchanges ("6A WI", "R 579 TX") stand for reports, and the QSO
+  // ends when the partner's RR73 arrives (no 73 is sent). Kept across reset().
+  void setContest(bool contest) noexcept { contest_ = contest; }
+  [[nodiscard]] bool contest() const noexcept { return contest_; }
+  // "6A WI" (Field Day) or "579 WI" / "559 0013" (RTTY Roundup), as words.
+  [[nodiscard]] static bool contestExchange(const std::string& first, const std::string& second);
   [[nodiscard]] const std::string& targetCall() const noexcept { return dxCall_; }
   // No value: another sender/unrecognized text. Empty: target is available;
   // otherwise: target is addressing the returned station.
@@ -47,6 +53,7 @@ class QsoSequencer {
   [[nodiscard]] bool directedToUs(const std::string& first,
                                   const std::string& second) const;
 
+  bool contest_{};
   bool automatic_{};
   bool listening_{};
   bool attemptsExhausted_{};

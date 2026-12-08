@@ -170,7 +170,7 @@ if(TARGET shdigi_app)
   add_executable(shdigi_operating_aids_tests app/OperatingAidsTests.cpp
     ../src/app/OperatingAids.cpp ../src/app/OperatingAids.hpp)
   target_include_directories(shdigi_operating_aids_tests PRIVATE ../src/app)
-  target_link_libraries(shdigi_operating_aids_tests PRIVATE shdigi_decoder Qt6::Core Qt6::Test)
+  target_link_libraries(shdigi_operating_aids_tests PRIVATE shdigi_decoder shdigi_core Qt6::Core Qt6::Test)
   add_test(NAME shdigi_operating_aids_tests COMMAND shdigi_operating_aids_tests)
   # Talks only to a local stand-in server on the loopback interface.
   add_executable(shdigi_ntp_clock_tests app/NtpClockTests.cpp
@@ -223,4 +223,7 @@ if(TARGET shdigi_decoder)
   add_executable(shdigi_hound_codec_tests decoder/HoundCodecTests.cpp)
   target_link_libraries(shdigi_hound_codec_tests PRIVATE shdigi_decoder shdigi_ftx ShDigiDecoderCore)
   add_test(NAME shdigi_hound_codec_tests COMMAND shdigi_hound_codec_tests)
+  add_executable(shdigi_contest_codec_tests decoder/ContestCodecTests.cpp)
+  target_link_libraries(shdigi_contest_codec_tests PRIVATE shdigi_ftx ShDigiDecoderCore)
+  add_test(NAME shdigi_contest_codec_tests COMMAND shdigi_contest_codec_tests)
 endif()

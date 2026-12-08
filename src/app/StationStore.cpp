@@ -331,7 +331,9 @@ QByteArray adifRecord(const QVariantMap& row) {
                                 qMakePair("QTH", "qth"), qMakePair("ADDRESS", "address"),
                                 qMakePair("STATE", "state"), qMakePair("IOTA", "iota"),
                                 qMakePair("STX", "serialSent"), qMakePair("SRX", "serialReceived"),
-                                qMakePair("SRX_STRING", "exchangeReceived")}) {
+                                qMakePair("SRX_STRING", "exchangeReceived"),
+                                qMakePair("STX_STRING", "exchangeSent"), qMakePair("CONTEST_ID", "contestId"),
+                                qMakePair("CLASS", "contestClass"), qMakePair("ARRL_SECT", "arrlSection")}) {
     output += field(tag, row.value(key).toString());
   }
   // ADIF defines CNTY as "ST,County" for US entities (USA, Alaska, Hawaii).

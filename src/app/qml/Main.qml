@@ -1565,6 +1565,9 @@ ApplicationWindow {
             decodeLogCheck.checked = appController.decodeLog
             workNextCallerCheck.checked = appController.workNextCaller
             cqClearFrequencyCheck.checked = appController.cqClearFrequency
+            contestCombo.currentIndex = appController.contest
+            fieldDayExchange.text = appController.fieldDayExchange
+            roundupExchange.text = appController.roundupExchange
             lotwUsers.checked = appController.lotwEnabled
             pskReporter.checked = appController.pskReporterEnabled
             distanceMiles.checked = aidSettings.miles
@@ -1585,6 +1588,7 @@ ApplicationWindow {
             appController.setDecodeLog(decodeLogCheck.checked)
             appController.setWorkNextCaller(workNextCallerCheck.checked)
             appController.setCqClearFrequency(cqClearFrequencyCheck.checked)
+            appController.setContest(contestCombo.currentIndex, fieldDayExchange.text, roundupExchange.text)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
             aidSettings.miles = distanceMiles.checked
@@ -1688,6 +1692,46 @@ ApplicationWindow {
                 ToolTip.visible: hovered
                 ToolTip.text: "When you press Call CQ and another station was heard on your TX frequency "
                               + "in the last minute, TX moves to the nearest clear spot first."
+            }
+            Label { text: "Contest (FT8/FT4)"; color: "#65c7e8"; font.bold: true; Layout.topMargin: 6 }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: "Exchange messages"; Layout.fillWidth: true; color: "#aeb9c6" }
+                ComboBox {
+                    id: contestCombo
+                    objectName: "contestCombo"
+                    model: ["None (normal QSOs)", "ARRL Field Day", "RTTY Roundup"]
+                    Layout.preferredWidth: 190
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Calls CQ FD / CQ RU and sends the contest exchange instead of grid and report, "
+                                  + "as WSJT-X does. Contacts end on RR73; dupes are checked across both UTC days."
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: contestCombo.currentIndex === 1
+                Label { text: "My Field Day exchange (class and section, e.g. 1D STX)"; Layout.fillWidth: true; color: "#aeb9c6" }
+                TextField {
+                    id: fieldDayExchange
+                    objectName: "fieldDayExchange"
+                    Layout.preferredWidth: 110
+                    placeholderText: "1D STX"
+                    font.capitalization: Font.AllUppercase
+                    color: appController.validContestExchange(1, text) ? palette.text : "#e06c6c"
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: contestCombo.currentIndex === 2
+                Label { text: "My RTTY Roundup exchange (state or province, e.g. TX)"; Layout.fillWidth: true; color: "#aeb9c6" }
+                TextField {
+                    id: roundupExchange
+                    objectName: "roundupExchange"
+                    Layout.preferredWidth: 110
+                    placeholderText: "TX"
+                    font.capitalization: Font.AllUppercase
+                    color: appController.validContestExchange(2, text) ? palette.text : "#e06c6c"
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -2192,7 +2236,7 @@ ApplicationWindow {
                     Layout.preferredWidth: window.width < 800 ? 72 : 90
                     Layout.minimumWidth: 0
                     font.pixelSize: window.width < 800 ? 11 : 13
-                    text: "Call CQ"
+                    text: appController.contest === 1 ? "CQ FD" : appController.contest === 2 ? "CQ RU" : "Call CQ"
                     checkable: true
                     checked: appController.callingCq
                     enabled: appController.connected && !appController.routeTestRunning

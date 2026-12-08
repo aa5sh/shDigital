@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "OperatingAids.hpp"
 
+#include "shdigi/core/QsoSequencer.hpp"
+
 #include <QRegularExpression>
 
 #include <algorithm>
@@ -158,11 +160,29 @@ QString DtMonitor::status() const {
   }
 }
 
-std::optional<QString> CallerQueue::callerOf(const shdigi::DecodedMessage& message,
-                                             const QString& myCall) {
+namespace {
+// Message words without WSJT-X's "TU; " (RTTY Roundup closes one contact and
+// opens the next in one message).
+QStringList messageWords(const shdigi::DecodedMessage& message) {
   auto text = QString::fromStdString(message.text).toUpper();
   text.remove('<').remove('>');
-  const auto words = text.simplified().split(' ');
+  auto words = text.simplified().split(' ');
+  if (!words.isEmpty() && words.front() == QStringLiteral("TU;")) words.removeFirst();
+  return words;
+}
+
+bool contestWords(const QString& first, const QString& second) {
+  return shdigi::QsoSequencer::contestExchange(first.toStdString(), second.toStdString());
+}
+}  // namespace
+
+std::optional<QString> CallerQueue::callerOf(const shdigi::DecodedMessage& message,
+                                             const QString& myCall) {
+  const auto words = messageWords(message);
+  // A contest exchange ("MYCALL W9XYZ 6A WI") opens a contact like a grid.
+  if (words.size() == 4 && !myCall.isEmpty() && words[0] == myCall && words[1] != myCall &&
+      !words[1].contains(QStringLiteral("...")) && contestWords(words[2], words[3]))
+    return words[1];
   // "<MYCALL> HC1MD/2": a compound call answering with a type 4 message.
   if (words.size() == 2 && !myCall.isEmpty() && words[0] == myCall && words[1] != myCall &&
       words[1].contains('/') && !words[1].contains(QStringLiteral("...")))
@@ -178,9 +198,12 @@ std::optional<QString> CallerQueue::callerOf(const shdigi::DecodedMessage& messa
 
 std::optional<QString> CallerQueue::rogerReportOf(const shdigi::DecodedMessage& message,
                                                   const QString& myCall) {
-  auto text = QString::fromStdString(message.text).toUpper();
-  text.remove('<').remove('>');
-  const auto words = text.simplified().split(' ');
+  const auto words = messageWords(message);
+  // "MYCALL W9XYZ R 6A WI": the contest form of an R-report.
+  if (words.size() == 5 && !myCall.isEmpty() && words[0] == myCall && words[1] != myCall &&
+      !words[1].contains(QStringLiteral("...")) && words[2] == QStringLiteral("R") &&
+      contestWords(words[3], words[4]))
+    return words[1];
   static const QRegularExpression roger(QStringLiteral("^R[+-][0-9]{2}$"));
   if (words.size() != 3 || myCall.isEmpty() || words[0] != myCall || words[1] == myCall ||
       words[1].contains(QStringLiteral("...")) || !roger.match(words[2]).hasMatch())

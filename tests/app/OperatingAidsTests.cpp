@@ -128,6 +128,12 @@ class OperatingAidsTests final : public QObject {
     QVERIFY(!aids::CallerQueue::callerOf(message("AA5SH K1ABC RR73", 0), "AA5SH"));
     QVERIFY(!aids::CallerQueue::callerOf(message("W1AW K1ABC FN42", 0), "AA5SH"));
     QVERIFY(!aids::CallerQueue::callerOf(message("CQ K1ABC FN42", 0), "AA5SH"));
+    // Contest exchanges open a contact; R-exchanges are repeat signoffs.
+    QCOMPARE(aids::CallerQueue::callerOf(message("AA5SH W9XYZ 6A WI", 0), "AA5SH"), std::optional<QString>("W9XYZ"));
+    QCOMPARE(aids::CallerQueue::callerOf(message("TU; AA5SH W9XYZ 579 WI", 0), "AA5SH"), std::optional<QString>("W9XYZ"));
+    QVERIFY(!aids::CallerQueue::callerOf(message("AA5SH W9XYZ R 6A WI", 0), "AA5SH"));
+    QVERIFY(!aids::CallerQueue::callerOf(message("CQ FD W9XYZ EN52", 0), "AA5SH"));
+    QCOMPARE(aids::CallerQueue::rogerReportOf(message("AA5SH W9XYZ R 579 WI", 0), "AA5SH"), std::optional<QString>("W9XYZ"));
 
     aids::CallerQueue queue;
     const qint64 t = 1'800'000'015'000;

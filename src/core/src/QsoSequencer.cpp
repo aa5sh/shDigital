@@ -35,10 +35,35 @@ bool sameCall(const std::string& first, const std::string& second) {
   return matchesComponent(left, right) || matchesComponent(right, left);
 }
 
+// Contest exchanges: Field Day "6A WI" (1-32 transmitters, class A-F, a
+// section) and RTTY Roundup "579 WI" (a 5x9 report, then a state, province
+// or serial number).
+bool exchangeWords(const std::string& first, const std::string& second) {
+  const auto alpha = [](const std::string& value) {
+    return value.size() >= 2 && value.size() <= 3 &&
+        std::ranges::all_of(value, [](unsigned char c) { return std::isupper(c) != 0; });
+  };
+  const bool fieldDay = first.size() >= 2 && first.size() <= 3 && first.back() >= 'A' && first.back() <= 'F' &&
+      std::all_of(first.begin(), first.end() - 1, [](unsigned char c) { return std::isdigit(c) != 0; }) &&
+      alpha(second);
+  const bool roundup = first.size() == 3 && first[0] == '5' && first[1] >= '2' && first[1] <= '9' &&
+      first[2] == '9' &&
+      (alpha(second) || (!second.empty() && second.size() <= 4 &&
+                         std::ranges::all_of(second, [](unsigned char c) { return std::isdigit(c) != 0; })));
+  return fieldDay || roundup;
+}
+
 std::vector<std::string> fields(const std::string& text) {
   std::istringstream input(text);
   std::vector<std::string> result;
   for (std::string field; input >> field;) result.push_back(normalized(field));
+  // "TU; K1ABC W9XYZ 579 WI": the TU closes the previous contact.
+  if (!result.empty() && result[0] == "TU;") result.erase(result.begin());
+  // A contest exchange takes the place of a report, R-exchange of an R-report.
+  if (result.size() == 5 && result[2] == "R" && exchangeWords(result[3], result[4]))
+    result = {result[0], result[1], "R+00"};
+  else if (result.size() == 4 && result[0] != "CQ" && exchangeWords(result[2], result[3]))
+    result = {result[0], result[1], "+00"};
   return result;
 }
 
@@ -57,6 +82,10 @@ bool qsoClosingMessage(const std::string& value) {
   return value == "RR73" || value == "73";
 }
 }  // namespace
+
+bool QsoSequencer::contestExchange(const std::string& first, const std::string& second) {
+  return exchangeWords(first, second);
+}
 
 std::optional<std::string> QsoSequencer::targetActivity(
     const std::string& text, const std::string& myCall, const std::string& target) {
@@ -218,6 +247,14 @@ std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
     if (acknowledgedReport(response)) next = 3;
     else if (signalReport(response)) next = 2;
   } else if (state_ == QsoSequenceState::waitingForRoger) {
+    if (contest_ && (response == "RRR" || response == "RR73" || response == "73")) {
+      // Contest: the partner's RR73 ends the contact; no 73 goes out.
+      busyCall_.clear();
+      automatic_ = false;
+      listening_ = false;
+      state_ = QsoSequenceState::complete;
+      return 4;
+    }
     if (response == "RRR" || response == "RR73" || response == "73") next = 4;
     else if (signalReport(response)) next = 2;
   } else if (state_ == QsoSequenceState::waitingFor73) {

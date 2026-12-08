@@ -132,6 +132,19 @@ std::uint64_t packCall28(const std::string& input, int& suffix, int& type,
   if (input == "DE") return 0;
   if (input == "QRZ") return 1;
   if (input == "CQ") return 2;
+  // Directed CQ: "CQ 123" (a QSY frequency) or "CQ FD" (1-4 letters).
+  if (input.starts_with("CQ ") && input.size() > 3) {
+    const auto modifier = input.substr(3);
+    if (modifier.size() == 3 && std::ranges::all_of(modifier, [](unsigned char c) { return std::isdigit(c); }))
+      return 3 + std::stoul(modifier);
+    if (modifier.size() <= 4 && std::ranges::all_of(modifier, [](unsigned char c) { return c >= 'A' && c <= 'Z'; })) {
+      std::uint64_t value = 0;
+      for (const char c : modifier) value = value * 27 + static_cast<std::uint64_t>(c - 'A' + 1);
+      return 1003 + value;
+    }
+    error = "CQ modifier must be 3 digits or 1-4 letters: " + input;
+    return 0;
+  }
   // <CALL>: the 22-bit hash of any call, as WSJT-X sends a compound call.
   if (input.size() > 2 && input.front() == '<' && input.back() == '>') {
     const auto hash = ft8CallHash(input.substr(1, input.size() - 2), 22);
@@ -182,9 +195,23 @@ bool isGrid4(const std::string& value) {
       std::isdigit(static_cast<unsigned char>(value[3]));
 }
 
+bool isCqModifier(const std::string& word) {
+  const bool letters = word.size() >= 1 && word.size() <= 4 &&
+      std::ranges::all_of(word, [](unsigned char c) { return c >= 'A' && c <= 'Z'; });
+  const bool number = word.size() == 3 &&
+      std::ranges::all_of(word, [](unsigned char c) { return std::isdigit(c); });
+  return letters || number;
+}
+
 bool packStandard77(const std::string& message, std::vector<std::uint8_t>& bits,
                     std::string& error) {
   auto fields = words(message);
+  // "CQ FD K1ABC FN42": the modifier travels with CQ in the first call field.
+  if (fields.size() >= 3 && fields[0] == "CQ" && isCqModifier(fields[1]) &&
+      (fields.size() == 4 || !isGrid4(fields[2]))) {
+    fields[0] += " " + fields[1];
+    fields.erase(fields.begin() + 1);
+  }
   if (fields.size() < 2 || fields.size() > 4) {
     error = "A standard message needs two callsigns and an optional exchange.";
     return false;
@@ -243,6 +270,111 @@ bool packStandard77(const std::string& message, std::vector<std::uint8_t>& bits,
   appendBits(bits, exchange, 15);
   appendBits(bits, type1 == 2 || type2 == 2 ? 2 : 1, 3);
   return bits.size() == 77;
+}
+
+// ARRL Field Day (type 0.3/0.4) and RTTY Roundup (type 3) exchanges, laid
+// out as the decoder unpacks them (and as WSJT-X packs them):
+//   Field Day:     c28 c28 R1 n4 k3 S7 n3 i3   "K1ABC W9XYZ [R] 6A WI"
+//   RTTY Roundup:  t1 c28 c28 R1 r3 s13 i3     "[TU;] K1ABC W9XYZ [R] 579 WI"
+// Returns false with no error when the message is not one of these.
+constexpr std::array<std::string_view, 85> arrlSections{{
+    "", "AB", "AK", "AL", "AR", "AZ", "BC", "CO", "CT", "DE",
+    "EB", "EMA", "ENY", "EPA", "EWA", "GA", "GTA", "IA", "ID",
+    "IL", "IN", "KS", "KY", "LA", "LAX", "MAR", "MB", "MDC",
+    "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE", "NFL",
+    "NH", "NL", "NLI", "NM", "NNJ", "NNY", "NT", "NTX", "NV",
+    "OH", "OK", "ONE", "ONN", "ONS", "OR", "ORG", "PAC", "PR",
+    "QC", "RI", "SB", "SC", "SCV", "SD", "SDG", "SF", "SFL",
+    "SJV", "SK", "SNJ", "STX", "SV", "TN", "UT", "VA", "VI",
+    "VT", "WCF", "WI", "WMA", "WNY", "WPA", "WTX", "WV", "WWA",
+    "WY", "DX"}};
+constexpr std::array<std::string_view, 66> roundupStates{{
+    "", "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL",
+    "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME",
+    "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH",
+    "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI",
+    "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI",
+    "WY", "NB", "NS", "QC", "ON", "MB", "SK", "AB", "BC", "NWT",
+    "NF", "LB", "NU", "YT", "PEI", "DC"}};
+
+template <std::size_t N>
+int indexOf(const std::array<std::string_view, N>& table, const std::string& value) {
+  for (std::size_t index = 1; index < N; ++index)
+    if (table[index] == value) return static_cast<int>(index);
+  return 0;
+}
+
+bool packContest77(const std::string& message, std::vector<std::uint8_t>& bits,
+                   std::string& error) {
+  auto fields = words(message);
+  bool thankYou = false;
+  if (!fields.empty() && fields[0] == "TU;") {
+    thankYou = true;
+    fields.erase(fields.begin());
+  }
+  bool roger = false;
+  if (fields.size() == 5 && fields[2] == "R") {
+    roger = true;
+    fields.erase(fields.begin() + 2);
+  }
+  if (fields.size() != 4) return false;
+  const auto& first = fields[2];
+  const auto& second = fields[3];
+  const bool contestCalls = (isStandardCall(fields[0]) || fields[0].front() == '<') &&
+                            (isStandardCall(fields[1]) || fields[1].front() == '<') &&
+                            fields[0].find('/') == std::string::npos && fields[1].find('/') == std::string::npos;
+  // Field Day: transmitter count (1-32) and class letter A-F, then section.
+  if (!thankYou && first.size() >= 2 && first.size() <= 3 && first.back() >= 'A' && first.back() <= 'F' &&
+      std::all_of(first.begin(), first.end() - 1, [](unsigned char c) { return std::isdigit(c); })) {
+    const int transmitters = std::stoi(first.substr(0, first.size() - 1));
+    const int section = indexOf(arrlSections, second);
+    if (!contestCalls || transmitters < 1 || transmitters > 32 || section == 0) {
+      error = "Field Day exchange must be 1-32 transmitters, class A-F and an ARRL/RAC section.";
+      return false;
+    }
+    int suffix = 0, type = 0;
+    const auto call1 = packCall28(fields[0], suffix, type, error);
+    if (!error.empty()) return false;
+    const auto call2 = packCall28(fields[1], suffix, type, error);
+    if (!error.empty()) return false;
+    bits.clear();
+    appendBits(bits, call1, 28);
+    appendBits(bits, call2, 28);
+    appendBits(bits, roger ? 1 : 0, 1);
+    appendBits(bits, static_cast<std::uint64_t>(transmitters <= 16 ? transmitters - 1 : transmitters - 17), 4);
+    appendBits(bits, static_cast<std::uint64_t>(first.back() - 'A'), 3);
+    appendBits(bits, static_cast<std::uint64_t>(section), 7);
+    appendBits(bits, transmitters <= 16 ? 3 : 4, 3);
+    appendBits(bits, 0, 3);
+    return bits.size() == 77;
+  }
+  // RTTY Roundup: 5x9 report, then a state/province or a serial number.
+  if (first.size() == 3 && first[0] == '5' && first[1] >= '2' && first[1] <= '9' && first[2] == '9') {
+    int exchange = 0;
+    if (!second.empty() && second.size() <= 4 &&
+        std::ranges::all_of(second, [](unsigned char c) { return std::isdigit(c); }))
+      exchange = std::stoi(second);
+    else if (const int state = indexOf(roundupStates, second)) exchange = 8000 + state;
+    if (!contestCalls || exchange < 1 || exchange > 8065) {
+      error = "RTTY Roundup exchange must be a 5x9 report and a state, province or serial number.";
+      return false;
+    }
+    int suffix = 0, type = 0;
+    const auto call1 = packCall28(fields[0], suffix, type, error);
+    if (!error.empty()) return false;
+    const auto call2 = packCall28(fields[1], suffix, type, error);
+    if (!error.empty()) return false;
+    bits.clear();
+    appendBits(bits, thankYou ? 1 : 0, 1);
+    appendBits(bits, call1, 28);
+    appendBits(bits, call2, 28);
+    appendBits(bits, roger ? 1 : 0, 1);
+    appendBits(bits, static_cast<std::uint64_t>(first[1] - '2'), 3);
+    appendBits(bits, static_cast<std::uint64_t>(exchange), 13);
+    appendBits(bits, 3, 3);
+    return bits.size() == 77;
+  }
+  return false;
 }
 
 // Type 4: one call in full (up to 11 characters, e.g. a compound call) and
@@ -373,8 +505,11 @@ EncodedMessage encodeMessage(const DigitalMode mode,
     result.error = "Select a nonempty transmit message.";
     return result;
   }
-  if (!packStandard77(result.normalizedMessage, packed, result.error) &&
-      !packNonstandard77(result.normalizedMessage, packed, result.error)) return result;
+  if (!packContest77(result.normalizedMessage, packed, result.error)) {
+    if (!result.error.empty()) return result;
+    if (!packStandard77(result.normalizedMessage, packed, result.error) &&
+        !packNonstandard77(result.normalizedMessage, packed, result.error)) return result;
+  }
   result.payload = packed;
   result.tones = makeTones(mode, codeword(std::move(packed),
                                           isFt4Family(mode)));

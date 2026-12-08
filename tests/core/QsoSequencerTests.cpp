@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "shdigi/core/QsoMessagePlan.hpp"
 #include "shdigi/core/QsoSequencer.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -191,8 +192,69 @@ void verifyAutomatic(std::int64_t period) {
   require(!qso.pausedForOtherQso() && qso.nextAutomaticMessage() == 0,
           "a new CQ from the target also resumes retries");
 }
+
+// Contest exchanges stand for reports; the contact ends on the partner's RR73.
+void verifyContest(std::int64_t period) {
+  const shdigi::StationIdentity fieldDay{.callsign = "AA5SH", .grid = "EM13",
+                                         .contest = shdigi::FtxContest::fieldDay, .exchange = "1D STX"};
+  const auto plan = shdigi::buildQsoMessagePlan(fieldDay, "W9XYZ", -10);
+  require(plan.size() == 5 && plan[0].text == "W9XYZ AA5SH 1D STX" && plan[1].text == "W9XYZ AA5SH 1D STX" &&
+              plan[2].text == "W9XYZ AA5SH R 1D STX" && plan[3].text == "W9XYZ AA5SH RR73",
+          "Field Day plan sends the exchange");
+  auto roundup = fieldDay;
+  roundup.contest = shdigi::FtxContest::rttyRoundup;
+  roundup.exchange = "TX";
+  const auto ru = shdigi::buildQsoMessagePlan(roundup, "W9XYZ", -12);
+  require(ru.size() == 5 && ru[0].text == "W9XYZ AA5SH 549 TX" && ru[2].text == "W9XYZ AA5SH R 549 TX",
+          "Roundup plan sends report and state");
+  require(shdigi::roundupReport(-30) == "529" && shdigi::roundupReport(0) == "569" &&
+              shdigi::roundupReport(20) == "599", "Roundup report follows SNR");
+  require(shdigi::cqWord(shdigi::FtxContest::fieldDay) == "CQ FD" &&
+              shdigi::cqWord(shdigi::FtxContest::rttyRoundup) == "CQ RU", "contest CQ words");
+  require(!shdigi::validContestExchange(shdigi::FtxContest::fieldDay, "1G STX") &&
+              !shdigi::validContestExchange(shdigi::FtxContest::fieldDay, "1D XYZ") &&
+              shdigi::validContestExchange(shdigi::FtxContest::rttyRoundup, "0013") &&
+              !shdigi::validContestExchange(shdigi::FtxContest::rttyRoundup, "ZZ"), "exchange validation");
+  // An invalid exchange falls back to the normal plan.
+  auto invalid = fieldDay;
+  invalid.exchange = "1D";
+  require(shdigi::buildQsoMessagePlan(invalid, "W9XYZ", -10)[0].text == "W9XYZ AA5SH EM13",
+          "invalid exchange keeps normal messages");
+
+  // Calling CQ FD: a caller's exchange gets R + ours; their RR73 completes it.
+  shdigi::QsoSequencer qso;
+  qso.setContest(true);
+  require(qso.startCq("AA5SH"), "contest CQ");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(5, period * 40) && qso.beginReceivePeriod(period * 41, period), "CQ sent");
+  require(qso.observeDecode("AA5SH W9XYZ 6A WI") == 2 && qso.targetCall() == "W9XYZ" &&
+              qso.nextAutomaticMessage() == 2, "caller's exchange gets R-exchange");
+  require(qso.noteTransmitCompleted(2, period * 42) && qso.beginReceivePeriod(period * 43, period), "R sent");
+  require(qso.observeDecode("AA5SH W9XYZ 6A WI") == 2, "repeated exchange gets R-exchange again");
+  require(qso.noteTransmitCompleted(2, period * 44) && qso.beginReceivePeriod(period * 45, period), "R resent");
+  require(qso.observeDecode("AA5SH W9XYZ RR73") == 4 && qso.state() == shdigi::QsoSequenceState::complete &&
+              !qso.nextAutomaticMessage() && qso.contest(), "partner's RR73 ends a contest contact");
+
+  // Answering a CQ RU: R-exchange back gets RR73; TU; prefixes are ignored.
+  require(qso.start("AA5SH", "K1ABC", 0), "call a CQ RU station");
+  qso.enableAutomatic(3);
+  require(qso.contest(), "contest survives reset");
+  require(qso.noteTransmitCompleted(0, period * 50) && qso.beginReceivePeriod(period * 51, period), "called");
+  require(qso.observeDecode("TU; AA5SH K1ABC R 589 MA") == 3 && qso.nextAutomaticMessage() == 3,
+          "R-exchange gets RR73");
+  require(qso.noteTransmitCompleted(3, period * 52) && qso.state() == shdigi::QsoSequenceState::complete,
+          "RR73 completes");
+  // The target working someone else in a contest pauses us.
+  require(qso.start("AA5SH", "K1ABC", 0), "call again");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(0, period * 60) && qso.beginReceivePeriod(period * 61, period), "called");
+  require(!qso.observeDecode("W1AW K1ABC R 579 CT") && qso.pausedForOtherQso(), "busy with another contest QSO");
+  require(shdigi::QsoSequencer::targetActivity("CQ FD K1ABC FN42", "AA5SH", "K1ABC") == std::string{},
+          "CQ FD frees the target");
+}
 }
 int main() {
+  verifyContest(15'000'000'000LL);
   verifyAutomatic(15'000'000'000LL);
   verifyAutomatic(7'500'000'000LL);
   std::cout << "shdigi_qso_sequencer_tests: PASS\n";

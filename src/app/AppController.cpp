@@ -194,6 +194,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   apDecoding_ = settings.value(QStringLiteral("decoder/apDecoding"), true).toBool();
   ntpClockCheck_ = settings.value(QStringLiteral("clock/ntpCheck"), true).toBool();
   decodeLog_ = settings.value(QStringLiteral("logging/decodeLog"), true).toBool();
+  workNextCaller_ = settings.value(QStringLiteral("operating/workNextCaller"), true).toBool();
   connect(&ntpClock_, &NtpClock::offsetChanged, this, [this] {
     lastClockStatus_ = clockStatus();
     emit streamHealthChanged();
@@ -1960,6 +1961,12 @@ void AppController::appendDecodeLog(const QStringList& lines) {
                 100LL * 1024 * 1024);
 }
 
+void AppController::setWorkNextCaller(const bool enabled) {
+  workNextCaller_ = enabled;
+  QSettings().setValue(QStringLiteral("operating/workNextCaller"), enabled);
+  emit operatingSettingsChanged();
+}
+
 void AppController::setDecodeLog(const bool enabled) {
   decodeLog_ = enabled;
   QSettings().setValue(QStringLiteral("logging/decodeLog"), enabled);
@@ -3140,7 +3147,7 @@ void AppController::pollDecodes() {
       emit decodeReceived(QString::fromStdString(message.text), status.newCall, status.newDxcc, status.newGrid);
     }
     observeCallers(batch);
-    resendSignoffIfRepeated(batch);
+    continueAfterContact(batch);
     reportSpots(batch, batchDial);
     const auto decodeTime = QDateTime::fromMSecsSinceEpoch(
         batch.slotStartEpochNanoseconds / 1'000'000LL, QTimeZone::UTC).time();
@@ -4445,23 +4452,48 @@ void AppController::workCaller(const aids::Caller& caller) {
   requestSelectedTransmission();
 }
 
-void AppController::resendSignoffIfRepeated(const shdigi::DecodeBatch& batch) {
+// After a contact started by hand: a partner repeating its R-report missed
+// our RR73 and gets it again (a few times at most); otherwise a station that
+// called us during or right after the contact is answered, as CQ and Auto
+// Reply do. CQ and Auto Reply handle their own callers.
+void AppController::continueAfterContact(const shdigi::DecodeBatch& batch) {
   if (autoReply() || callingCq() || houndMode_ || !decodeSelected_ || !selectedMainReceiver_ ||
-      batch.receiver != decodeReceiverId(true) ||
+      !batch.succeeded() || batch.receiver != decodeReceiverId(true) || batch.mode != mainDecodeMode_ ||
       qsoSequencer_.state() != shdigi::QsoSequenceState::complete ||
       txPreviewRunning() || requestedTxDeadline_ ||
       batch.slotStartEpochNanoseconds <= qsoSequencer_.lastTransmitSlot())
     return;
   const auto periodMs = shdigi::slotMilliseconds(batch.mode);
-  const auto caller = callerQueue_.best(callerPolicy_, batch.slotStartEpochNanoseconds / 1'000'000LL - periodMs);
-  if (!caller || !caller->repeatSignoff || caller->call != selectedTarget_) return;
-  if (signoffResendCall_ != caller->call) { signoffResendCall_ = caller->call; signoffResends_ = 0; }
-  if (signoffResends_ >= maximumSignoffResends ||
-      !shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) return;
-  ++signoffResends_;
-  logSequenceEvent(QStringLiteral("note   %1 repeated the R-report: sending RR73 again (%2/%3)")
-                       .arg(caller->call).arg(signoffResends_).arg(maximumSignoffResends));
-  workCaller(*caller);
+  const auto slotMs = batch.slotStartEpochNanoseconds / 1'000'000LL;
+  if (!shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) return;
+  if (const auto caller = callerQueue_.best(callerPolicy_, slotMs - periodMs);
+      caller && caller->repeatSignoff && caller->call == selectedTarget_) {
+    if (signoffResendCall_ != caller->call) { signoffResendCall_ = caller->call; signoffResends_ = 0; }
+    if (signoffResends_ >= maximumSignoffResends) return;
+    ++signoffResends_;
+    logSequenceEvent(QStringLiteral("note   %1 repeated the R-report: sending RR73 again (%2/%3)")
+                         .arg(caller->call).arg(signoffResends_).arg(maximumSignoffResends));
+    workCaller(*caller);
+    return;
+  }
+  // Only right after the contact: a station calling long after the operator
+  // stopped is left for the operator. The decode of the period after our
+  // last transmission (or the one after, if that decode was late) decides.
+  if (!workNextCaller_ ||
+      batch.slotStartEpochNanoseconds - qsoSequencer_.lastTransmitSlot() > 3 * periodMs * 1'000'000LL)
+    return;
+  for (const auto& caller : callerQueue_.ordered(callerPolicy_)) {
+    if (caller.slotMilliseconds < slotMs - 2 * periodMs || caller.repeatSignoff || caller.workedToday ||
+        caller.call == selectedTarget_)
+      continue;
+    // Calling us in a busy period: wait rather than call over their QSO.
+    if (targetBusy(true, caller.call, &batch)) return;
+    logSequenceEvent(QStringLiteral("note   contact with %1 complete: answering %2, who called")
+                         .arg(selectedTarget_, caller.call));
+    noteTxProgress();
+    workCaller(caller);
+    return;
+  }
 }
 
 void AppController::resumeCqOrWorkCaller() {

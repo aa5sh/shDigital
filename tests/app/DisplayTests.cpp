@@ -3035,6 +3035,69 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.waveformTransmission_);
   }
 
+  // When a contact started by hand ends, a station that called us is
+  // answered next, as CQ does; not with the setting off, nor long after.
+  void manualCallWorksNextCaller() {
+    for (const int scenario : {0, 1, 2}) {  // 0 answers, 1 setting off, 2 too late
+      QTemporaryDir settings;
+      QSettings::setDefaultFormat(QSettings::IniFormat);
+      QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+      FakeRadio radio;
+      radio.radioMode = QByteArray::fromHex("0101");
+      radio.radioData = QByteArray::fromHex("060101");
+      radio.frequencyBcd = QByteArray::fromHex("0040070700");
+      QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+          {"id", "705"}, {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+          {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"}, {"mainMode", "FT8"}}});
+      QSettings().setValue("radio/activeProfile", "705");
+      AppController controller(nullptr, settings.filePath("next.sqlite"));
+      controller.setStationIdentity("AA5SH", "EM13");
+      controller.stationStore_.setAutoLog(true);
+      if (scenario == 1) controller.setWorkNextCaller(false);
+      controller.connectK4("127.0.0.1", radio.control.localPort(), "password", "FT8", "FT8");
+      QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+      QTRY_VERIFY(controller.connected());
+      QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+      QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+      const qint64 p = 15'000'000'000LL;
+      const qint64 now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+      const qint64 rx = (now / p / 2 * 2 - 1) * p;
+      shdigi::DecodeBatch first;
+      first.mode = shdigi::DigitalMode::ft8;
+      first.slotStartEpochNanoseconds = rx - 2 * p;
+      first.receiver = controller.decodeReceiverId(true);
+      first.messages = {{.text = "AA5SH KK4JO R-15", .call1 = "AA5SH", .call2 = "KK4JO",
+                         .frequencyHz = 1942, .estimatedSnrDb = -3}};
+      controller.mainDecodes_.append(first);
+      controller.activateDecode(true, 0);
+      QCOMPARE(controller.selectedQsoMessage(), QString("KK4JO AA5SH RR73"));
+      controller.waveformTransmission_.reset();
+      controller.noteQsoTransmissionStarted((rx - p) / 1'000'000LL);
+      controller.completeQsoTransmission(3, rx - p);
+      QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::complete);
+      // KK4JO signs off; W1XYZ calls us in the same period.
+      const qint64 slot = scenario == 2 ? rx + 4 * p : rx;
+      shdigi::DecodeBatch next;
+      next.mode = shdigi::DigitalMode::ft8;
+      next.slotStartEpochNanoseconds = slot;
+      next.messages = {{.text = "AA5SH KK4JO 73", .call1 = "AA5SH", .call2 = "KK4JO",
+                        .frequencyHz = 1942, .estimatedSnrDb = -3},
+                       {.text = "AA5SH W1XYZ FN42", .call1 = "AA5SH", .call2 = "W1XYZ", .grid = "FN42",
+                        .frequencyHz = 1210, .estimatedSnrDb = -11}};
+      pushDecode(controller, next, controller.mainFrequencyHz_);
+      controller.pollDecodes();
+      if (scenario == 0) {
+        QVERIFY2(controller.waveformTransmission_, qPrintable(controller.errorText()));
+        QCOMPARE(controller.selectedQsoMessage(), QString("W1XYZ AA5SH -11"));
+        QVERIFY(!controller.autoReply() && !controller.callingCq());
+        QCOMPARE(controller.stationStore()->logEntries().size(), 1);  // KK4JO only.
+      } else {
+        QVERIFY(!controller.waveformTransmission_);
+        QCOMPARE(controller.selectedQsoMessage(), QString("KK4JO AA5SH RR73"));
+      }
+    }
+  }
+
   // A call started by hand that stalls (no reply, or the station stays busy)
   // stops after its attempts instead of waiting for the TX watchdog.
   void manualCallGivesUp() {

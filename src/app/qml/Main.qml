@@ -1563,6 +1563,7 @@ ApplicationWindow {
             apDecoding.checked = appController.apDecoding
             ntpClockCheck.checked = appController.ntpClockCheck
             decodeLogCheck.checked = appController.decodeLog
+            workNextCallerCheck.checked = appController.workNextCaller
             lotwUsers.checked = appController.lotwEnabled
             pskReporter.checked = appController.pskReporterEnabled
             distanceMiles.checked = aidSettings.miles
@@ -1581,6 +1582,7 @@ ApplicationWindow {
             appController.setApDecoding(apDecoding.checked)
             appController.setNtpClockCheck(ntpClockCheck.checked)
             appController.setDecodeLog(decodeLogCheck.checked)
+            appController.setWorkNextCaller(workNextCallerCheck.checked)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
             aidSettings.miles = distanceMiles.checked
@@ -1668,6 +1670,14 @@ ApplicationWindow {
                     model: ["First to call", "Strongest", "New DXCC first"]
                     Layout.preferredWidth: 150
                 }
+            }
+            CheckBox {
+                id: workNextCallerCheck
+                objectName: "workNextCallerCheck"
+                text: "After a contact I started, answer the next station calling me"
+                ToolTip.visible: hovered
+                ToolTip.text: "When a contact you started by clicking ends, a station that called you "
+                              + "during it is answered right away, picked by the Next station rule."
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -2315,7 +2325,7 @@ ApplicationWindow {
             visible: appController.callers.length > 0
             spacing: 6
             Label {
-                text: appController.callingCq ? "Calling you (next: " + ["first to call", "strongest", "new DXCC first"][appController.callerPolicy] + "):"
+                text: appController.callingCq || appController.workNextCaller ? "Calling you (next: " + ["first to call", "strongest", "new DXCC first"][appController.callerPolicy] + "):"
                                               : "Calling you:"
                 color: "#e0b25a"
                 font.pixelSize: 11

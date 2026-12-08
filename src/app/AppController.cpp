@@ -19,6 +19,8 @@
 #include <QMediaDevices>
 #include <QAudioDevice>
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -191,6 +193,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   wsjtUdpRemoteTx_ = settings.value(QStringLiteral("wsjtUdp/remoteTx"), false).toBool();
   apDecoding_ = settings.value(QStringLiteral("decoder/apDecoding"), true).toBool();
   ntpClockCheck_ = settings.value(QStringLiteral("clock/ntpCheck"), true).toBool();
+  decodeLog_ = settings.value(QStringLiteral("logging/decodeLog"), true).toBool();
   connect(&ntpClock_, &NtpClock::offsetChanged, this, [this] {
     lastClockStatus_ = clockStatus();
     emit streamHealthChanged();
@@ -1913,24 +1916,59 @@ void AppController::setNtpClockCheck(const bool enabled) {
   emit streamHealthChanged();
 }
 
-void AppController::enableSequenceLog() {
-  const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-  if (folder.isEmpty() || !QDir().mkpath(folder)) return;
-  sequenceLogPath_ = folder + QStringLiteral("/sequence.log");
+void AppController::enableLogFiles(const QString& folder) {
+  const auto root = folder.isEmpty()
+      ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : folder;
+  if (root.isEmpty() || !QDir().mkpath(root)) return;
+  sequenceLogPath_ = root + QStringLiteral("/sequence.log");
+  decodeLogPath_ = root + QStringLiteral("/ALL.TXT");
   logSequenceEvent(QStringLiteral("shDigital %1 started").arg(QStringLiteral(SHDIGI_VERSION)));
+}
+
+void AppController::appendLogFile(const QString& path, const QByteArray& text, const qint64 rotateBytes) {
+  // Keep the current file and one previous (name.1) once it grows past the limit.
+  if (QFileInfo(path).size() > rotateBytes) {
+    QFile::remove(path + QStringLiteral(".1"));
+    QFile::rename(path, path + QStringLiteral(".1"));
+  }
+  QFile file(path);
+  if (file.open(QIODevice::Append | QIODevice::Text)) file.write(text);
 }
 
 void AppController::logSequenceEvent(const QString& text) {
   if (sequenceLogPath_.isEmpty()) return;
-  // Keep about the last 2-4 MB: the current file and one previous.
-  if (QFileInfo(sequenceLogPath_).size() > 2 * 1024 * 1024) {
-    QFile::remove(sequenceLogPath_ + QStringLiteral(".1"));
-    QFile::rename(sequenceLogPath_, sequenceLogPath_ + QStringLiteral(".1"));
-  }
-  QFile file(sequenceLogPath_);
-  if (!file.open(QIODevice::Append | QIODevice::Text)) return;
-  file.write((QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")) +
-              QStringLiteral("  ") + text + QLatin1Char('\n')).toUtf8());
+  appendLogFile(sequenceLogPath_,
+                (QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")) +
+                 QStringLiteral("  ") + text + QLatin1Char('\n')).toUtf8(),
+                2LL * 1024 * 1024);
+}
+
+QString AppController::decodeLogLine(const qint64 slotMilliseconds, const quint64 dialHz, const bool transmit,
+                                     const shdigi::DigitalMode mode, const int snrDb,
+                                     const double deltaTimeSeconds, const int audioHz, const QString& text) {
+  const auto time = QDateTime::fromMSecsSinceEpoch(slotMilliseconds, QTimeZone::UTC)
+                        .toString(QStringLiteral("yyMMdd_HHmmss"));
+  return QString::asprintf("%s %10.3f %s %-6s %4d %4.1f %4d ", qPrintable(time), dialHz / 1e6,
+                           transmit ? "Tx" : "Rx", qPrintable(modeName(mode)), snrDb,
+                           deltaTimeSeconds, audioHz) + text;
+}
+
+void AppController::appendDecodeLog(const QStringList& lines) {
+  if (!decodeLog_ || decodeLogPath_.isEmpty() || lines.isEmpty()) return;
+  // Large like WSJT-X's ALL.TXT; one previous file is kept past 100 MB.
+  appendLogFile(decodeLogPath_, (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8(),
+                100LL * 1024 * 1024);
+}
+
+void AppController::setDecodeLog(const bool enabled) {
+  decodeLog_ = enabled;
+  QSettings().setValue(QStringLiteral("logging/decodeLog"), enabled);
+  emit operatingSettingsChanged();
+}
+
+void AppController::openLogFolder() const {
+  const auto folder = QFileInfo(decodeLogPath_.isEmpty() ? sequenceLogPath_ : decodeLogPath_).absolutePath();
+  if (!folder.isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
 }
 
 void AppController::startClockCheck() {
@@ -3087,6 +3125,13 @@ void AppController::pollDecodes() {
     std::vector<DecodeListModel::WorkedStatus> statuses;
     if (batch.receiver == decodeReceiverId(true)) statuses = mainDecodes_.append(batch, StationStore::bandForFrequency(batchDial));
     else if (batch.receiver == decodeReceiverId(false)) statuses = subDecodes_.append(batch, StationStore::bandForFrequency(batchDial));
+    QStringList logLines;
+    for (const auto& message : batch.messages)
+      logLines.push_back(decodeLogLine(batch.slotStartEpochNanoseconds / 1'000'000LL, batchDial, false,
+                                       batch.mode, qRound(message.estimatedSnrDb), message.deltaTimeSeconds,
+                                       qRound(message.frequencyHz), QString::fromStdString(message.text)) +
+                         (message.apDecoded() ? QStringLiteral(" AP") : QString()));
+    appendDecodeLog(logLines);
     for (std::size_t i = 0; i < batch.messages.size(); ++i) {
       const auto& message = batch.messages[i];
       dtMonitor_.add(batch.slotStartEpochNanoseconds / 1'000'000LL, message.deltaTimeSeconds,
@@ -3095,6 +3140,7 @@ void AppController::pollDecodes() {
       emit decodeReceived(QString::fromStdString(message.text), status.newCall, status.newDxcc, status.newGrid);
     }
     observeCallers(batch);
+    resendSignoffIfRepeated(batch);
     reportSpots(batch, batchDial);
     const auto decodeTime = QDateTime::fromMSecsSinceEpoch(
         batch.slotStartEpochNanoseconds / 1'000'000LL, QTimeZone::UTC).time();
@@ -4021,6 +4067,12 @@ void AppController::showSentMessage(const shdigi::TxSequencePlan& plan) {
 
 void AppController::noteQsoTransmissionStarted(qint64 milliseconds) {
   logSequenceEvent(QStringLiteral("TX     %1").arg(selectedQsoMessage()));
+  {
+    const auto mode = selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_;
+    const qint64 period = shdigi::slotMilliseconds(mode);
+    appendDecodeLog({decodeLogLine(milliseconds / period * period, selectedDialFrequencyHz_, true, mode, 0, 0.0,
+                                   static_cast<int>(selectedAudioFrequencyHz_), selectedQsoMessage())});
+  }
   if (houndMode_ && hound_.active()) {
     qsoLogDraft_["frequencyHz"] = static_cast<qulonglong>(selectedDialFrequencyHz_ + selectedAudioFrequencyHz_);
     qsoLogDraft_["audioFrequencyHz"] = selectedAudioFrequencyHz_;
@@ -4391,6 +4443,25 @@ void AppController::workCaller(const aids::Caller& caller) {
   // Resending RR73 to a partner already logged must not log it twice.
   if (caller.repeatSignoff && caller.workedToday) qsoLogSaved_ = true;
   requestSelectedTransmission();
+}
+
+void AppController::resendSignoffIfRepeated(const shdigi::DecodeBatch& batch) {
+  if (autoReply() || callingCq() || houndMode_ || !decodeSelected_ || !selectedMainReceiver_ ||
+      batch.receiver != decodeReceiverId(true) ||
+      qsoSequencer_.state() != shdigi::QsoSequenceState::complete ||
+      txPreviewRunning() || requestedTxDeadline_ ||
+      batch.slotStartEpochNanoseconds <= qsoSequencer_.lastTransmitSlot())
+    return;
+  const auto periodMs = shdigi::slotMilliseconds(batch.mode);
+  const auto caller = callerQueue_.best(callerPolicy_, batch.slotStartEpochNanoseconds / 1'000'000LL - periodMs);
+  if (!caller || !caller->repeatSignoff || caller->call != selectedTarget_) return;
+  if (signoffResendCall_ != caller->call) { signoffResendCall_ = caller->call; signoffResends_ = 0; }
+  if (signoffResends_ >= maximumSignoffResends ||
+      !shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) return;
+  ++signoffResends_;
+  logSequenceEvent(QStringLiteral("note   %1 repeated the R-report: sending RR73 again (%2/%3)")
+                       .arg(caller->call).arg(signoffResends_).arg(maximumSignoffResends));
+  workCaller(*caller);
 }
 
 void AppController::resumeCqOrWorkCaller() {

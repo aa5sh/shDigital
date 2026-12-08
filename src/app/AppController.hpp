@@ -126,6 +126,7 @@ class AppController final : public QObject {
   Q_PROPERTY(bool wsjtUdpRemoteTx READ wsjtUdpRemoteTx NOTIFY wsjtUdpSettingsChanged)
   Q_PROPERTY(bool apDecoding READ apDecoding NOTIFY operatingSettingsChanged)
   Q_PROPERTY(bool ntpClockCheck READ ntpClockCheck NOTIFY operatingSettingsChanged)
+  Q_PROPERTY(bool decodeLog READ decodeLog NOTIFY operatingSettingsChanged)
   Q_PROPERTY(QVariantMap wsjtHighlights READ wsjtHighlights NOTIFY wsjtHighlightsChanged)
   Q_PROPERTY(DecodeListModel* mainDecodes READ mainDecodes CONSTANT)
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
@@ -267,10 +268,17 @@ class AppController final : public QObject {
   // Starts the NTP clock check when enabled (the app does at startup; tests
   // never reach a time server).
   void startClockCheck();
-  // Writes QSO sequencing events (status, TX, replies, stops) to
-  // sequence.log in the app's data folder (the app does; tests do not).
-  void enableSequenceLog();
+  // Writes log files in the app's data folder (the app does; tests do not):
+  // sequence.log, QSO sequencing events (status, TX, replies, stops), and
+  // ALL.TXT, every decode and transmission in WSJT-X's line format.
+  void enableLogFiles(const QString& folder = {});
   [[nodiscard]] QString sequenceLogPath() const { return sequenceLogPath_; }
+  [[nodiscard]] QString decodeLogPath() const { return decodeLogPath_; }
+  [[nodiscard]] bool decodeLog() const { return decodeLog_; }
+  // One ALL.TXT line: "261208_001730    14.074 Rx FT8    -12  0.2 1525 CQ K1ABC FN42".
+  [[nodiscard]] static QString decodeLogLine(qint64 slotMilliseconds, quint64 dialHz, bool transmit,
+                                             shdigi::DigitalMode mode, int snrDb, double deltaTimeSeconds,
+                                             int audioHz, const QString& text);
   [[nodiscard]] QVariantList callers() const;
   [[nodiscard]] int callerPolicy() const { return static_cast<int>(callerPolicy_); }
   [[nodiscard]] int txWatchdogMinutes() const { return txWatchdogMinutes_; }
@@ -347,6 +355,9 @@ class AppController final : public QObject {
   Q_INVOKABLE void setWsjtUdpRemoteTx(bool allowed);
   Q_INVOKABLE void setApDecoding(bool enabled);
   Q_INVOKABLE void setNtpClockCheck(bool enabled);
+  Q_INVOKABLE void setDecodeLog(bool enabled);
+  // Shows ALL.TXT and sequence.log in Finder (Explorer on Windows).
+  Q_INVOKABLE void openLogFolder() const;
   Q_INVOKABLE void setCallAttempts(int callAttempts);
   Q_INVOKABLE void selectDecode(bool mainReceiver, int row);
   Q_INVOKABLE void clearSelection();
@@ -507,6 +518,12 @@ class AppController final : public QObject {
   // A call started by hand that stopped progressing: stop calling, keep the
   // station selected so Transmit tries again.
   void giveUpManualCall();
+  // A partner repeating its R-report after our RR73 missed it: send RR73
+  // again (CQ and Auto Reply do this through the caller queue).
+  void resendSignoffIfRepeated(const shdigi::DecodeBatch& batch);
+  static constexpr int maximumSignoffResends = 3;
+  QString signoffResendCall_;
+  int signoffResends_{};
   // Auto Reply, CQ, or a call started by hand that is sequencing on its own.
   [[nodiscard]] bool sequenceRunning() const {
     return autoReply() || callingCq() || qsoSequencer_.automatic() || qsoSequencer_.pausedForOtherQso();
@@ -538,6 +555,10 @@ class AppController final : public QObject {
   aids::DtMonitor dtMonitor_;
   QString lastClockStatus_;
   QString sequenceLogPath_;
+  QString decodeLogPath_;
+  bool decodeLog_{true};
+  void appendDecodeLog(const QStringList& lines);
+  static void appendLogFile(const QString& path, const QByteArray& text, qint64 rotateBytes);
   QString lastLoggedSequence_;
   QString lastLoggedError_;
   void logSequenceEvent(const QString& text);

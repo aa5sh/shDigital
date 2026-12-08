@@ -2267,6 +2267,50 @@ class DisplayTests : public QObject {
     controller.pending_.push_back({promise.get_future(), controller.generation_,
                                    controller.mainModeGeneration_, true, dial});
   }
+  void decodeLogFile() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("all.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    QVERIFY(controller.decodeLog());
+    // WSJT-X's ALL.TXT layout, transmissions included.
+    QCOMPARE(AppController::decodeLogLine(1'796'689'050'000LL, 14'074'000, false, shdigi::DigitalMode::ft8,
+                                          -12, 0.24, 1525, "CQ K1ABC FN42"),
+             QString("261208_001730     14.074 Rx FT8     -12  0.2 1525 CQ K1ABC FN42"));
+    QCOMPARE(AppController::decodeLogLine(1'796'689'057'500LL, 7'047'500, true, shdigi::DigitalMode::ft4,
+                                          0, 0.0, 1825, "K1ABC AA5SH -06"),
+             QString("261208_001737      7.048 Tx FT4       0  0.0 1825 K1ABC AA5SH -06"));
+    // Nothing is written until the app enables its log files.
+    shdigi::DecodeBatch batch;
+    batch.mode = shdigi::DigitalMode::ft8;
+    batch.slotStartEpochNanoseconds = 1'796'689'050'000'000'000LL;
+    batch.messages = {{.text = "CQ K1ABC FN42", .call1 = "CQ", .call2 = "K1ABC", .grid = "FN42",
+                       .frequencyHz = 1525, .deltaTimeSeconds = 0.2F, .estimatedSnrDb = -12},
+                      {.text = "AA5SH W9XYZ R-21", .call1 = "AA5SH", .call2 = "W9XYZ",
+                       .frequencyHz = 820, .deltaTimeSeconds = 0.1F, .estimatedSnrDb = -23,
+                       .flags = 1u << 19}};
+    pushDecode(controller, batch, 14'074'000);
+    controller.pollDecodes();
+    QVERIFY(controller.decodeLogPath().isEmpty());
+    QTemporaryDir logs;
+    controller.enableLogFiles(logs.path());
+    pushDecode(controller, batch, 14'074'000);
+    controller.pollDecodes();
+    QFile all(logs.filePath("ALL.TXT"));
+    QVERIFY(all.open(QIODevice::ReadOnly | QIODevice::Text));
+    const auto lines = QString::fromUtf8(all.readAll()).split('\n', Qt::SkipEmptyParts);
+    QCOMPARE(lines.size(), 2);
+    QCOMPARE(lines[0], QString("261208_001730     14.074 Rx FT8     -12  0.2 1525 CQ K1ABC FN42"));
+    QCOMPARE(lines[1], QString("261208_001730     14.074 Rx FT8     -23  0.1  820 AA5SH W9XYZ R-21 AP"));
+    all.close();
+    QVERIFY(QFile::exists(logs.filePath("sequence.log")));
+    // Turned off: nothing more is written.
+    controller.setDecodeLog(false);
+    pushDecode(controller, batch, 14'074'000);
+    controller.pollDecodes();
+    QCOMPARE(QFileInfo(logs.filePath("ALL.TXT")).size(), all.size());
+  }
   void operatingAids() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -2928,6 +2972,67 @@ class DisplayTests : public QObject {
     controller.processQsoReceiveBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("CQ"));
     QVERIFY(!controller.automaticQso());
+  }
+
+  // After our RR73, a partner repeating its R-report missed it: RR73 goes
+  // out again on a call started by hand, as CQ and Auto Reply already do.
+  void manualCallResendsRr73() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    FakeRadio radio;
+    radio.radioMode = QByteArray::fromHex("0101");
+    radio.radioData = QByteArray::fromHex("060101");
+    radio.frequencyBcd = QByteArray::fromHex("0040070700");
+    QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+        {"id", "705"}, {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+        {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"}, {"mainMode", "FT8"}}});
+    QSettings().setValue("radio/activeProfile", "705");
+    AppController controller(nullptr, settings.filePath("rr73.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.stationStore_.setAutoLog(true);
+    controller.connectK4("127.0.0.1", radio.control.localPort(), "password", "FT8", "FT8");
+    QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    QTRY_VERIFY(controller.connected());
+    QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+    QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+    const qint64 p = 15'000'000'000LL;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+    const qint64 rx = (now / p / 2 * 2 - 1) * p;  // Their periods are odd.
+    auto rogerFrom = [&](qint64 slot) {
+      shdigi::DecodeBatch b;
+      b.mode = shdigi::DigitalMode::ft8;
+      b.slotStartEpochNanoseconds = slot;
+      b.messages = {{.text = "AA5SH KK4JO R-15", .call1 = "AA5SH", .call2 = "KK4JO",
+                     .frequencyHz = 1942, .estimatedSnrDb = -3}};
+      return b;
+    };
+    auto first = rogerFrom(rx - 2 * p);
+    first.receiver = controller.decodeReceiverId(true);
+    controller.mainDecodes_.append(first);
+    controller.activateDecode(true, 0);
+    QCOMPARE(controller.selectedQsoMessage(), QString("KK4JO AA5SH RR73"));
+    QVERIFY(controller.waveformTransmission_);
+    controller.waveformTransmission_.reset();
+    controller.noteQsoTransmissionStarted((rx - p) / 1'000'000LL);
+    controller.completeQsoTransmission(3, rx - p);
+    QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::complete);
+    QTRY_COMPARE(controller.stationStore()->logEntries().size(), 1);
+    // They send R-15 again: RR73 again, logged once.
+    pushDecode(controller, rogerFrom(rx), controller.mainFrequencyHz_);
+    controller.pollDecodes();
+    QVERIFY2(controller.waveformTransmission_, qPrintable(controller.errorText()));
+    QCOMPARE(controller.selectedQsoMessage(), QString("KK4JO AA5SH RR73"));
+    QVERIFY(!controller.autoReply() && !controller.callingCq());
+    controller.waveformTransmission_.reset();
+    controller.noteQsoTransmissionStarted((rx + p) / 1'000'000LL);
+    controller.completeQsoTransmission(3, rx + p);
+    QCOMPARE(controller.stationStore()->logEntries().size(), 1);
+    // A cap keeps a station that never copies us from being called forever.
+    controller.signoffResends_ = AppController::maximumSignoffResends;
+    pushDecode(controller, rogerFrom(rx + 2 * p), controller.mainFrequencyHz_);
+    controller.pollDecodes();
+    QVERIFY(!controller.waveformTransmission_);
   }
 
   // A call started by hand that stalls (no reply, or the station stays busy)

@@ -1562,6 +1562,7 @@ ApplicationWindow {
             txWatchdog.value = appController.txWatchdogMinutes
             apDecoding.checked = appController.apDecoding
             ntpClockCheck.checked = appController.ntpClockCheck
+            decodeLogCheck.checked = appController.decodeLog
             lotwUsers.checked = appController.lotwEnabled
             pskReporter.checked = appController.pskReporterEnabled
             distanceMiles.checked = aidSettings.miles
@@ -1579,6 +1580,7 @@ ApplicationWindow {
             appController.setCallAttempts(callAttempts.value)
             appController.setApDecoding(apDecoding.checked)
             appController.setNtpClockCheck(ntpClockCheck.checked)
+            appController.setDecodeLog(decodeLogCheck.checked)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
             aidSettings.miles = distanceMiles.checked
@@ -1694,6 +1696,13 @@ ApplicationWindow {
                 ToolTip.visible: hovered
                 ToolTip.text: "Every 15 minutes and after sleep, asks a time server (NTP) how far off this "
                               + "computer's clock is. Without it, the clock is judged from decode DT only."
+            }
+            CheckBox {
+                id: decodeLogCheck
+                objectName: "decodeLogCheck"
+                text: "Save all decodes and transmissions (ALL.TXT)"
+                ToolTip.visible: hovered
+                ToolTip.text: "Written in WSJT-X's ALL.TXT format; Station ▾ → Show log files."
             }
             CheckBox { id: distanceMiles; text: "Show distances in miles" }
             CheckBox { id: lotwUsers; text: "Mark LoTW users (weekly ARRL list)" }
@@ -2229,6 +2238,7 @@ ApplicationWindow {
                         }
                         MenuItem { text: "Decode highlights…"; onTriggered: highlightDialog.open() }
                         MenuItem { text: "Station settings…"; onTriggered: settingsDialog.open() }
+                        MenuItem { text: "Show log files"; onTriggered: appController.openLogFolder() }
                         Menu {
                             title: "Operating mode"
                             MenuItem {

@@ -28,7 +28,7 @@ int main(int argc, char* argv[]) {
 
   QQmlApplicationEngine engine;
   AppController controller;
-  controller.enableSequenceLog();
+  controller.enableLogFiles();
   controller.startClockCheck();
   qInfo() << "Startup: controller ready in" << startup.elapsed() << "ms";
 #ifdef Q_OS_IOS

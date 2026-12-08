@@ -6,6 +6,8 @@
 #include <QString>
 #include <QTime>
 
+#include <optional>
+
 namespace shdigi::wsjt {
 
 inline constexpr quint32 magic = 0xadbccbdaU;
@@ -68,6 +70,41 @@ struct LoggedQso {
   QString satelliteMode;
   QString receiveFrequency;
 };
+
+// Messages a server (GridTracker, JTAlert, a logger) sends back to the client.
+enum class InboundType : quint32 {
+  clear = 3, reply = 4, close = 6, replay = 7, haltTx = 8, freeText = 9,
+  location = 11, highlightCallsign = 13, switchConfiguration = 14, configure = 15
+};
+
+struct InboundMessage {
+  InboundType type{};
+  QString id;
+  // Reply: the decode the operator double-clicked.
+  QTime time;
+  qint32 snr{};
+  double deltaTimeSeconds{};
+  quint32 deltaFrequencyHz{};
+  QString mode;
+  QString text;
+  bool lowConfidence{};
+  quint8 modifiers{};
+  // HaltTx: true stops automatic TX only; false halts now.
+  bool autoTxOnly{};
+  // Clear: 0 band activity, 1 Rx frequency, 2 both.
+  quint8 window{};
+  // HighlightCallsign: "#rrggbb", or empty for an invalid (clearing) color.
+  QString callsign;
+  QString background;
+  QString foreground;
+  bool highlightLast{};
+  // FreeText / Location.
+  bool send{};
+};
+
+// Parses one datagram. Empty for anything malformed, truncated, of another
+// protocol, or of a message type this client does not act on.
+[[nodiscard]] std::optional<InboundMessage> parseInbound(const QByteArray& datagram);
 
 [[nodiscard]] QByteArray heartbeat(const QString& id,
                                    const QString& version,

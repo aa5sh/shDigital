@@ -122,6 +122,8 @@ class AppController final : public QObject {
   Q_PROPERTY(bool wsjtUdpEnabled READ wsjtUdpEnabled NOTIFY wsjtUdpSettingsChanged)
   Q_PROPERTY(QString wsjtUdpHost READ wsjtUdpHost NOTIFY wsjtUdpSettingsChanged)
   Q_PROPERTY(int wsjtUdpPort READ wsjtUdpPort NOTIFY wsjtUdpSettingsChanged)
+  Q_PROPERTY(bool wsjtUdpRemoteTx READ wsjtUdpRemoteTx NOTIFY wsjtUdpSettingsChanged)
+  Q_PROPERTY(QVariantMap wsjtHighlights READ wsjtHighlights NOTIFY wsjtHighlightsChanged)
   Q_PROPERTY(DecodeListModel* mainDecodes READ mainDecodes CONSTANT)
   Q_PROPERTY(DecodeListModel* subDecodes READ subDecodes CONSTANT)
   Q_PROPERTY(CwReceiver* mainCw READ mainCw CONSTANT)
@@ -307,6 +309,9 @@ class AppController final : public QObject {
   [[nodiscard]] bool wsjtUdpEnabled() const { return wsjtUdpEnabled_; }
   [[nodiscard]] QString wsjtUdpHost() const { return wsjtUdpHost_; }
   [[nodiscard]] int wsjtUdpPort() const { return wsjtUdpPort_; }
+  [[nodiscard]] bool wsjtUdpRemoteTx() const { return wsjtUdpRemoteTx_; }
+  // Callsign -> "#rrggbb" set by GridTracker/JTAlert HighlightCallsign.
+  [[nodiscard]] QVariantMap wsjtHighlights() const { return wsjtHighlights_; }
   [[nodiscard]] DecodeListModel* mainDecodes() { return &mainDecodes_; }
   [[nodiscard]] DecodeListModel* subDecodes() { return &subDecodes_; }
 
@@ -322,6 +327,8 @@ class AppController final : public QObject {
                                       const QString& grid);
   Q_INVOKABLE void setWsjtUdpSettings(bool enabled, const QString& host,
                                       int port);
+  // Lets a Reply from GridTracker/JTAlert start a call, not just select it.
+  Q_INVOKABLE void setWsjtUdpRemoteTx(bool allowed);
   Q_INVOKABLE void setCallAttempts(int callAttempts);
   Q_INVOKABLE void selectDecode(bool mainReceiver, int row);
   Q_INVOKABLE void clearSelection();
@@ -377,6 +384,7 @@ class AppController final : public QObject {
   void onAirSafetyChanged();
   void txWorkflowChanged();
   void wsjtUdpSettingsChanged();
+  void wsjtHighlightsChanged();
   void operatingSettingsChanged();
   void callersChanged();
   void lotwChanged();
@@ -466,6 +474,8 @@ class AppController final : public QObject {
   void updateRequestedTransmission();
   // Ends CQ / Auto Reply / auto-sequencing and forgets tried stations.
   void stopAutomaticOperation();
+  // Acts on Reply / HaltTx / Clear / Replay / HighlightCallsign from a server.
+  void handleWsjtMessage(const shdigi::wsjt::InboundMessage& message);
   // Stops RF and returns to receive; leaves automatic operation running.
   void stopTransmitting();
   // cancelTxPreview() without ending automatic operation.
@@ -683,4 +693,6 @@ class AppController final : public QObject {
   bool wsjtUdpEnabled_{};
   QString wsjtUdpHost_{QStringLiteral("127.0.0.1")};
   int wsjtUdpPort_{2237};
+  bool wsjtUdpRemoteTx_{};
+  QVariantMap wsjtHighlights_;
 };

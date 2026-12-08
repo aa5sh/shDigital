@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/interoperability/WsjtMessageCodec.hpp"
+#include "shdigi/interoperability/WsjtUdpReporter.hpp"
 
+#include <QCoreApplication>
 #include <QDataStream>
+#include <QElapsedTimer>
+#include <QNetworkDatagram>
+#include <QUdpSocket>
 #include <QDateTime>
 #include <QTimeZone>
 
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 
 namespace {
@@ -19,6 +25,25 @@ void require(const bool condition, const char* message) {
 void configure(QDataStream& stream) {
   stream.setVersion(QDataStream::Qt_5_4);
   stream.setByteOrder(QDataStream::BigEndian);
+}
+
+// A server-to-client message, as GridTracker/JTAlert would send it.
+QByteArray serverMessage(const quint32 type, const QByteArray& id,
+                         const std::function<void(QDataStream&)>& payload = {},
+                         const quint32 schema = 3) {
+  QByteArray bytes;
+  QDataStream stream(&bytes, QIODevice::WriteOnly);
+  configure(stream);
+  stream << shdigi::wsjt::magic << schema << type << id;
+  if (payload) payload(stream);
+  return bytes;
+}
+
+// QColor stream layout: spec (1 = RGB), alpha, red, green, blue, pad.
+void writeColor(QDataStream& stream, const qint8 spec, const quint8 red,
+                const quint8 green, const quint8 blue) {
+  stream << spec << quint16{0xffff} << quint16(red * 0x101) << quint16(green * 0x101)
+         << quint16(blue * 0x101) << quint16{0};
 }
 
 void checkHeader(QDataStream& stream, const quint32 expectedType) {
@@ -99,5 +124,84 @@ int main() {
   configure(clear);
   checkHeader(clear, 3);
   require(clear.atEnd(), "clear has no payload");
+
+  // Inbound: Reply carries the double-clicked decode.
+  using shdigi::wsjt::InboundType;
+  const auto reply = shdigi::wsjt::parseInbound(serverMessage(4, "WSJT-X", [](QDataStream& s) {
+    s << QTime(12, 34, 45) << qint32{-17} << 0.25 << quint32{1450} << QByteArray("~")
+      << QByteArray("CQ K1ABC FN42") << false << quint8{0};
+  }));
+  require(reply && reply->type == InboundType::reply && reply->id == "WSJT-X" &&
+              reply->time == QTime(12, 34, 45) && reply->snr == -17 &&
+              reply->deltaFrequencyHz == 1450 && reply->text == "CQ K1ABC FN42",
+          "reply parsed");
+  const auto halt = shdigi::wsjt::parseInbound(serverMessage(8, "WSJT-X", [](QDataStream& s) { s << true; }));
+  require(halt && halt->type == InboundType::haltTx && halt->autoTxOnly, "halt tx parsed");
+  const auto highlight = shdigi::wsjt::parseInbound(serverMessage(13, "WSJT-X", [](QDataStream& s) {
+    s << QByteArray("JA1XYZ");
+    writeColor(s, 1, 0x12, 0xab, 0xff);
+    writeColor(s, 0, 0, 0, 0);
+    s << true;
+  }));
+  require(highlight && highlight->callsign == "JA1XYZ" && highlight->background == "#12abff" &&
+              highlight->foreground.isEmpty() && highlight->highlightLast,
+          "highlight colors parsed");
+  const auto clearBoth = shdigi::wsjt::parseInbound(serverMessage(3, "WSJT-X", [](QDataStream& s) { s << quint8{0}; }));
+  require(clearBoth && clearBoth->type == InboundType::clear && clearBoth->window == 0, "clear window parsed");
+  const auto oldClear = shdigi::wsjt::parseInbound(serverMessage(3, "WSJT-X", {}, 2));
+  require(oldClear && oldClear->window == 2, "schema 2 clear means both windows");
+  require(shdigi::wsjt::parseInbound(serverMessage(7, "WSJT-X"))->type == InboundType::replay, "replay parsed");
+  // Malformed, truncated, foreign or unsupported datagrams are rejected.
+  auto truncated = serverMessage(4, "WSJT-X", [](QDataStream& s) { s << QTime(1, 2, 3) << qint32{-1}; });
+  require(!shdigi::wsjt::parseInbound(truncated), "truncated reply rejected");
+  require(!shdigi::wsjt::parseInbound(QByteArray("not wsjt")), "foreign datagram rejected");
+  require(!shdigi::wsjt::parseInbound(serverMessage(0, "WSJT-X", [](QDataStream& s) {
+            s << quint32{3} << QByteArray("x") << QByteArray(); })),
+          "client message types are not acted on");
+  require(!shdigi::wsjt::parseInbound(serverMessage(8, "", [](QDataStream& s) { s << false; })),
+          "messages without an id rejected");
+
+  // Over loopback: replies to our port reach the app only for our id.
+  int argc = 1;
+  char name[] = "wsjt";
+  char* argv[] = {name, nullptr};
+  QCoreApplication app(argc, argv);
+  QUdpSocket server;
+  require(server.bind(QHostAddress::LocalHost, 0), "server bind");
+  shdigi::wsjt::UdpReporter reporter;
+  std::vector<shdigi::wsjt::InboundMessage> received;
+  QObject::connect(&reporter, &shdigi::wsjt::UdpReporter::messageReceived,
+                   [&](const shdigi::wsjt::InboundMessage& message) { received.push_back(message); });
+  reporter.configure(true, QStringLiteral("127.0.0.1"), server.localPort());
+  const auto waitFor = [&](const std::function<bool()>& done) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!done() && timer.elapsed() < 3000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+      server.waitForReadyRead(20);
+    }
+    return done();
+  };
+  QNetworkDatagram hello;
+  require(waitFor([&] {
+    while (server.hasPendingDatagrams()) hello = server.receiveDatagram();
+    return hello.isValid();
+  }), "heartbeat reaches the server");
+  const auto replyTo = [&](const QByteArray& datagram) {
+    server.writeDatagram(datagram, hello.senderAddress(), static_cast<quint16>(hello.senderPort()));
+  };
+  replyTo(serverMessage(8, "OtherClient", [](QDataStream& s) { s << false; }));
+  replyTo(serverMessage(8, "WSJT-X", [](QDataStream& s) { s << false; }));
+  require(waitFor([&] { return !received.empty(); }), "halt delivered");
+  require(received.size() == 1 && received.front().type == InboundType::haltTx &&
+              !received.front().autoTxOnly,
+          "only our client id is delivered");
+  // Pointed at another server, the reporter ignores this computer's sender.
+  reporter.configure(true, QStringLiteral("192.0.2.1"), 2237);  // TEST-NET-1: never us.
+  received.clear();
+  server.writeDatagram(serverMessage(8, "WSJT-X", [](QDataStream& s) { s << false; }),
+                       QHostAddress::LocalHost, reporter.localPort());
+  waitFor([] { return false; });  // Wait out the window so a datagram would arrive.
+  require(received.empty(), "messages from other senders are ignored");
   return 0;
 }

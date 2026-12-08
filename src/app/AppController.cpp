@@ -183,6 +183,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   wsjtUdpHost_ = settings.value(QStringLiteral("wsjtUdp/host"),
                                 QStringLiteral("127.0.0.1")).toString();
   wsjtUdpPort_ = settings.value(QStringLiteral("wsjtUdp/port"), 2237).toInt();
+  wsjtUdpRemoteTx_ = settings.value(QStringLiteral("wsjtUdp/remoteTx"), false).toBool();
   maximumCallAttempts_ = std::clamp(
       settings.value(QStringLiteral("qso/callAttempts"), 3).toInt(), 1, 10);
   callerPolicy_ = static_cast<aids::CallerPolicy>(
@@ -200,6 +201,8 @@ AppController::AppController(QObject* parent, const QString& databasePath,
     errorText_ = detail;
     emit errorTextChanged();
   });
+  connect(&wsjtUdp_, &shdigi::wsjt::UdpReporter::messageReceived, this,
+          &AppController::handleWsjtMessage);
   decodePollTimer_.setInterval(50);
   connect(this, &AppController::selectionChanged,
           this, &AppController::txWorkflowChanged);
@@ -1861,7 +1864,105 @@ void AppController::setWsjtUdpSettings(const bool enabled, const QString& host,
   settings.setValue(QStringLiteral("wsjtUdp/host"), wsjtUdpHost_);
   settings.setValue(QStringLiteral("wsjtUdp/port"), wsjtUdpPort_);
   wsjtUdp_.configure(enabled, wsjtUdpHost_, static_cast<quint16>(wsjtUdpPort_));
+  if (!enabled && !wsjtHighlights_.isEmpty()) {
+    wsjtHighlights_.clear();
+    emit wsjtHighlightsChanged();
+  }
   emit wsjtUdpSettingsChanged();
+}
+
+void AppController::setWsjtUdpRemoteTx(const bool allowed) {
+  wsjtUdpRemoteTx_ = allowed;
+  QSettings().setValue(QStringLiteral("wsjtUdp/remoteTx"), allowed);
+  emit wsjtUdpSettingsChanged();
+}
+
+void AppController::handleWsjtMessage(const shdigi::wsjt::InboundMessage& message) {
+  using shdigi::wsjt::InboundType;
+  switch (message.type) {
+    case InboundType::haltTx:
+      // Halt is always honoured: stopping TX is never the unsafe choice.
+      if (message.autoTxOnly) stopAutomaticOperation();  // The current period may finish.
+      else haltTx();
+      errorText_ = message.autoTxOnly ? QStringLiteral("Automatic TX stopped by another app.")
+                                      : QStringLiteral("TX halted by another app.");
+      emit errorTextChanged();
+      emit qsoMessagePlanChanged();
+      emit txWorkflowChanged();
+      return;
+    case InboundType::reply: {
+      // Find the decode the other app double-clicked: same text, same period.
+      const auto text = message.text.trimmed();
+      const qint64 timeOfDay = message.time.isValid() ? message.time.msecsSinceStartOfDay() : -1;
+      std::optional<std::pair<bool, int>> found;
+      qint64 newest = -1;
+      for (const bool main : {true, false}) {
+        const auto& model = main ? mainDecodes_ : subDecodes_;
+        for (int row = 0; row < model.rowCount(); ++row) {
+          const auto candidate = model.selectionAt(row);
+          if (!candidate || QString::fromStdString(candidate->message.text).trimmed() != text) continue;
+          if (timeOfDay >= 0 &&
+              std::abs(candidate->slotMilliseconds % 86'400'000LL - timeOfDay) > 1'000) continue;
+          if (candidate->slotMilliseconds > newest) {
+            newest = candidate->slotMilliseconds;
+            found = std::pair{main, row};
+          }
+        }
+      }
+      if (!found) {
+        errorText_ = QStringLiteral("Reply from another app ignored: %1 is not in the decode list.").arg(text);
+        emit errorTextChanged();
+        return;
+      }
+      if (wsjtUdpRemoteTx_) { activateDecode(found->first, found->second); return; }
+      // Without permission a Reply only selects, and never interrupts TX.
+      if (transmitRequested() || txPreviewRunning() || automaticQso() ||
+          operatingMode_ != OperatingMode::off) {
+        errorText_ = QStringLiteral("Reply from another app ignored while transmitting. "
+                                    "Allow other apps to start calls in Settings.");
+        emit errorTextChanged();
+        return;
+      }
+      selectDecode(found->first, found->second);
+      return;
+    }
+    case InboundType::clear:
+      if (message.window == 1) return;  // No separate Rx-frequency window here.
+      mainDecodes_.clear();
+      subDecodes_.clear();
+      return;
+    case InboundType::replay:
+      for (const bool main : {true, false}) {
+        const auto& model = main ? mainDecodes_ : subDecodes_;
+        for (int row = 0; row < model.rowCount(); ++row) {
+          const auto decoded = model.selectionAt(row);
+          if (!decoded) continue;
+          wsjtUdp_.sendDecode({
+              .time = QDateTime::fromMSecsSinceEpoch(decoded->slotMilliseconds, QTimeZone::UTC).time(),
+              .snr = static_cast<qint32>(std::lround(decoded->message.estimatedSnrDb)),
+              .deltaTimeSeconds = decoded->message.deltaTimeSeconds,
+              .deltaFrequencyHz = static_cast<quint32>(std::max(0.0F, decoded->message.frequencyHz)),
+              .mode = modeName(decoded->mode),
+              .text = QString::fromStdString(decoded->message.text)}, false);
+        }
+      }
+      return;
+    case InboundType::highlightCallsign: {
+      const auto call = message.callsign.trimmed().toUpper();
+      if (call.isEmpty()) return;
+      const auto color = message.background.isEmpty() ? message.foreground : message.background;
+      if (color.isEmpty()) {
+        if (wsjtHighlights_.remove(call) == 0) return;
+      } else {
+        if (!wsjtHighlights_.contains(call) && wsjtHighlights_.size() >= 5000) return;
+        wsjtHighlights_.insert(call, color);
+      }
+      emit wsjtHighlightsChanged();
+      return;
+    }
+    default:
+      return;  // Close, FreeText, Location and configuration changes are not acted on.
+  }
 }
 
 void AppController::setCallAttempts(const int callAttempts) {

@@ -47,6 +47,7 @@ class DecodeListModel final : public QAbstractListModel {
   struct Selection {
     qint64 slotMilliseconds{};
     shdigi::DecodedMessage message;
+    shdigi::DigitalMode mode{shdigi::DigitalMode::ft8};
   };
 
   explicit DecodeListModel(QObject* parent = nullptr);

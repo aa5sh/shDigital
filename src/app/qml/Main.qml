@@ -197,7 +197,21 @@ ApplicationWindow {
         if (width <= 0) return 0
         return Math.max(0, Math.min(3000, Math.round(x * 3000 / width)))
     }
+    // Color GridTracker/JTAlert asked for (HighlightCallsign), if any.
+    function remoteHighlight(message) {
+        const marks = appController.wsjtHighlights
+        if (!marks) return ""
+        const words = message.toUpperCase().split(/\s+/)
+        for (let i = 0; i < words.length; ++i) {
+            const color = marks[words[i].replace(/[<>]/g, "")]
+            if (color) return color
+        }
+        return ""
+    }
+
     function highlightColor(message) {
+        const remote = remoteHighlight(message)
+        if (remote.length) return remote
         if (!highlightSettings.enabled) return ""
         if (matchesRule(message, appController.stationCallsign)) return "#613342"
         if (appController.decodeSelected && matchesRule(message, appController.selectedTarget)) return "#244c68"
@@ -1533,6 +1547,7 @@ ApplicationWindow {
             udpEnabled.checked = appController.wsjtUdpEnabled
             udpHost.text = appController.wsjtUdpHost
             udpPort.value = appController.wsjtUdpPort
+            udpRemoteTx.checked = appController.wsjtUdpRemoteTx
             callAttempts.value = appController.callAttempts
             callerPolicy.currentIndex = appController.callerPolicy
             txWatchdog.value = appController.txWatchdogMinutes
@@ -1549,6 +1564,7 @@ ApplicationWindow {
                                               settingsGrid.text)
             appController.setWsjtUdpSettings(udpEnabled.checked, udpHost.text,
                                              udpPort.value)
+            appController.setWsjtUdpRemoteTx(udpRemoteTx.checked)
             appController.setCallAttempts(callAttempts.value)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
@@ -1599,7 +1615,7 @@ ApplicationWindow {
             }
             CheckBox {
                 id: udpEnabled
-                text: "Send WSJT-X UDP messages"
+                text: "WSJT-X UDP (GridTracker, JTAlert, loggers)"
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -1617,6 +1633,15 @@ ApplicationWindow {
                     editable: true
                     Layout.preferredWidth: 105
                 }
+            }
+            CheckBox {
+                id: udpRemoteTx
+                objectName: "udpRemoteTxCheck"
+                enabled: udpEnabled.checked
+                text: "Let other apps start a call (Reply)"
+                ToolTip.visible: hovered
+                ToolTip.text: "Off: a double-click in GridTracker/JTAlert only selects the station. "
+                              + "Halt TX from other apps always works."
             }
             Label { text: "Operating aids"; color: "#65c7e8"; font.bold: true; Layout.topMargin: 6 }
             RowLayout {

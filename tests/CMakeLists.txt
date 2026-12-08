@@ -72,7 +72,7 @@ endif()
 
 if(TARGET shdigi_wsjt_udp)
   add_executable(shdigi_wsjt_udp_tests interoperability/WsjtMessageCodecTests.cpp)
-  target_link_libraries(shdigi_wsjt_udp_tests PRIVATE shdigi_wsjt_udp Qt6::Core)
+  target_link_libraries(shdigi_wsjt_udp_tests PRIVATE shdigi_wsjt_udp Qt6::Core Qt6::Network)
   add_test(NAME shdigi_wsjt_udp_tests COMMAND shdigi_wsjt_udp_tests)
   add_executable(shdigi_psk_reporter_tests interoperability/PskReporterTests.cpp)
   target_link_libraries(shdigi_psk_reporter_tests PRIVATE shdigi_wsjt_udp Qt6::Core Qt6::Network)

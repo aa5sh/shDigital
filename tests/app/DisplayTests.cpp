@@ -2702,6 +2702,33 @@ class DisplayTests : public QObject {
     controller.setOperatingAids(0, controller.txWatchdogMinutes_, false, false);
 
     controller.mainDecodes_.append(batch);
+    {
+      // A WSJT-X UDP Reply only selects unless other apps may start calls.
+      const auto first = controller.mainDecodes_.selectionAt(0);
+      QVERIFY(first);
+      shdigi::wsjt::InboundMessage reply;
+      reply.type = shdigi::wsjt::InboundType::reply;
+      reply.id = QStringLiteral("WSJT-X");
+      reply.time = QDateTime::fromMSecsSinceEpoch(first->slotMilliseconds, QTimeZone::UTC).time();
+      reply.text = QString::fromStdString(first->message.text);
+      controller.handleWsjtMessage(reply);
+      QVERIFY(controller.decodeSelected_);
+      QCOMPARE(controller.selectedTarget(), controller.targetCall(first->message));
+      QVERIFY(!controller.waveformTransmission_);
+      controller.setWsjtUdpRemoteTx(true);
+      controller.handleWsjtMessage(reply);
+      QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText()));
+      // Halt from another app is always honoured.
+      shdigi::wsjt::InboundMessage halt;
+      halt.type = shdigi::wsjt::InboundType::haltTx;
+      halt.id = QStringLiteral("WSJT-X");
+      controller.handleWsjtMessage(halt);
+      QVERIFY(!controller.automaticQso());
+      QVERIFY(controller.errorText().startsWith("TX halted by another app"));
+      QTRY_VERIFY(!controller.txPreviewRunning());
+      controller.waveformTransmission_.reset();
+      controller.setWsjtUdpRemoteTx(false);
+    }
     controller.activateDecode(true, 0);
     QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText()));
     QVERIFY(controller.automaticQso());
@@ -2754,6 +2781,51 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.automaticQso());
     QVERIFY(controller.errorText().contains("working someone else"));
     controller.haltTx();
+  }
+
+  void wsjtUdpCommands() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("udp.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    QVERIFY(!controller.wsjtUdpRemoteTx());
+    shdigi::wsjt::InboundMessage message;
+    message.id = QStringLiteral("WSJT-X");
+    // HighlightCallsign sets and clears a per-call color.
+    message.type = shdigi::wsjt::InboundType::highlightCallsign;
+    message.callsign = QStringLiteral("ja1xyz");
+    message.background = QStringLiteral("#12abff");
+    controller.handleWsjtMessage(message);
+    QCOMPARE(controller.wsjtHighlights().value("JA1XYZ").toString(), QString("#12abff"));
+    message.background.clear();
+    controller.handleWsjtMessage(message);
+    QVERIFY(controller.wsjtHighlights().isEmpty());
+    // Clear empties the decode lists without touching the selection.
+    shdigi::DecodeBatch batch;
+    batch.slotStartEpochNanoseconds = 15'000'000'000LL * 1000;
+    batch.messages = {{.text = "CQ K1ABC FN42", .call2 = "K1ABC", .frequencyHz = 1500}};
+    controller.mainDecodes_.append(batch);
+    QCOMPARE(controller.mainDecodes_.rowCount(), 1);
+    message.type = shdigi::wsjt::InboundType::replay;
+    controller.handleWsjtMessage(message);  // Disabled reporter: nothing sent, nothing breaks.
+    message.type = shdigi::wsjt::InboundType::clear;
+    message.window = 1;
+    controller.handleWsjtMessage(message);
+    QCOMPARE(controller.mainDecodes_.rowCount(), 1);
+    message.window = 2;
+    controller.handleWsjtMessage(message);
+    QCOMPARE(controller.mainDecodes_.rowCount(), 0);
+    // A Reply for a decode we do not have is reported, not acted on.
+    message.type = shdigi::wsjt::InboundType::reply;
+    message.text = QStringLiteral("CQ K1ABC FN42");
+    controller.handleWsjtMessage(message);
+    QVERIFY(!controller.decodeSelected_);
+    QVERIFY(controller.errorText().contains("not in the decode list"));
+    // The permission is saved.
+    controller.setWsjtUdpRemoteTx(true);
+    QVERIFY(QSettings().value("wsjtUdp/remoteTx").toBool());
+    controller.setWsjtUdpRemoteTx(false);
   }
 
   void callingCq_data() { automaticQsoScheduling_data(); }

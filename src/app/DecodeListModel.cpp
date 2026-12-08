@@ -175,7 +175,7 @@ std::optional<DecodeListModel::Selection> DecodeListModel::selectionAt(
   if (row < 0 || row >= rowCount()) return std::nullopt;
   const auto& value = rows_[static_cast<std::size_t>(row)];
   if (value.transmitted) return std::nullopt;
-  return Selection{value.slotMilliseconds, value.message};
+  return Selection{value.slotMilliseconds, value.message, value.mode};
 }
 
 void DecodeListModel::setSelectedRow(const int row) {

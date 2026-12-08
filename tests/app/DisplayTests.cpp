@@ -2804,19 +2804,41 @@ class DisplayTests : public QObject {
     const auto known = [](const shdigi::ApHypothesis& hypothesis) {
       return std::count(hypothesis.known.begin(), hypothesis.known.end(), 1);
     };
+    const auto payload = [](const char* text) {
+      return shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, text).payload;
+    };
+    const auto same = [](const std::vector<std::uint8_t>& bits, const shdigi::ApHypothesis& hypothesis) {
+      return bits.size() == 77 && std::equal(bits.begin(), bits.end(), hypothesis.payload.begin());
+    };
+    // A report received: our R-report is next, so the partner's closing
+    // messages are known in full, near the partner's frequency.
+    QCOMPARE(controller.qsoMessageIndex_, 2);
     auto hypotheses = controller.apHypotheses(true, shdigi::DigitalMode::ft8);
-    QCOMPARE(hypotheses.size(), std::size_t{2});
-    // The partner's reply: both calls and i3, within 50 Hz of the partner.
-    const auto reply = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, "AA5SH K1ABC RRR");
-    QVERIFY(std::equal(reply.payload.begin(), reply.payload.end(), hypotheses[0].payload.begin()));
-    QCOMPARE(known(hypotheses[0]), 61);
-    QCOMPARE(hypotheses[0].minimumFrequencyHz, 1462.0F);
-    QCOMPARE(hypotheses[0].maximumFrequencyHz, 1562.0F);
+    QCOMPARE(hypotheses.size(), std::size_t{5});
+    const char* closings[] = {"AA5SH K1ABC RRR", "AA5SH K1ABC RR73", "AA5SH K1ABC 73"};
+    for (int i = 0; i < 3; ++i) {
+      QVERIFY(same(payload(closings[i]), hypotheses[static_cast<std::size_t>(i)]));
+      QCOMPARE(known(hypotheses[static_cast<std::size_t>(i)]), 77);
+      QCOMPARE(hypotheses[static_cast<std::size_t>(i)].minimumFrequencyHz, 1462.0F);
+    }
+    // Any reply from the partner: both calls and i3, within 50 Hz of them.
+    QVERIFY(same(payload("AA5SH K1ABC RRR"), hypotheses[3]));
+    QCOMPARE(known(hypotheses[3]), 61);
+    QCOMPARE(hypotheses[3].minimumFrequencyHz, 1462.0F);
+    QCOMPARE(hypotheses[3].maximumFrequencyHz, 1562.0F);
     // Anyone calling this station, band-wide.
-    QCOMPARE(known(hypotheses[1]), 32);
-    QCOMPARE(hypotheses[1].maximumFrequencyHz, 0.0F);
+    QCOMPARE(known(hypotheses[4]), 32);
+    QCOMPARE(hypotheses[4].maximumFrequencyHz, 0.0F);
     QVERIFY(controller.apHypotheses(false, shdigi::DigitalMode::ft8).empty());
-    QCOMPARE(controller.apHypotheses(true, shdigi::DigitalMode::ft4).size(), std::size_t{2});
+    QCOMPARE(controller.apHypotheses(true, shdigi::DigitalMode::ft4).size(), std::size_t{5});
+    // After our RR73 only the partner's 73 is expected in full.
+    controller.qsoMessageIndex_ = 3;
+    hypotheses = controller.apHypotheses(true, shdigi::DigitalMode::ft8);
+    QCOMPARE(hypotheses.size(), std::size_t{3});
+    QVERIFY(same(payload("AA5SH K1ABC 73"), hypotheses[0]));
+    // Calling them (grid or report next): no full message is known yet.
+    controller.qsoMessageIndex_ = 1;
+    QCOMPARE(controller.apHypotheses(true, shdigi::DigitalMode::ft8).size(), std::size_t{2});
     controller.setApDecoding(false);
     QVERIFY(controller.apHypotheses(true, shdigi::DigitalMode::ft8).empty());
     QVERIFY(!QSettings().value("decoder/apDecoding").toBool());

@@ -22,7 +22,9 @@ struct ApHypothesis {
 };
 
 // Which standard-message fields (i3 = 1/2 layout) a hypothesis pins.
-enum class ApFields { call1, call1AndCall2 };
+// fullMessage pins every payload bit: the expected message (such as the
+// partner's RR73) is checked against the received bits without decoding.
+enum class ApFields { call1, call1AndCall2, fullMessage };
 
 // Builds a hypothesis from the 77 payload bits of a template message such as
 // "AA5SH K1ABC RRR": pins call1 (with its /R bit), optionally call2, and i3.
@@ -32,7 +34,8 @@ enum class ApFields { call1, call1AndCall2 };
   ApHypothesis hypothesis;
   if (payload.size() != 77) return hypothesis;
   std::copy(payload.begin(), payload.end(), hypothesis.payload.begin());
-  const std::size_t pinnedCalls = fields == ApFields::call1 ? 29 : 58;
+  const std::size_t pinnedCalls = fields == ApFields::call1 ? 29
+                                  : fields == ApFields::call1AndCall2 ? 58 : 77;
   for (std::size_t bit = 0; bit < pinnedCalls; ++bit) hypothesis.known[bit] = 1;
   for (std::size_t bit = 74; bit < 77; ++bit) hypothesis.known[bit] = 1;
   hypothesis.minimumFrequencyHz = minimumFrequencyHz;

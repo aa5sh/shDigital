@@ -1912,6 +1912,19 @@ std::vector<shdigi::ApHypothesis> AppController::apHypotheses(
   if (!qsoSequencer_.targetCall().empty() && !target.isEmpty() && target != QStringLiteral("CQ")) {
     const auto payload = standard(myCall + ' ' + target + QStringLiteral(" RRR"));
     const int partnerHz = mainReceiver ? mainRxAudioHz_ : subRxAudioHz_;
+    // Once our R-report (or RR73) is out, the partner's next message is
+    // known in full: it is checked directly against the received bits,
+    // which reaches about 2 dB below normal decoding near their frequency.
+    if (partnerHz > 0 && (qsoMessageIndex_ == 2 || qsoMessageIndex_ == 3)) {
+      const QStringList endings = qsoMessageIndex_ == 2
+          ? QStringList{QStringLiteral("RRR"), QStringLiteral("RR73"), QStringLiteral("73")}
+          : QStringList{QStringLiteral("73")};
+      for (const auto& ending : endings)
+        if (const auto closing = standard(myCall + ' ' + target + ' ' + ending); !closing.empty())
+          hypotheses.push_back(shdigi::makeApHypothesis(
+              closing, shdigi::ApFields::fullMessage, static_cast<float>(partnerHz) - 50.0F,
+              static_cast<float>(partnerHz) + 50.0F));
+    }
     if (!payload.empty())
       hypotheses.push_back(partnerHz > 0
           ? shdigi::makeApHypothesis(payload, shdigi::ApFields::call1AndCall2,

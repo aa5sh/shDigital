@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A priori (AP) decoding: a weak reply decodes when its calls are known, a
-// wrong or out-of-window hypothesis decodes nothing, and noise stays quiet.
+// wrong or out-of-window hypothesis decodes nothing, and noise stays quiet;
+// full-message hypotheses reach further and never mistake another message.
 #include "shdigi/decoder/NativeDecoder.hpp"
 #include "shdigi/ftx/MessageEncoder.hpp"
 #include "shdigi/ftx/WaveformGenerator.hpp"
@@ -39,8 +40,9 @@ std::vector<float> noiseWindow(const std::uint32_t seed) {
 const std::string replyText = "AA5SH K1ABC R-12";
 constexpr float centerHz = 1500.0F + 3.5F * 6.25F;
 
-std::vector<float> weakReply(const std::uint32_t seed, const double snrDb) {
-  const auto encoded = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, replyText);
+std::vector<float> weakReply(const std::uint32_t seed, const double snrDb,
+                             const std::string& text = replyText) {
+  const auto encoded = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, text);
   const auto waveform = shdigi::ftx::generateWaveform(shdigi::DigitalMode::ft8, encoded.tones, 1500.0, 0.5);
   // Unit noise; SNR is signal power over noise power in 2500 Hz.
   const double scale = 2.0 * std::sqrt(2.0 * std::pow(10.0, snrDb / 10.0) * 2500.0 / 6000.0);
@@ -50,10 +52,11 @@ std::vector<float> weakReply(const std::uint32_t seed, const double snrDb) {
   return samples;
 }
 
-shdigi::ApHypothesis partner(const char* text, const float low, const float high) {
+shdigi::ApHypothesis partner(const char* text, const float low, const float high,
+                             const shdigi::ApFields fields = shdigi::ApFields::call1AndCall2) {
   const auto encoded = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, text);
   require(encoded.succeeded() && encoded.payload.size() == 77, "template must encode");
-  return shdigi::makeApHypothesis(encoded.payload, shdigi::ApFields::call1AndCall2, low, high);
+  return shdigi::makeApHypothesis(encoded.payload, fields, low, high);
 }
 
 shdigi::DecodeBatch decode(const std::vector<float>& samples, std::vector<shdigi::ApHypothesis> ap) {
@@ -102,6 +105,28 @@ int main() {
   const auto anyCaller = shdigi::makeApHypothesis(mine.payload, shdigi::ApFields::call1);
   for (std::uint32_t seed = 100; seed < 106; ++seed)
     require(!anyAp(decode(noiseWindow(seed), {right, anyCaller})), "noise must not AP decode");
+  // Full messages: the partner's closing message, near their frequency, is
+  // found below the acquisition threshold; a repeated report is not taken
+  // for a closing message.
+  std::vector<shdigi::ApHypothesis> closings;
+  for (const char* text : {"AA5SH K1ABC RRR", "AA5SH K1ABC RR73", "AA5SH K1ABC 73"})
+    closings.push_back(partner(text, centerHz - 50.0F, centerHz + 50.0F, shdigi::ApFields::fullMessage));
+  int fullNormal = 0, fullAssisted = 0;
+  for (std::uint32_t seed = 11; seed <= 14; ++seed) {
+    const auto samples = weakReply(seed, -22.5, "AA5SH K1ABC RR73");
+    fullNormal += found(decode(samples, {}), "AA5SH K1ABC RR73", false);
+    const auto withAp = decode(samples, closings);
+    fullAssisted += found(withAp, "AA5SH K1ABC RR73", true) || found(withAp, "AA5SH K1ABC RR73", false);
+    for (const auto& message : withAp.messages)
+      require(!message.apDecoded() || message.text == "AA5SH K1ABC RR73", "a full-message AP decode must be the sent one");
+    for (const char* other : {"AA5SH K1ABC R-07", "AA5SH K1ABC -12"})
+      require(!anyAp(decode(weakReply(seed, -21.0, other), closings)),
+              "another message from the partner must not become a closing message");
+  }
+  std::printf("-22.5 dB RR73: normal %d/4, full-message AP %d/4\n", fullNormal, fullAssisted);
+  require(fullAssisted >= 2 && fullAssisted > fullNormal, "full-message AP must reach below normal decoding");
+  for (std::uint32_t seed = 200; seed < 206; ++seed)
+    require(!anyAp(decode(noiseWindow(seed), closings)), "noise must not match a closing message");
   std::puts("AP decode tests passed");
   return 0;
 }

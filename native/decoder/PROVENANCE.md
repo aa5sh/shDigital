@@ -355,3 +355,26 @@ different bits. FT4 (±25 Hz partner window, same trials) gained less, about
 0.5 dB: regular decoding recovered 12/20 at -14 dB, 6/20 at -15 dB and 0/20 at
 -16 dB; with AP, 15/20, 9/20 and 2/20. FT4 AP decodes showed 18 to 30 hard
 errors, and again no false AP decode appeared in 300 noise-only windows.
+
+Full-message AP covers hypotheses that know all 77 payload bits, such as the
+QSO partner's RRR, RR73 or 73 once this station has sent its R-report. Such a
+hypothesis is not decoded: its codeword is built from the payload, CRC-14 and
+the systematic generator already derived for ordered statistics, and compared
+with each candidate's metric sets; the closest of all full-message hypotheses
+is accepted when it differs from the received hard decisions in at most 44 of
+174 bits. Because replies this weak rarely pass acquisition, a full-message
+hypothesis's frequency window (the partner's, ±50 Hz in shDigital) is also
+searched without a sync threshold, and its four best peaks are tried against
+full-message hypotheses only, never regular decoding. This search and its
+acceptance rule were written for shDigital.
+
+The 44-bit limit was chosen with `shdigi_ap_calibration ... full`. Genuine
+matches of a weak RR73 showed 22 to 52 differing bits (FT8) and 8 to 52
+(FT4). About 1,800 weak transmissions of the partner's other messages (report,
+R-reports, grid, reversed calls, another station's RR73) never came closer
+than 50 bits to a closing hypothesis, and 1,500 noise-only windows per mode
+never closer than 62 (FT8) or 64 (FT4). The limit sits between, giving up
+about a fifth of the weakest genuine matches so that a repeated report cannot
+be taken for a closing message. At 44, FT8 RR73 decoded 19/20 at -21 dB,
+16/20 at -22 dB and 4/20 at -23 dB, against 2/20, 0/20 and 0/20 for regular
+decoding.

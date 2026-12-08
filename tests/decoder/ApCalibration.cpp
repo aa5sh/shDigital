@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Measures a priori (AP) decoding: extra weak-signal decodes over normal
 // decoding, and false decodes on noise. Not a ctest; run by hand when the AP
-// thresholds change:  shdigi_ap_calibration [trials] [ft8|ft4]
+// thresholds change:
+//   shdigi_ap_calibration [trials] [ft8|ft4] [first SNR] [steps] [noise windows] [full] [sent message]
 #include "shdigi/decoder/NativeDecoder.hpp"
 #include "shdigi/ftx/MessageEncoder.hpp"
 #include "shdigi/ftx/WaveformGenerator.hpp"
@@ -36,7 +37,12 @@ int main(int argc, char** argv) {
   const int trials = argc > 1 ? std::atoi(argv[1]) : 20;
   const auto mode = argc > 2 && std::string(argv[2]) == "ft4" ? shdigi::DigitalMode::ft4
                                                               : shdigi::DigitalMode::ft8;
-  const std::string text = "AA5SH K1ABC R-12";
+  // "full": the partner's closing message, tried as whole-message hypotheses
+  // within 50 Hz of the partner, as the app does.
+  const bool full = argc > 6 && std::string(argv[6]) == "full";
+  // An optional 7th argument sends another message, such as the partner
+  // repeating a report while full-message hypotheses wait for RR73.
+  const std::string text = argc > 7 ? argv[7] : full ? "AA5SH K1ABC RR73" : "AA5SH K1ABC R-12";
   const auto encoded = shdigi::ftx::encodeMessage(mode, text);
   const auto apTemplate = shdigi::ftx::encodeMessage(mode, "AA5SH K1ABC RRR");
   const auto myTemplate = shdigi::ftx::encodeMessage(mode, "AA5SH K9ZZZ RRR");
@@ -45,10 +51,17 @@ int main(int argc, char** argv) {
   auto waveform = shdigi::ftx::generateWaveform(mode, encoded.tones, 1500.0, 0.5);
   for (auto& sample : waveform.samples) sample *= 2.0F;
   const float center = 1500.0F + (mode == shdigi::DigitalMode::ft8 ? 3.5F * 6.25F : 1.5F * 20.833F);
-  const std::vector<shdigi::ApHypothesis> hypotheses{
+  std::vector<shdigi::ApHypothesis> hypotheses{
       shdigi::makeApHypothesis(apTemplate.payload, shdigi::ApFields::call1AndCall2,
                                center - 25.0F, center + 25.0F),
       shdigi::makeApHypothesis(myTemplate.payload, shdigi::ApFields::call1)};
+  if (full) {
+    hypotheses.clear();
+    for (const char* ending : {"RRR", "RR73", "73"})
+      hypotheses.push_back(shdigi::makeApHypothesis(
+          shdigi::ftx::encodeMessage(mode, std::string("AA5SH K1ABC ") + ending).payload,
+          shdigi::ApFields::fullMessage, center - 50.0F, center + 50.0F));
+  }
   shdigi::NativeDecoder decoder;
   const auto decode = [&](const std::vector<float>& samples, bool ap, unsigned maxErrors) {
     shdigi::DecodeRequest request{.receiver = "main", .mode = mode, .samples = samples};
@@ -59,7 +72,9 @@ int main(int argc, char** argv) {
     return decoder.decode(request);
   };
   std::printf("mode %s, %d trials per SNR\n", mode == shdigi::DigitalMode::ft8 ? "FT8" : "FT4", trials);
+  const unsigned limit = std::getenv("AP_LIMIT") ? static_cast<unsigned>(std::atoi(std::getenv("AP_LIMIT"))) : 0U;
   std::map<unsigned, int> trueErrors, falseErrors;
+  std::printf("%s hypotheses\n", full ? "full-message" : "call");
   const double start = argc > 3 ? std::atof(argv[3]) : (mode == shdigi::DigitalMode::ft8 ? -18.0 : -12.0);
   const double steps = argc > 4 ? std::atof(argv[4]) : 8.0;
   for (double snr = start; snr >= start - steps; snr -= 1.0) {
@@ -67,7 +82,8 @@ int main(int argc, char** argv) {
     for (int trial = 0; trial < trials; ++trial) {
       const auto samples = window(mode, &waveform.samples, snr, 1000U + static_cast<unsigned>(trial));
       const auto plain = decode(samples, false, 0);
-      const auto assisted = decode(samples, true, 174);  // Record every AP decode's error count.
+      // Default limits, or AP_LIMIT (e.g. 174) to see how close wrong messages come.
+      const auto assisted = decode(samples, true, limit);
       if (!plain.error.empty() || !assisted.error.empty())
         std::printf("decode error: %s / %s\n", plain.error.c_str(), assisted.error.c_str());
       if (std::getenv("AP_DEBUG"))
@@ -98,7 +114,7 @@ int main(int argc, char** argv) {
   }
   std::printf("\nhard errors of true AP decodes:\n");
   for (const auto& [errors, count] : trueErrors) std::printf("  %3u: %d\n", errors, count);
-  std::printf("hard errors of false AP decodes (signal and %d noise-only windows):\n", noiseWindows);
+  std::printf("hard errors of false AP decodes (signal windows at the default limit; %d noise-only windows without one):\n", noiseWindows);
   for (const auto& [errors, count] : falseErrors) std::printf("  %3u: %d\n", errors, count);
   return 0;
 }

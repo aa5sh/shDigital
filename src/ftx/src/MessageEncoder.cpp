@@ -196,11 +196,11 @@ bool isGrid4(const std::string& value) {
 }
 
 bool isCqModifier(const std::string& word) {
-  const bool letters = word.size() >= 1 && word.size() <= 4 &&
+  const bool alphabetic = word.size() >= 1 && word.size() <= 4 &&
       std::ranges::all_of(word, [](unsigned char c) { return c >= 'A' && c <= 'Z'; });
   const bool number = word.size() == 3 &&
       std::ranges::all_of(word, [](unsigned char c) { return std::isdigit(c); });
-  return letters || number;
+  return alphabetic || number;
 }
 
 bool packStandard77(const std::string& message, std::vector<std::uint8_t>& bits,

@@ -45,7 +45,7 @@ open build/ipad-device/shDigital.xcodeproj
 
 Select the app scheme and your connected iPad in Xcode, enable automatic signing,
 and run. Enable Developer Mode on the iPad if requested. The bundle identifier is
-`org.aa5sh.shdigital`; change it in CMake if your team needs a different identifier.
+`com.aa5sh.shdigital`; change it in CMake if your team needs a different identifier.
 For a simulator, use a separate build directory with `iphonesimulator` and the
 matching Opus library. The iPad app icon is supplied by `src/app/resources/Assets.xcassets`.
 Distribution signing still needs preparation before TestFlight or App Store

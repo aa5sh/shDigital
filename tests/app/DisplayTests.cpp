@@ -2412,7 +2412,7 @@ class DisplayTests : public QObject {
     QVERIFY(!controller.waveformTransmission_);
     controller.dtMonitor_.clear();
 
-    // The watchdog stops automatic operation after the configured idle time.
+    // The watchdog stops calling CQ after the configured time without a reply.
     controller.setOperatingAids(0, 1, false, false);
     controller.setOperatingMode(AppController::OperatingMode::callingCq);
     controller.checkTxWatchdog();
@@ -2420,23 +2420,21 @@ class DisplayTests : public QObject {
     controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() - 61'000;
     controller.checkTxWatchdog();
     QVERIFY(!controller.callingCq());
-    QVERIFY(controller.errorText().startsWith("TX watchdog: stopped after 1 min"));
-    // Off (0) still leaves Auto Reply with its own watchdog.
+    QVERIFY(controller.errorText().startsWith("TX watchdog: stopped calling CQ after 1 min"));
+    // Auto Reply waits for callers indefinitely; attempts limit its calls.
+    controller.setOperatingMode(AppController::OperatingMode::autoReply);
+    controller.checkTxWatchdog();
+    controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() - 3'600'000;
+    controller.checkTxWatchdog();
+    QVERIFY(controller.autoReply());
+    controller.setOperatingMode(AppController::OperatingMode::off);
+    // Off (0) never stops CQ.
     controller.setOperatingAids(0, 0, false, false);
     controller.setOperatingMode(AppController::OperatingMode::callingCq);
     controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() - 3'600'000;
     controller.checkTxWatchdog();
     QVERIFY(controller.callingCq());
-    controller.setOperatingMode(AppController::OperatingMode::autoReply);
-    controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() -
-        (AppController::autoReplyWatchdogMinutes * 60'000LL - 1'000);
-    controller.checkTxWatchdog();
-    QVERIFY(controller.autoReply());
-    controller.lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch() -
-        (AppController::autoReplyWatchdogMinutes * 60'000LL + 1'000);
-    controller.checkTxWatchdog();
-    QVERIFY(!controller.autoReply());
-    QVERIFY(controller.errorText().startsWith("TX watchdog: stopped after 6 min"));
+    controller.setOperatingMode(AppController::OperatingMode::off);
 
     // Calls to us are queued with their details; R-reports are not new callers.
     batch.messages = {{.text = "AA5SH W2XYZ FN20", .call2 = "W2XYZ", .grid = "FN20", .estimatedSnrDb = -8},

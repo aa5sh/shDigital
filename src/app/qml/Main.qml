@@ -1851,7 +1851,15 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Label { text: "TX watchdog (minutes, 0 = off; Auto Reply uses 6)"; Layout.fillWidth: true; color: "#aeb9c6" }
+                Label {
+                    text: "CQ watchdog (minutes without a reply, 0 = off)"
+                    Layout.fillWidth: true
+                    color: "#aeb9c6"
+                    ToolTip.visible: watchdogHover.hovered
+                    ToolTip.text: "Stops calling CQ when nobody has answered for this long. Auto Reply and "
+                                  + "calls to a station are not timed: they give up after the TX attempts above."
+                    HoverHandler { id: watchdogHover }
+                }
                 SpinBox {
                     id: txWatchdog
                     from: 0

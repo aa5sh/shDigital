@@ -55,13 +55,28 @@ function Sign-ReleaseFile {
         Invoke-Checked signtool.exe @('verify', '/pa', $Path)
     }
 }
+# ONNX Runtime for the DeepFist and DeepCW CW decoders: Microsoft's prebuilt
+# release, pinned and hash-checked (same version as the macOS Homebrew build).
+$onnxVersion = '1.32.0'
+$onnxSha256 = 'aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127'
+$onnxRoot = Join-Path $root "build-deps/onnxruntime-win-x64-$onnxVersion"
+if (-not (Test-Path "$onnxRoot/lib/onnxruntime.dll")) {
+    $onnxZip = Join-Path $root "build-deps/onnxruntime-win-x64-$onnxVersion.zip"
+    New-Item -ItemType Directory -Path (Split-Path $onnxZip) -Force | Out-Null
+    Invoke-WebRequest -Uri "https://github.com/microsoft/onnxruntime/releases/download/v$onnxVersion/onnxruntime-win-x64-$onnxVersion.zip" -OutFile $onnxZip
+    $actual = (Get-FileHash $onnxZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $onnxSha256) { Remove-Item $onnxZip; throw "ONNX Runtime download hash mismatch ($actual)." }
+    Expand-Archive -Path $onnxZip -DestinationPath (Split-Path $onnxZip) -Force
+    Remove-Item $onnxZip
+    if (-not (Test-Path "$onnxRoot/lib/onnxruntime.dll")) { throw "ONNX Runtime archive layout changed: $onnxRoot" }
+}
 $oldPath = $env:PATH
 $oldPlatform = $env:QT_QPA_PLATFORM
 $oldBackend = $env:QT_QUICK_BACKEND
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('shdigital-release-' + [guid]::NewGuid())
 try {
     $dependencyBin = Join-Path $VcpkgRoot 'installed/x64-windows/bin'
-    $env:PATH = "$QtPrefix/bin;$dependencyBin;$oldPath"
+    $env:PATH = "$QtPrefix/bin;$dependencyBin;$onnxRoot/lib;$oldPath"
     $testSelection = @()
     if ($SkipRealtimeTests) {
         $testSelection = @('-LE', '^realtime$')
@@ -73,7 +88,7 @@ try {
         Invoke-Checked cmake @('-S', $root, '-B', $BuildDir, '-G', 'Ninja',
             '-DCMAKE_BUILD_TYPE=Release', '-DSHDIGI_BUILD_APP=ON', "-DSHDIGI_BUILD_TESTS=$buildTests",
             "-DCMAKE_PREFIX_PATH=$QtPrefix", "-DCMAKE_TOOLCHAIN_FILE=$VcpkgRoot/scripts/buildsystems/vcpkg.cmake",
-            '-DVCPKG_TARGET_TRIPLET=x64-windows')
+            '-DVCPKG_TARGET_TRIPLET=x64-windows', "-DONNXRUNTIME_ROOT=$onnxRoot", '-DSHDIGI_REQUIRE_CW_NEURAL=ON')
         Invoke-Checked cmake @('--build', $BuildDir, '--parallel')
         if ($SkipTests) {
             Write-Host 'Skipping tests by explicit request; build and packaging will still be validated.'
@@ -111,6 +126,8 @@ try {
         if ($dlls.Count -eq 0) { throw "Missing runtime dependency: $dependencyBin/$pattern" }
         $dlls | Copy-Item -Destination $appStage
     }
+    # ONNX Runtime ships beside the exe so Windows' own older System32 copy is not used.
+    Get-ChildItem "$onnxRoot/lib" -Filter 'onnxruntime*.dll' | Copy-Item -Destination $appStage
     $deployLog = Join-Path $OutputDir "$name-deploy.log"
     & "$QtPrefix/bin/windeployqt.exe" --release --compiler-runtime --qmldir "$root/src/app/qml" "$appStage/shDigital.exe" 2>&1 |
         Tee-Object -FilePath $deployLog
@@ -123,6 +140,10 @@ try {
     Copy-Item "$root/NOTICE" "$notices/shDigital-NOTICE.txt"
     Copy-Item "$root/native/decoder/LICENSE" "$notices/decoder-LICENSE.txt"
     Copy-Item "$root/src/app/data/country-files-copyright.txt" "$notices/country-files.txt"
+    Copy-Item "$onnxRoot/LICENSE" "$notices/onnxruntime-LICENSE.txt"
+    if (Test-Path "$onnxRoot/ThirdPartyNotices.txt") {
+        Copy-Item "$onnxRoot/ThirdPartyNotices.txt" "$notices/onnxruntime-ThirdPartyNotices.txt"
+    }
     if (Test-Path "$VcpkgRoot/installed/x64-windows/share") {
         foreach ($dependency in @('opus', 'zlib')) {
             Copy-Item "$VcpkgRoot/installed/x64-windows/share/$dependency/copyright" "$notices/$dependency-copyright.txt"

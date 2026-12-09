@@ -645,8 +645,6 @@ class AppController final : public QObject {
   bool requestedRoutePrepared_{};
   // Auto Reply skips a station it already called until this long has passed.
   static constexpr qint64 autoReplyRetryAfterMilliseconds = 30 * 60 * 1000;
-  // Watchdog for Auto Reply when the setting is 0 (off).
-  static constexpr int autoReplyWatchdogMinutes = 6;
   QHash<QString, qint64> autoReplyAttemptedCalls_;  // call -> last attempt (ms)
   void resetSessionData();
   void bindRadioSession();

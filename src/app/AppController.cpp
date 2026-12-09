@@ -4776,21 +4776,19 @@ void AppController::resumeCqOrWorkCaller() {
 void AppController::noteTxProgress() { lastTxProgressMs_ = QDateTime::currentMSecsSinceEpoch(); }
 
 void AppController::checkTxWatchdog() {
+  // Only calling CQ can run unattended forever. Auto Reply waits silently
+  // until someone calls, and every call it or the operator starts gives up
+  // after the set number of attempts, so neither needs a watchdog.
   const bool calibrating = autoCalibrationRunning_ || txBenchPhysical_ ||
                            (waveformTransmission_ && waveformTransmission_->calibration);
-  const bool active = !calibrating && (operatingMode_ != OperatingMode::off || automaticQso() ||
-                                       transmitRequested());
-  if (!active) { lastTxProgressMs_ = 0; return; }
+  if (calibrating || !callingCq() || txWatchdogMinutes_ <= 0) { lastTxProgressMs_ = 0; return; }
   const auto now = QDateTime::currentMSecsSinceEpoch();
   if (!lastTxProgressMs_) { lastTxProgressMs_ = now; return; }
-  // Auto Reply starts contacts on its own, so it always has a watchdog.
-  const int limitMinutes = txWatchdogMinutes_ > 0 ? txWatchdogMinutes_
-                                                  : (autoReply() ? autoReplyWatchdogMinutes : 0);
-  if (limitMinutes <= 0 || now - lastTxProgressMs_ < limitMinutes * 60'000LL) return;
+  if (now - lastTxProgressMs_ < txWatchdogMinutes_ * 60'000LL) return;
   lastTxProgressMs_ = 0;
   haltTx();
-  errorText_ = QStringLiteral("TX watchdog: stopped after %1 min without a reply. Start again when ready.")
-                   .arg(limitMinutes);
+  errorText_ = QStringLiteral("TX watchdog: stopped calling CQ after %1 min without a reply. Start again when ready.")
+                   .arg(txWatchdogMinutes_);
   emit errorTextChanged();
 }
 

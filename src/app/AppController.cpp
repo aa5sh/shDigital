@@ -3193,6 +3193,18 @@ QString AppController::targetCall(
   const auto call2 = QString::fromStdString(message.call2).trimmed().toUpper();
   // For an operator-selected decode the second decoded call is the calling
   // station/target. This also covers CQ messages (CQ <call> <grid>).
+  // An unresolved hashed call is no target: if it is the current partner's
+  // hash, keep the partner; otherwise prefer any explicit call.
+  if (call2 == QStringLiteral("<...>")) {
+    const unsigned width = message.messageType == 4 ? 12 : 22;
+    const auto partner = selectedTarget_.toStdString();
+    if (!selectedTarget_.isEmpty() && selectedTarget_ != QStringLiteral("CQ") &&
+        shdigi::ft8CallHash(partner, width) == message.hash2)
+      return selectedTarget_;
+    if (!call1.isEmpty() && call1 != QStringLiteral("<...>") && call1 != stationCallsign_ && call1 != QStringLiteral("CQ"))
+      return call1;
+    return selectedTarget_.isEmpty() ? call2 : selectedTarget_;
+  }
   if (!call2.isEmpty()) return call2;
   const auto words = QString::fromStdString(message.text)
                          .trimmed().split(' ', Qt::SkipEmptyParts);

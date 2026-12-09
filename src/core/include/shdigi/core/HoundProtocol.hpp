@@ -15,6 +15,10 @@ std::string houndReport(int db);
 
 class HoundCallbook {
  public:
+  // A Fox callbook holds only standard or slashed compound calls. A general
+  // callbook (anyCall) also holds nonstandard calls such as 9A60CBM, which
+  // FT8 always sends hashed.
+  explicit HoundCallbook(bool anyCall = false) : anyCall_(anyCall) {}
   void learn(std::string call, std::int64_t slot);
   std::optional<std::string> resolve(std::uint32_t hash, unsigned width,
                                      std::int64_t slot) const;
@@ -26,6 +30,7 @@ class HoundCallbook {
     std::int64_t slot;
   };
   std::vector<Entry> entries_;
+  bool anyCall_{};
 };
 
 struct HoundWireMessage {

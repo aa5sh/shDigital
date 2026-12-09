@@ -730,7 +730,7 @@ class AppController final : public QObject {
   shdigi::HoundCallbook houndCalls_;
   // Calls whose hashes resolve <...> in decodes: this station, the current
   // partner and calls recently decoded in full.
-  shdigi::HoundCallbook hashCalls_;
+  shdigi::HoundCallbook hashCalls_{true};
   std::optional<shdigi::HoundTransmission> houndTx_;
   QElapsedTimer houndClock_;
   qint64 houndEpoch_{};

@@ -57,6 +57,15 @@ int main() {
     }
   }
   require(!calls.resolve(201, 10, 102 * p), "ambiguous hashes fail closed");
+  // Nonstandard calls (special-event 9A60CBM) resolve only in a general book.
+  HoundCallbook fox, general{true};
+  fox.learn("9A60CBM", 100 * p);
+  general.learn("9A60CBM", 100 * p);
+  require(!fox.resolve(*ft8CallHash("9A60CBM", 22), 22, 101 * p),
+          "fox book keeps standard calls only");
+  require(general.resolve(*ft8CallHash("9A60CBM", 22), 22, 101 * p) ==
+              std::optional<std::string>("9A60CBM"),
+          "general book resolves a nonstandard call");
   HoundCallbook simple;
   simple.learn("KH7Z", 100 * p);
   simple.learn("K1ABC", 100 * p);

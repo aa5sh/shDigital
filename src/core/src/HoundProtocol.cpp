@@ -69,7 +69,9 @@ std::string houndReport(int db) {
 }
 void HoundCallbook::learn(std::string call, std::int64_t slot) {
   call = plain(std::move(call));
-  if (!houndFoxBase(call)) return;
+  if (anyCall_ ? !ft8CallHash(call, 22) || call.find_first_of("0123456789") == std::string::npos
+               : !houndFoxBase(call))
+    return;
   std::erase_if(entries_,
                 [slot](const Entry& e) { return slot - e.slot > lifetime; });
   for (auto& e : entries_)

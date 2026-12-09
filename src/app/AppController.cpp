@@ -1657,7 +1657,7 @@ void AppController::setRadioRttyMode() {
   } else {
     // Retune to the same dial: the adapter's tune commands select the data
     // mode FT8 uses (IC-705 USB-D, FTX-1 DATA-U) and report any problem.
-    tuneReceiver(true, QString::number(mainFrequencyHz_));
+    tuneDial(true, QString::number(mainFrequencyHz_), true);
     return;
   }
   emit errorTextChanged();
@@ -1811,6 +1811,14 @@ QString AppController::radioOperationStatus() const {
 
 void AppController::tuneReceiver(const bool mainReceiver,
                                  const QString& frequency) {
+  // A CW or RTTY receiver keeps the radio's mode (CW, FSK D, RTTY); only the
+  // digital modes put the radio in DATA.
+  const auto textMode = mainReceiver ? mainTextMode_ : subTextMode_;
+  tuneDial(mainReceiver, frequency, textMode == TextMode::none);
+}
+
+void AppController::tuneDial(const bool mainReceiver, const QString& frequency,
+                             const bool selectDataMode) {
   if (!connected()) {
     errorText_ = QStringLiteral("Connect to the radio before changing frequency.");
     emit errorTextChanged();
@@ -1851,7 +1859,7 @@ void AppController::tuneReceiver(const bool mainReceiver,
   }
   clearSelection();
   const auto plan = radioAdapter_->tuneReceiver(
-      mainReceiver ? "main" : "sub", hz);
+      mainReceiver ? "main" : "sub", hz, selectDataMode);
   if (!plan.succeeded()) {
     errorText_ = QString::fromStdString(plan.error);
     emit errorTextChanged();

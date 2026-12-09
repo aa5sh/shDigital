@@ -63,11 +63,14 @@ bool FTX1Descriptor::routeMatches(const RadioRouteSnapshot& current, const TxRou
     (sub ? current.subFrequencyHz : current.mainFrequencyHz)==intent.dialFrequencyHz &&
     intent.vfoOrSlice==(sub ? "B" : "A");
 }
-RadioControlPlan FTX1Descriptor::tuneReceiver(std::string_view receiver, std::uint64_t hz) const {
+RadioControlPlan FTX1Descriptor::tuneReceiver(std::string_view receiver, std::uint64_t hz,
+                                              bool selectDataMode) const {
   if ((receiver != "main" && receiver != "sub") || hz < 30000 || hz > 470000000)
     return {.error = "Invalid FTX-1 receiver or frequency"};
   const auto prefix = receiver == "main" ? "FA" : "FB";
   const auto mode = receiver == "main" ? "MD0" : "MD1";
+  const auto frequency = (QString::fromLatin1(prefix) + QString::number(hz).rightJustified(9, '0') + ';').toStdString();
+  if (!selectDataMode) return {.commands = {frequency}, .confirmationQueries = {std::string(prefix) + ";"}};
   return {.commands = {(QString::fromLatin1(prefix) + QString::number(hz).rightJustified(9, '0') + ';').toStdString(),
                        std::string(mode) + "C;"},
           .confirmationQueries = {std::string(prefix) + ";", std::string(mode) + ";"}};

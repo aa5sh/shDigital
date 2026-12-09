@@ -53,8 +53,11 @@ class IRadioAdapterDescriptor {
   [[nodiscard]] virtual bool routeMatches(
       const RadioRouteSnapshot& telemetry,
       const TxRouteIntent& intent) const = 0;
+  // selectDataMode also puts the receiver in the data mode FT8 uses; CW and
+  // RTTY tuning leaves the radio's mode alone.
   [[nodiscard]] virtual RadioControlPlan tuneReceiver(
-      std::string_view receiverId, std::uint64_t frequencyHz) const = 0;
+      std::string_view receiverId, std::uint64_t frequencyHz,
+      bool selectDataMode = true) const = 0;
 };
 
 }  // namespace shdigi

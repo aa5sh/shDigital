@@ -96,6 +96,12 @@ int main() {
                   std::vector<std::string>{"FB00007074000;", "MD$6;", "DT$0;"} &&
               !adapter.tuneReceiver("missing", 14'074'000).succeeded(),
           "adapter receiver tuning must hide K4 VFO command details");
+  const auto tuneCw = adapter.tuneReceiver("main", 7'030'000, false);
+  const auto tuneCwSub = adapter.tuneReceiver("sub", 7'030'000, false);
+  require(tuneCw.commands == std::vector<std::string>{"FA00007030000;"} &&
+              tuneCw.confirmationQueries == std::vector<std::string>{"FA;"} &&
+              tuneCwSub.commands == std::vector<std::string>{"FB00007030000;"},
+          "CW/RTTY tuning must leave the K4 mode alone");
   require(shdigi::k4::isRouteOnlyCatCommand("FB00014080000;") &&
               shdigi::k4::isRouteOnlyCatCommand("DT0;") &&
               !shdigi::k4::isRouteOnlyCatCommand("DT2;") &&

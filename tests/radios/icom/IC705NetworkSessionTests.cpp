@@ -161,6 +161,9 @@ class IC705NetworkSessionTests : public QObject {
     QSignalSpy failure(session.get(), &RadioEventSource::failure);
     const auto plan = ic705AdapterDescriptor().tuneReceiver("main", 7'074'000);
     QVERIFY(plan.succeeded()); QCOMPARE(plan.commands.size(), std::size_t(3));
+    const auto keep = ic705AdapterDescriptor().tuneReceiver("main", 7'030'000, false);
+    QCOMPARE(keep.commands.size(), std::size_t(1)); QCOMPARE(keep.confirmationQueries.size(), std::size_t(1));
+    QCOMPARE(keep.commands[0], ic705AdapterDescriptor().tuneReceiver("main", 7'030'000).commands[0]);
     QVERIFY(!control->sendGuardedControl(plan.commands[0]));
     QVERIFY(!ic705AdapterDescriptor().tuneReceiver("sub", 7'074'000).succeeded());
     QVERIFY(!ic705AdapterDescriptor().tuneReceiver("main", 0).succeeded());

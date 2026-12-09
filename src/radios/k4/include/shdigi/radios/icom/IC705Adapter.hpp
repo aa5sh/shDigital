@@ -25,8 +25,8 @@ class IC705AdapterDescriptor final : public IRadioAdapterDescriptor {
       const RadioRouteSnapshot& telemetry,
       const TxRouteIntent& intent) const override;
   [[nodiscard]] RadioControlPlan tuneReceiver(
-      std::string_view receiverId,
-      std::uint64_t frequencyHz) const override;
+      std::string_view receiverId, std::uint64_t frequencyHz,
+      bool selectDataMode = true) const override;
 };
 
 [[nodiscard]] const IC705AdapterDescriptor& ic705AdapterDescriptor();

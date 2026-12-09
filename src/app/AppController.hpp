@@ -471,6 +471,8 @@ class AppController final : public QObject {
   static std::optional<quint64> defaultDialFrequency(
       quint64 currentHz, shdigi::DigitalMode mode);
   void retuneForDecodeMode(bool mainReceiver);
+  // selectDataMode: also switch the receiver to the FT8 data mode.
+  void tuneDial(bool mainReceiver, const QString& frequency, bool selectDataMode);
   // Receive-only text modes replace FT8/FT4 slot decoding on that receiver.
   enum class TextMode { none, cw, rtty };
   static TextMode textModeFor(const QString& mode);

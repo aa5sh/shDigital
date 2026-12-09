@@ -38,7 +38,8 @@ bool IC705AdapterDescriptor::routeMatches(
 }
 
 RadioControlPlan IC705AdapterDescriptor::tuneReceiver(
-    const std::string_view receiverId, const std::uint64_t frequencyHz) const {
+    const std::string_view receiverId, const std::uint64_t frequencyHz,
+    const bool selectDataMode) const {
   if (receiverId != "main" || frequencyHz < 100'000 || frequencyHz > 500'000'000)
     return {.error = "Invalid IC-705 receiver or frequency"};
   const auto frame = CivCodec::buildFrame(
@@ -51,6 +52,9 @@ RadioControlPlan IC705AdapterDescriptor::tuneReceiver(
   const auto modeQuery = CivCodec::modeQuery(ic705Address);
   const auto dataQuery = CivCodec::dataModeQuery(ic705Address);
   // Control plans contain adapter-native bytes, including embedded NULs.
+  if (!selectDataMode)
+    return {.commands = {std::string(frame.begin(), frame.end())},
+            .confirmationQueries = {std::string(query.begin(), query.end())}};
   return {.commands = {std::string(frame.begin(), frame.end()),
                         std::string(mode.begin(), mode.end()),
                         std::string(data.begin(), data.end())},

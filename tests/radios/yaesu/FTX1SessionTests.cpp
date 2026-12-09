@@ -53,6 +53,10 @@ class FTX1SessionTests : public QObject {
     QVERIFY(!session.prepareTransmitEnvironment(TransmitEnvironment::onAir));
     const auto plan = ftx1Descriptor().tuneReceiver("sub",7074000);
     QCOMPARE(plan.commands[0],std::string("FB007074000;"));
+    QCOMPARE(plan.commands.size(),std::size_t(2));
+    const auto keep = ftx1Descriptor().tuneReceiver("main",7030000,false);
+    QCOMPARE(keep.commands,std::vector<std::string>{"FA007030000;"});
+    QCOMPARE(keep.confirmationQueries,std::vector<std::string>{"FA;"});
     QVERIFY(session.sendGuardedControl(plan.commands[0]));
     QVERIFY(!ftx1Descriptor().buildRoutePlan({},{}).succeeded());
     QTRY_VERIFY_WITH_TIMEOUT(fake->writes.contains("FB007074000;"),1500);

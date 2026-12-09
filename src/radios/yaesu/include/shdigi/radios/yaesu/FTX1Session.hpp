@@ -17,7 +17,8 @@ class FTX1Descriptor final : public IRadioAdapterDescriptor {
   const RadioCapabilities& capabilities() const noexcept override;
   RadioRoutePlan buildRoutePlan(const RadioRouteSnapshot&, const TxRouteIntent&) const override;
   bool routeMatches(const RadioRouteSnapshot&, const TxRouteIntent&) const override;
-  RadioControlPlan tuneReceiver(std::string_view receiver, std::uint64_t hz) const override;
+  RadioControlPlan tuneReceiver(std::string_view receiver, std::uint64_t hz,
+                                bool selectDataMode = true) const override;
 };
 const FTX1Descriptor& ftx1Descriptor();
 

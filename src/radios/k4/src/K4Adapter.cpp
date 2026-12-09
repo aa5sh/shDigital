@@ -40,12 +40,14 @@ bool AdapterDescriptor::routeMatches(
 
 RadioControlPlan AdapterDescriptor::tuneReceiver(
     const std::string_view receiverId,
-    const std::uint64_t frequencyHz) const {
+    const std::uint64_t frequencyHz, const bool selectDataMode) const {
   const char vfo = receiverId == "main" ? 'A'
       : receiverId == "sub" ? 'B' : '\0';
   const auto command = frequencyCommand(vfo, frequencyHz);
   if (command.empty())
     return {.error = "Invalid K4 receiver or frequency"};
+  if (!selectDataMode)
+    return {.commands = {command}, .confirmationQueries = {vfo == 'A' ? "FA;" : "FB;"}};
   // MD6 restores the last DATA sub-mode (FSK D after RTTY); FT8/FT4 need
   // DATA A, so select it explicitly (DT0, valid once in DATA).
   return {.commands = {command, vfo == 'A' ? "MD6;" : "MD$6;", vfo == 'A' ? "DT0;" : "DT$0;"},

@@ -126,6 +126,9 @@ class FakeRadio : public QObject {
         if (ignorePttQueries && quint8(request[4]) == 0x1c && request.size() == 7) continue;
         if (ignorePowerQueries && quint8(request[4]) == 0x14) continue;
         if (ignoreInputQueries && request.mid(4, 4) == QByteArray::fromHex("1a050119")) continue;
+        // RTTY mark/shift queries (1A 05 0050/0051) are the same length as a
+        // DATA-mode set (1A 06 01 01); they must not change radioData.
+        if (request.size() == 9 && request.mid(4, 3) == QByteArray::fromHex("1a0500")) continue;
         if (quint8(request[4]) == 0x15 &&
             ((request[5] == 0x11 && ignoreForwardPowerQueries) ||
              (request[5] == 0x12 && ignoreSwrQueries) ||

@@ -3353,6 +3353,63 @@ class DisplayTests : public QObject {
     QCOMPARE(controller.selectedTarget(), QString("XQ3SK"));
   }
 
+  // A call started by hand that gave up, then the station answered after
+  // all: its R-report is answered with RR73 instead of being ignored.
+  void manualCallResumesLateReply() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    FakeRadio radio;
+    radio.radioMode = QByteArray::fromHex("0101");
+    radio.radioData = QByteArray::fromHex("060101");
+    radio.frequencyBcd = QByteArray::fromHex("0040070700");
+    QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+        {"id", "705"}, {"radioType", "Icom IC-705"}, {"connectionMethod", "Network"}, {"host", "127.0.0.1"},
+        {"port", radio.control.localPort()}, {"username", "user"}, {"password", "password"}, {"mainMode", "FT8"}}});
+    QSettings().setValue("radio/activeProfile", "705");
+    AppController controller(nullptr, settings.filePath("late-reply.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.connectK4("127.0.0.1", radio.control.localPort(), "password", "FT8", "FT8");
+    QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    QTRY_VERIFY(controller.connected());
+    QTRY_VERIFY(controller.ic705AlcAt_ > 0);
+    QTRY_VERIFY(controller.powerTelemetryMilliseconds_ > 0);
+    const qint64 p = 15'000'000'000LL;
+    const qint64 base = (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / p / 2 * 2 - 1) * p;
+    auto batch = [&](qint64 slot, const char* text) {
+      shdigi::DecodeBatch b;
+      b.receiver = controller.decodeReceiverId(true);
+      b.mode = shdigi::DigitalMode::ft8;
+      b.slotStartEpochNanoseconds = slot;
+      const auto w = QString(text).split(' ');
+      b.messages.push_back({.text = text, .call1 = w[0].toStdString(), .call2 = w[1].toStdString(),
+                            .frequencyHz = 1676, .estimatedSnrDb = -7});
+      return b;
+    };
+    controller.mainDecodes_.append(batch(base, "CQ XQ3SK FF46"));
+    controller.activateDecode(true, 0);
+    QVERIFY(controller.waveformTransmission_);
+    controller.waveformTransmission_.reset();
+    controller.completeQsoTransmission(controller.qsoMessageIndex_, base + p);
+    QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::waitingForRReport);
+    controller.sequenceProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() - 1;
+    controller.updateRequestedTransmission();
+    QVERIFY(controller.errorText().startsWith("No reply from XQ3SK"));
+    QVERIFY(!controller.replyListening() && !controller.waveformTransmission_);
+    // Someone else's R-report is not a reason to transmit.
+    const auto stray = batch(base + 2 * p, "AA5SH K9OLD R-03");
+    controller.observeCallers(stray);
+    controller.continueAfterContact(stray);
+    QVERIFY(!controller.waveformTransmission_);
+    const auto late = batch(base + 2 * p, "AA5SH XQ3SK R-05");
+    controller.observeCallers(late);
+    controller.continueAfterContact(late);
+    QCOMPARE(controller.selectedTarget(), QString("XQ3SK"));
+    QCOMPARE(controller.selectedQsoMessage(), QString("XQ3SK AA5SH RR73"));
+    QVERIFY(controller.waveformTransmission_);
+    QVERIFY(!controller.autoReply() && !controller.callingCq());
+  }
+
   void automaticQsoScheduling_data() {
     QTest::addColumn<bool>("icom");
     QTest::newRow("K4") << false;

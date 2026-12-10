@@ -787,6 +787,9 @@ void AppController::abandonExchange(const QString& reason) {
 void AppController::giveUpManualCall() {
   const auto target = selectedTarget_;
   endExchange();
+  // A reply that was just too late (they did answer) resumes the contact.
+  if (!target.isEmpty() && target != QStringLiteral("CQ"))
+    callerQueue_.noteAbandoned(target, QDateTime::currentMSecsSinceEpoch());
   errorText_ = QStringLiteral("No reply from %1 after %2 calls; stopped calling. Transmit to try again.")
                    .arg(target).arg(maximumCallAttempts_);
   emit errorTextChanged();
@@ -4706,9 +4709,11 @@ void AppController::observeCallers(const shdigi::DecodeBatch& batch) {
     }
     if (!call) continue;
     // The current partner's replies belong to the exchange in progress,
-    // unless that exchange is already over and they still need our RR73.
+    // that exchange is already over and they still need our RR73, or
+    // we stopped calling them (still selected) and they answered after all.
     if (decodeSelected_ && *call == selectedTarget_ &&
-        !(repeatSignoff && qsoSequencer_.state() == shdigi::QsoSequenceState::complete)) continue;
+        !(repeatSignoff && qsoSequencer_.state() == shdigi::QsoSequenceState::complete) &&
+        !(lateReply && !qsoSequencer_.listening() && !automaticQso())) continue;
     const auto dxcc = countries_.lookup(*call, slotMs).value("dxcc").toInt();
     const auto grid = QString::fromStdString(message.grid).toUpper();
     callerQueue_.observe({.call = *call,
@@ -4767,17 +4772,29 @@ void AppController::workCaller(const aids::Caller& caller) {
 // After a contact started by hand: a partner repeating its R-report missed
 // our RR73 and gets it again (a few times at most); otherwise a station that
 // called us during or right after the contact is answered, as CQ and Auto
-// Reply do. CQ and Auto Reply handle their own callers.
+// Reply do. A partner we stopped calling (attempts used up) that answers
+// after all is answered where the contact stopped. CQ and Auto Reply handle
+// their own callers.
 void AppController::continueAfterContact(const shdigi::DecodeBatch& batch) {
   if (autoReply() || callingCq() || houndMode_ || !decodeSelected_ || !selectedMainReceiver_ ||
       !batch.succeeded() || batch.receiver != decodeReceiverId(true) || batch.mode != mainDecodeMode_ ||
-      qsoSequencer_.state() != shdigi::QsoSequenceState::complete ||
       txPreviewRunning() || requestedTxDeadline_ ||
       batch.slotStartEpochNanoseconds <= qsoSequencer_.lastTransmitSlot())
     return;
   const auto periodMs = shdigi::slotMilliseconds(batch.mode);
   const auto slotMs = batch.slotStartEpochNanoseconds / 1'000'000LL;
   if (!shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) return;
+  const auto state = qsoSequencer_.state();
+  if (state != shdigi::QsoSequenceState::complete) {
+    if (state == shdigi::QsoSequenceState::idle || qsoSequencer_.listening() || automaticQso()) return;
+    if (const auto caller = callerQueue_.best(callerPolicy_, slotMs - periodMs);
+        caller && caller->lateReply && caller->call == selectedTarget_ &&
+        !targetBusy(true, caller->call, &batch)) {
+      noteTxProgress();
+      workCaller(*caller);
+    }
+    return;
+  }
   if (const auto caller = callerQueue_.best(callerPolicy_, slotMs - periodMs);
       caller && caller->repeatSignoff && caller->call == selectedTarget_) {
     if (signoffResendCall_ != caller->call) { signoffResendCall_ = caller->call; signoffResends_ = 0; }

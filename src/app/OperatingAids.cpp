@@ -224,6 +224,19 @@ bool CallerQueue::recentlySignedOff(const QString& call, qint64 nowMilliseconds,
   });
 }
 
+void CallerQueue::noteAbandoned(const QString& call, qint64 slotMilliseconds) {
+  std::erase_if(abandoned_, [&call](const auto& entry) { return entry.first == call; });
+  abandoned_.emplace_back(call, slotMilliseconds);
+  if (abandoned_.size() > 16) abandoned_.erase(abandoned_.begin());
+}
+
+bool CallerQueue::recentlyAbandoned(const QString& call, qint64 nowMilliseconds,
+                                    qint64 maximumAgeMilliseconds) const {
+  return std::ranges::any_of(abandoned_, [&](const auto& entry) {
+    return entry.first == call && nowMilliseconds - entry.second <= maximumAgeMilliseconds;
+  });
+}
+
 void CallerQueue::observe(const Caller& caller) {
   const auto existing = std::find_if(callers_.begin(), callers_.end(),
       [&caller](const Caller& other) { return other.call == caller.call; });
@@ -254,6 +267,8 @@ std::vector<Caller> CallerQueue::ordered(CallerPolicy policy) const {
   std::stable_sort(result.begin(), result.end(), [policy](const Caller& a, const Caller& b) {
     // Finishing a contact takes one RR73; it goes before any new caller.
     if (a.repeatSignoff != b.repeatSignoff) return a.repeatSignoff;
+    // A contact already under way resumes before a new one starts.
+    if (a.lateReply != b.lateReply) return a.lateReply;
     if (policy == CallerPolicy::newDxccFirst && a.newDxcc != b.newDxcc) return a.newDxcc;
     if (policy == CallerPolicy::firstIn) return a.order < b.order;
     if (a.snrDb != b.snrDb) return a.snrDb > b.snrDb;

@@ -2815,6 +2815,34 @@ class DisplayTests : public QObject {
     QVERIFY(controller.autoReply());
     QVERIFY(!controller.replyListening());
     QVERIFY(!controller.decodeSelected_);
+    {
+      // W1XYZ did answer, just after we gave up: its R-report resumes the
+      // contact with RR73 instead of being ignored.
+      auto late = batch;
+      late.slotStartEpochNanoseconds = (QDateTime::currentMSecsSinceEpoch() * 1'000'000LL / period - 1) * period;
+      late.messages = {{.text = "AA5SH W1XYZ R-05", .call1 = "AA5SH", .call2 = "W1XYZ",
+                        .frequencyHz = 1700, .estimatedSnrDb = -8},
+                       {.text = "CQ K7NEW DN31", .call1 = "CQ", .call2 = "K7NEW", .grid = "DN31",
+                        .frequencyHz = 1600, .estimatedSnrDb = 12}};
+      controller.observeCallers(late);
+      controller.processAutoReplyBatch(late);
+      QCOMPARE(controller.selectedTarget(), QString("W1XYZ"));
+      QCOMPARE(controller.selectedQsoMessage(), QString("W1XYZ AA5SH RR73"));
+      QVERIFY(controller.autoReply());
+      QVERIFY(controller.waveformTransmission_);
+      // An R-report from a station we never called is not a caller.
+      auto stray = late;
+      stray.messages = {{.text = "AA5SH K9OLD R-03", .call1 = "AA5SH", .call2 = "K9OLD"}};
+      controller.observeCallers(stray);
+      QVERIFY(controller.callers().isEmpty());
+      // Back to where Auto Reply had given up on W1XYZ.
+      controller.haltTx();
+      controller.waveformTransmission_.reset();
+      controller.resetSelection();
+      if (!controller.autoReply()) controller.toggleAutoReply();
+      QVERIFY(controller.autoReply());
+      controller.noteAttempted("W1XYZ");  // Stopping Auto Reply forgot the attempt.
+    }
     controller.processAutoReplyBatch(batch);
     QCOMPARE(controller.selectedTarget(), QString("K1ABC")); // Timed-out W1XYZ is skipped.
     QVERIFY(controller.waveformTransmission_);

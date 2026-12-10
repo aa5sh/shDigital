@@ -91,6 +91,9 @@ struct Caller {
   // Repeating an R-report after our RR73: they missed it, so it is resent
   // ahead of new callers even though the contact is already logged.
   bool repeatSignoff{};
+  // Answering (often with an R-report) just after we gave up calling them:
+  // the contact picks up where it stopped, ahead of new callers.
+  bool lateReply{};
   quint64 order{};
   shdigi::DecodedMessage message;
 };
@@ -110,6 +113,11 @@ class CallerQueue {
   void noteSignoff(const QString& call, qint64 slotMilliseconds);
   [[nodiscard]] bool recentlySignedOff(const QString& call, qint64 nowMilliseconds,
                                        qint64 maximumAgeMilliseconds) const;
+  // A station we stopped calling for lack of a reply; a reply from it soon
+  // after resumes the contact.
+  void noteAbandoned(const QString& call, qint64 slotMilliseconds);
+  [[nodiscard]] bool recentlyAbandoned(const QString& call, qint64 nowMilliseconds,
+                                       qint64 maximumAgeMilliseconds) const;
   void observe(const Caller& caller);
   void remove(const QString& call);
   void prune(qint64 nowMilliseconds, qint64 maximumAgeMilliseconds);
@@ -122,6 +130,7 @@ class CallerQueue {
  private:
   std::vector<Caller> callers_;
   std::vector<std::pair<QString, qint64>> signoffs_;
+  std::vector<std::pair<QString, qint64>> abandoned_;
   quint64 nextOrder_{};
 };
 

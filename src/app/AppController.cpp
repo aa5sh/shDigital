@@ -773,6 +773,8 @@ void AppController::abandonExchange(const QString& reason) {
   resetSelection();
   if (!target.isEmpty() && target != QStringLiteral("CQ")) {
     callerQueue_.remove(target);
+    // A reply that was just too late (they did answer) resumes the contact.
+    callerQueue_.noteAbandoned(target, QDateTime::currentMSecsSinceEpoch());
     emit callersChanged();
   }
   errorText_ = reason + (callingCq() ? QStringLiteral("; resuming CQ.")
@@ -3851,8 +3853,9 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
     preferred = callerQueue_.best(callerPolicy_, batch.slotStartEpochNanoseconds / 1'000'000LL - 2 * periodMs);
     if (preferred) ordered.push_back(&preferred->message);
   }
-  // A partner that missed our RR73 gets it again before any new caller.
-  if (preferred && preferred->repeatSignoff && !busyInBatch &&
+  // A partner that missed our RR73 gets it again before any new caller, and
+  // one whose reply came just after we gave up is answered where it left off.
+  if (preferred && (preferred->repeatSignoff || preferred->lateReply) && !busyInBatch &&
       shdigi::amateurEmissionAllowed(mainFrequencyHz_, mainTxAudioHz_, mainDecodeMode_)) {
     workCaller(*preferred);
     return;
@@ -4687,12 +4690,19 @@ void AppController::observeCallers(const shdigi::DecodeBatch& batch) {
     auto call = aids::CallerQueue::callerOf(message, stationCallsign_);
     // A station we just sent RR73 to repeating its R-report missed the RR73.
     bool repeatSignoff = false;
+    bool lateReply = false;
     if (!call) {
       const auto roger = aids::CallerQueue::rogerReportOf(message, stationCallsign_);
       if (roger && callerQueue_.recentlySignedOff(*roger, slotMs, 10 * periodMs)) {
         call = roger;
         repeatSignoff = true;
+      } else if (roger && callerQueue_.recentlyAbandoned(*roger, slotMs, 10 * periodMs)) {
+        // We gave up calling them, then their R-report arrived: carry on.
+        call = roger;
+        lateReply = true;
       }
+    } else {
+      lateReply = callerQueue_.recentlyAbandoned(*call, slotMs, 10 * periodMs);
     }
     if (!call) continue;
     // The current partner's replies belong to the exchange in progress,
@@ -4706,7 +4716,7 @@ void AppController::observeCallers(const shdigi::DecodeBatch& batch) {
         .slotMilliseconds = slotMs, .snrDb = message.estimatedSnrDb,
         .newDxcc = dxcc > 0 && !band.isEmpty() && !stationStore_.workedDxcc(dxcc, band, mode),
         .workedToday = !band.isEmpty() && workedRecently(*call, band, mode),
-        .repeatSignoff = repeatSignoff, .order = 0, .message = message});
+        .repeatSignoff = repeatSignoff, .lateReply = lateReply, .order = 0, .message = message});
     changed = true;
   }
   const auto before = callerQueue_.callers().size();
@@ -4739,6 +4749,9 @@ void AppController::workCaller(const QString& call) {
 }
 
 void AppController::workCaller(const aids::Caller& caller) {
+  if (caller.lateReply)
+    logSequenceEvent(QStringLiteral("note   %1 replied after we stopped calling: resuming the contact")
+                         .arg(caller.call));
   callerQueue_.remove(caller.call);
   emit callersChanged();
   endExchange();  // CQ / Auto Reply carries on with this caller.

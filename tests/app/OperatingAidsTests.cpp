@@ -169,6 +169,16 @@ class OperatingAidsTests final : public QObject {
     queue.observe({.call = "F4MXT/P", .slotMilliseconds = t, .snrDb = -8, .workedToday = true,
                    .repeatSignoff = true, .message = message("AA5SH F4MXT/P R-10", -8)});
     QCOMPARE(queue.best(aids::CallerPolicy::strongest, 0)->call, QString("F4MXT/P"));
+
+    // A station we gave up on that answers after all resumes ahead of new callers.
+    queue.noteAbandoned("VE9GSB", t);
+    QVERIFY(queue.recentlyAbandoned("VE9GSB", t + 30'000, 150'000));
+    QVERIFY(!queue.recentlyAbandoned("VE9GSB", t + 200'000, 150'000));
+    QVERIFY(!queue.recentlyAbandoned("K1ABC", t + 30'000, 150'000));
+    queue.remove("F4MXT/P");
+    queue.observe({.call = "VE9GSB", .slotMilliseconds = t, .snrDb = -15, .lateReply = true,
+                   .message = message("AA5SH VE9GSB R-05", -15)});
+    QCOMPARE(queue.best(aids::CallerPolicy::strongest, 0)->call, QString("VE9GSB"));
   }
 };
 

@@ -23,6 +23,35 @@ the app. It requires CMake and Git on PATH. Set `QT_IOS_PREFIX` if the iOS kit
 is elsewhere. In Xcode select the app target's **Signing & Capabilities**, choose
 your team, enable automatic signing, and select your connected iPad before Run.
 
+## Neural CW decoders (ONNX Runtime)
+
+The iPad build includes the DeepFist and DeepCW CW decoders alongside ggmorse.
+They need ONNX Runtime, which iOS links as a static xcframework built from
+source (Microsoft's prebuilt iOS pod archive was not downloadable). The
+models are not bundled: as on macOS, each downloads on first use into the
+app's Application Support folder and is checked against a pinned SHA-256.
+
+`scripts/configure-ipad.sh` builds the xcframework the first time it runs.
+To rebuild it, for example after changing the ONNX Runtime version:
+
+```bash
+rm -rf build-deps/onnxruntime-ios build-deps/onnxruntime-ios-build
+bash scripts/build-onnxruntime-ios.sh
+```
+
+The script clones ONNX Runtime (`ONNXRUNTIME_IOS_VERSION`, default 1.32.0,
+matching Homebrew's macOS version) into `build-deps/onnxruntime-ios-<version>`
+and runs its `tools/ci_build/github/apple/build_apple_framework.py` with
+`scripts/onnxruntime-ios-build-settings.json`: a full-operator, CPU-only static
+build for iPhoneOS arm64 and the arm64 Simulator, deployment target 17.0, with
+ONNX Runtime's telemetry turned off (`--no_telemetry`; 1.32 enables it by default). It
+takes 15–60 minutes depending on the Mac, and about 2 GB in `build-deps/onnxruntime-ios-build`, which
+can be deleted afterwards. The result is
+`build-deps/onnxruntime-ios/onnxruntime.xcframework`; CMake picks the device or
+simulator slice from `CMAKE_OSX_SYSROOT`. Point `ONNXRUNTIME_IOS_XCFRAMEWORK`
+at another copy if needed, or set `SHDIGI_IPAD_NO_NEURAL=1` when running the
+configure script to build with ggmorse only.
+
 For manual configuration, build a static Opus library for the destination SDK and architecture first.
 Device builds require iPhoneOS arm64; simulator builds need a separate Opus
 build matching the simulator architecture. Do not use a macOS Homebrew library.
@@ -38,6 +67,7 @@ your signing team:
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
   -DOPUS_INCLUDE_DIR=/path/to/ios-opus/include/opus \
   -DOPUS_LIBRARY=/path/to/ios-opus/lib/libopus.a \
+  -DONNXRUNTIME_IOS_XCFRAMEWORK=$PWD/build-deps/onnxruntime-ios/onnxruntime.xcframework \
   -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM=YOUR_TEAM_ID
 cmake --build build/ipad-device --config Release --target shdigi_app
 open build/ipad-device/shDigital.xcodeproj

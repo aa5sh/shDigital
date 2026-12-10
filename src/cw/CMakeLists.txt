@@ -28,7 +28,31 @@ option(SHDIGI_CW_NEURAL "Build the DeepFist and DeepCW CW decoders when ONNX Run
 # shipping ggmorse alone.
 option(SHDIGI_REQUIRE_CW_NEURAL "Fail the configure step when ONNX Runtime is missing" OFF)
 set(SHDIGI_HAVE_ONNX OFF)
-if(SHDIGI_CW_NEURAL AND NOT IOS)
+if(SHDIGI_CW_NEURAL AND IOS)
+  # iOS links the static xcframework built by scripts/build-onnxruntime-ios.sh.
+  set(ONNXRUNTIME_IOS_XCFRAMEWORK "${CMAKE_SOURCE_DIR}/build-deps/onnxruntime-ios/onnxruntime.xcframework"
+    CACHE PATH "Static ONNX Runtime xcframework for iOS")
+  if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+    file(GLOB SHDIGI_ONNX_SLICE LIST_DIRECTORIES true "${ONNXRUNTIME_IOS_XCFRAMEWORK}/ios-*-simulator")
+  else()
+    set(SHDIGI_ONNX_SLICE "${ONNXRUNTIME_IOS_XCFRAMEWORK}/ios-arm64")
+  endif()
+  set(SHDIGI_ONNX_FRAMEWORK "${SHDIGI_ONNX_SLICE}/onnxruntime.framework")
+  if(SHDIGI_ONNX_SLICE AND EXISTS "${SHDIGI_ONNX_FRAMEWORK}/onnxruntime"
+     AND EXISTS "${SHDIGI_ONNX_FRAMEWORK}/Headers/onnxruntime_cxx_api.h")
+    add_library(onnxruntime::onnxruntime STATIC IMPORTED GLOBAL)
+    set_target_properties(onnxruntime::onnxruntime PROPERTIES
+      IMPORTED_LOCATION "${SHDIGI_ONNX_FRAMEWORK}/onnxruntime"
+      INTERFACE_INCLUDE_DIRECTORIES "${SHDIGI_ONNX_FRAMEWORK}/Headers"
+      # The static archive's own dependencies: Foundation and the SDK's SQLite.
+      INTERFACE_LINK_LIBRARIES "-framework Foundation;sqlite3")
+    set(onnxruntime_VERSION "iOS xcframework")
+    if(EXISTS "${ONNXRUNTIME_IOS_XCFRAMEWORK}/../VERSION")
+      file(STRINGS "${ONNXRUNTIME_IOS_XCFRAMEWORK}/../VERSION" onnxruntime_VERSION LIMIT_COUNT 1)
+    endif()
+    set(SHDIGI_HAVE_ONNX ON)
+  endif()
+elseif(SHDIGI_CW_NEURAL)
   # ONNXRUNTIME_ROOT points at an unpacked Microsoft release (include/, lib/),
   # which is how the Windows build gets it; Homebrew and others ship a config.
   set(ONNXRUNTIME_ROOT "$ENV{ONNXRUNTIME_ROOT}" CACHE PATH "Unpacked ONNX Runtime release")
@@ -82,7 +106,8 @@ if(SHDIGI_HAVE_ONNX)
   target_link_libraries(shdigi_cw PRIVATE shdigi_deepfist onnxruntime::onnxruntime)
 elseif(SHDIGI_REQUIRE_CW_NEURAL)
   message(FATAL_ERROR "SHDIGI_REQUIRE_CW_NEURAL is set but ONNX Runtime was not found "
-                      "(set ONNXRUNTIME_ROOT to an unpacked ONNX Runtime release)")
+                      "(set ONNXRUNTIME_ROOT to an unpacked ONNX Runtime release; on iOS set "
+                      "ONNXRUNTIME_IOS_XCFRAMEWORK or run scripts/build-onnxruntime-ios.sh)")
 else()
   message(STATUS "CW decoders: ggmorse only (ONNX Runtime not found)")
 endif()

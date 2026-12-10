@@ -83,13 +83,26 @@ bool qsoClosingMessage(const std::string& value) {
 }
 }  // namespace
 
+std::string QsoSequencer::directedPart(const std::string& text, const std::string& myCall) {
+  std::istringstream input(text);
+  std::vector<std::string> words;
+  for (std::string word; input >> word;) words.push_back(word);
+  if (words.size() != 5 || normalized(words[1]) != "RR73;") return text;
+  if (sameCall(words[0], normalized(myCall))) return words[0] + ' ' + words[3] + " RR73";
+  return words[2] + ' ' + words[3] + ' ' + words[4];
+}
+
 bool QsoSequencer::contestExchange(const std::string& first, const std::string& second) {
   return exchangeWords(first, second);
 }
 
 std::optional<std::string> QsoSequencer::targetActivity(
     const std::string& text, const std::string& myCall, const std::string& target) {
-  const auto words = fields(text);
+  const auto part = directedPart(text, myCall);
+  const auto words = fields(part);
+  // A fox works many stations at once: its replies to others never block us.
+  if (part != text && words.size() >= 3 && sameCall(words[1], target) && !sameCall(words[0], myCall))
+    return std::string{};
   const auto dx = normalized(target);
   if (dx.empty() || words.size() < 3) return std::nullopt;
   if (words[0] == "CQ") {
@@ -188,7 +201,8 @@ bool QsoSequencer::noteTransmitCompleted(const int messageIndex,
   return true;
 }
 
-std::optional<int> QsoSequencer::observeDecode(const std::string& text) {
+std::optional<int> QsoSequencer::observeDecode(const std::string& message) {
+  const auto text = directedPart(message, myCall_);
   const auto words = fields(text);
   // A compound-call station answers a CQ with "<MYCALL> HC1MD/2" (type 4).
   if (state_ == QsoSequenceState::callingCq && listening_ && words.size() == 2 &&

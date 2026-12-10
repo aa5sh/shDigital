@@ -29,6 +29,10 @@ class QsoSequencer {
   // otherwise: target is addressing the returned station.
   [[nodiscard]] static std::optional<std::string> targetActivity(
       const std::string& text, const std::string& myCall, const std::string& target);
+  // A DXpedition (type 0.1) message "A RR73; B FOX +NN" is two messages in
+  // one: "A FOX RR73" and "B FOX +NN". Returns the half addressed to myCall,
+  // else the report half; any other text is returned unchanged.
+  [[nodiscard]] static std::string directedPart(const std::string& text, const std::string& myCall);
   void selectMessage(int messageIndex);
   [[nodiscard]] bool noteTransmitCompleted(int messageIndex,
                                            std::int64_t slotStartNanoseconds = 0);

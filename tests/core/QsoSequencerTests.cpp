@@ -253,7 +253,23 @@ void verifyContest(std::int64_t period) {
           "CQ FD frees the target");
 }
 }
+void verifyDxpedition(std::int64_t period) {
+  // A fox answers in DXpedition form: "A RR73; B <FOX> +NN".
+  shdigi::QsoSequencer qso;
+  require(qso.start("AA5SH", "TO9W", 1), "call the fox");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(1, period * 10) && qso.beginReceivePeriod(period * 11, period), "called");
+  require(qso.observeDecode("KF4DXW RR73; AA5SH <TO9W> +00") == 2 && qso.nextAutomaticMessage() == 2,
+          "fox report in the second half gets an R-report");
+  require(qso.noteTransmitCompleted(2, period * 12) && qso.beginReceivePeriod(period * 13, period), "R sent");
+  require(qso.observeDecode("AA5SH RR73; N0CALL <TO9W> -05") == 4, "fox RR73 in the first half ends it");
+  require(shdigi::QsoSequencer::targetActivity("KF4DXW RR73; W1AW <TO9W> -10", "AA5SH", "TO9W") ==
+              std::string{}, "a fox working others never pauses us");
+  require(shdigi::QsoSequencer::directedPart("K1ABC W9XYZ -10", "AA5SH") == "K1ABC W9XYZ -10",
+          "ordinary text is unchanged");
+}
 int main() {
+  verifyDxpedition(15'000'000'000LL);
   verifyContest(15'000'000'000LL);
   verifyAutomatic(15'000'000'000LL);
   verifyAutomatic(7'500'000'000LL);

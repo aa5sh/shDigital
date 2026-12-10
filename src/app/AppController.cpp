@@ -4222,7 +4222,9 @@ void AppController::saveLayout(const QVariantMap& layout) {
   stationStore_.saveProfile(profile);
 }
 void AppController::captureQsoReply(const QString& message) {
-  auto words = message.toUpper(); words.remove('<').remove('>');
+  auto words = QString::fromStdString(shdigi::QsoSequencer::directedPart(
+      message.toUpper().toStdString(), stationCallsign_.toStdString()));
+  words.remove('<').remove('>');
   auto fields = words.simplified().split(' ');
   if (!fields.isEmpty() && fields.front() == QStringLiteral("TU;")) fields.removeFirst();
   if (fields.size() < 3 || fields[0] != stationCallsign_ || fields[1] != selectedTarget_) return;
@@ -4264,8 +4266,21 @@ void AppController::resolveHashedCalls(shdigi::DecodeBatch& batch) {
   }
   // Decoder flags: call1/call2 hashed. Standard messages (types 1, 2) carry
   // 22-bit hashes; type 4 a 12-bit one.
-  constexpr std::uint32_t call1Hashed = 1, call2Hashed = 2;
+  constexpr std::uint32_t call1Hashed = 1, call2Hashed = 2, thirdHashed = 512;
   for (auto& message : batch.messages) {
+    // DXpedition "A RR73; B <...> +NN": the fox call is a 10-bit hash. The
+    // current partner wins over the callbook, whose 10-bit hashes collide.
+    if (message.messageType == 0 && message.subtype == 1 && (message.flags & thirdHashed)) {
+      std::optional<std::string> fox;
+      if (!selectedTarget_.isEmpty() && selectedTarget_ != QStringLiteral("CQ") &&
+          shdigi::ft8CallHash(selectedTarget_.toStdString(), 10) == message.hash2)
+        fox = selectedTarget_.toStdString();
+      else
+        fox = hashCalls_.resolve(message.hash2, 10, slot);
+      if (const auto at = message.text.find("<...>"); fox && at != std::string::npos)
+        message.text.replace(at, 5, "<" + *fox + ">");
+      continue;
+    }
     if (message.messageType != 1 && message.messageType != 2 && message.messageType != 4) continue;
     const unsigned width = message.messageType == 4 ? 12 : 22;
     std::vector<std::optional<std::string>> resolved;

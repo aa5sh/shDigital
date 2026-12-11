@@ -593,6 +593,16 @@ class AppController final : public QObject {
   qint64 sequenceProgressDeadline_{};
   qint64 cqResumeAtMilliseconds_{};
   std::int64_t cqResumeAfterSlot_{};
+  // Automatic reconnect after a network radio drops an established session.
+  // It only restores receive: operating mode stays off until the operator acts.
+  QTimer radioReconnectTimer_;
+  int radioReconnectAttempts_{};
+  bool radioSessionWasReady_{};
+  bool radioReconnecting_{};
+  QString radioFailureText_;
+  void scheduleRadioReconnect();
+  void cancelRadioReconnect();
+  void attemptRadioReconnect();
   void resumeCqOrWorkCaller();
   void workCaller(const aids::Caller& caller);
   void observeCallers(const shdigi::DecodeBatch& batch);

@@ -265,8 +265,64 @@ AppController::AppController(QObject* parent, const QString& databasePath,
     errorText_ = reason;
     emit errorTextChanged();
   });
+  radioReconnectTimer_.setSingleShot(true);
+  connect(&radioReconnectTimer_, &QTimer::timeout, this, &AppController::attemptRadioReconnect);
 
   bindRadioSession();
+}
+
+namespace {
+constexpr int maximumRadioReconnectAttempts = 10;
+}
+
+void AppController::scheduleRadioReconnect() {
+  // Only network sessions (K4, IC-705 LAN) drop and come back this way.
+  if (stationStore_.activeProfile().value("connectionMethod").toString() != QStringLiteral("Network")) {
+    cancelRadioReconnect();
+    return;
+  }
+  if (radioReconnectAttempts_ >= maximumRadioReconnectAttempts) {
+    cancelRadioReconnect();
+    errorText_ = radioFailureText_ +
+        QStringLiteral(" · Automatic reconnect gave up after %1 tries; click Connect to try again.")
+            .arg(maximumRadioReconnectAttempts);
+    logSequenceEvent(QStringLiteral("note   Radio reconnect gave up after %1 tries")
+                         .arg(maximumRadioReconnectAttempts));
+    emit errorTextChanged();
+    return;
+  }
+  static constexpr int delaysSeconds[] = {2, 5, 10, 20, 30};
+  const auto delay = delaysSeconds[std::min<std::size_t>(radioReconnectAttempts_, std::size(delaysSeconds) - 1)];
+  ++radioReconnectAttempts_;
+  radioReconnecting_ = true;
+  radioReconnectTimer_.start(delay * 1000);
+  logSequenceEvent(QStringLiteral("note   Radio connection lost; reconnecting in %1 s (try %2/%3, receive only)")
+                       .arg(delay).arg(radioReconnectAttempts_).arg(maximumRadioReconnectAttempts));
+  errorText_ = (radioFailureText_.isEmpty() ? QStringLiteral("Radio connection lost") : radioFailureText_) +
+      QStringLiteral(" · Reconnecting in %1 s (try %2/%3)…")
+          .arg(delay).arg(radioReconnectAttempts_).arg(maximumRadioReconnectAttempts);
+  emit errorTextChanged();
+}
+
+void AppController::cancelRadioReconnect() {
+  radioReconnectTimer_.stop();
+  radioReconnecting_ = false;
+  radioSessionWasReady_ = false;
+  radioReconnectAttempts_ = 0;
+}
+
+void AppController::attemptRadioReconnect() {
+  if (!radioReconnecting_) return;
+  const auto state = radioControl_->connectionState();
+  if (state != shdigi::RadioConnectionState::disconnected &&
+      state != shdigi::RadioConnectionState::error) return;
+  // Receive only: the drop already stopped CQ / Auto Reply / any exchange,
+  // and connecting never starts a transmission.
+  connectRadio();
+  if (radioControl_->connectionState() == shdigi::RadioConnectionState::ready) return;
+  errorText_ = QStringLiteral("Reconnecting to the radio (try %1/%2)…")
+                   .arg(radioReconnectAttempts_).arg(maximumRadioReconnectAttempts);
+  emit errorTextChanged();
 }
 
 void AppController::bindRadioSession() {
@@ -282,6 +338,21 @@ void AppController::bindRadioSession() {
           [this](const auto state) {
     connectionState_ = stateName(state);
     if (state != shdigi::RadioConnectionState::ready) haltTx();
+    if (state == shdigi::RadioConnectionState::ready) {
+      if (radioReconnecting_)
+        logSequenceEvent(QStringLiteral("note   Radio connection restored (receive only)"));
+      radioReconnectTimer_.stop();
+      radioReconnecting_ = false;
+      radioReconnectAttempts_ = 0;
+      radioSessionWasReady_ = true;
+      radioFailureText_.clear();
+    } else if (state == shdigi::RadioConnectionState::error &&
+               (radioSessionWasReady_ || radioReconnecting_)) {
+      // An established session dropped (or a reconnect try failed). A first
+      // connection that never reached ready is left to the operator.
+      radioSessionWasReady_ = false;
+      scheduleRadioReconnect();
+    }
     emit connectionStateChanged();
   });
   connect(radioSession_.get(), &shdigi::RadioEventSource::connected, this, [this] {
@@ -292,7 +363,12 @@ void AppController::bindRadioSession() {
   connect(radioSession_.get(), &shdigi::RadioEventSource::failure, this,
           [this](const QString& detail) {
     if (hound_.active()) haltTx();
+    radioFailureText_ = detail;
     errorText_ = detail;
+    if (radioReconnectTimer_.isActive())
+      errorText_ += QStringLiteral(" · Reconnecting in %1 s (try %2/%3)…")
+                        .arg((radioReconnectTimer_.remainingTime() + 999) / 1000)
+                        .arg(radioReconnectAttempts_).arg(maximumRadioReconnectAttempts);
     emit errorTextChanged();
   });
   connect(radioSession_.get(), &shdigi::RadioEventSource::telemetryUpdated,
@@ -1297,6 +1373,7 @@ void AppController::connectK4(const QString& host, const int port,
 }
 
 void AppController::disconnectK4() {
+  cancelRadioReconnect();
   haltTx();
   benchConfirmationMilliseconds_ = 0;
   cancelTxPreview();
@@ -3773,13 +3850,17 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
   if (!qsoSequencer_.noteTransmitCompleted(messageIndex, slotStart)) return;
   pipeline_->reset();
   if (sequenceRunning() && messageIndex != shdigi::QsoSequencer::cqMessageIndex &&
-      qsoSequencer_.state() != shdigi::QsoSequenceState::complete &&
-      !sequenceProgressDeadline_) {
+      qsoSequencer_.state() != shdigi::QsoSequenceState::complete) {
     const qint64 period = shdigi::slotMilliseconds(selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_);
+    const auto slotMs = slotStart / 1'000'000LL;
     // Cover every configured attempt plus its reply period, then one more
     // period so the last reply's decode is processed before giving up.
-    // Retries do not extend the wait.
-    sequenceProgressDeadline_ = slotStart / 1'000'000LL + (2 * maximumCallAttempts_ + 1) * period;
+    if (!sequenceProgressDeadline_)
+      sequenceProgressDeadline_ = slotMs + (2 * maximumCallAttempts_ + 1) * period;
+    // A pause (partner busy with another station) delays later attempts:
+    // each call actually sent still gets its reply period and that reply's
+    // decode. Evenly spaced retries end exactly at the deadline above.
+    sequenceProgressDeadline_ = std::max(sequenceProgressDeadline_, slotMs + 3 * period);
   }
   if (qsoSequencer_.state() == shdigi::QsoSequenceState::complete)
     sequenceProgressDeadline_ = 0;

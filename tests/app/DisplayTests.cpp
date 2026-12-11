@@ -421,6 +421,21 @@ class DisplayTests : public QObject {
     if (ending!=14) QCOMPARE(session->starts, 0);
   }
 
+  void dxpeditionDecodeTargetsFox() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("fox.sqlite"));
+    shdigi::DecodedMessage message{.text = "JI2FBG RR73; RN3GJ <5H1LM> -12", .call1 = "JI2FBG",
+                                   .call2 = "RN3GJ", .messageType = 0, .subtype = 1};
+    message.hash2 = *shdigi::ft8CallHash("5H1LM", 10);
+    QCOMPARE(controller.targetCall(message), QString("5H1LM"));
+    message.text = "JI2FBG RR73; RN3GJ <...> -12";
+    QCOMPARE(controller.targetCall(message), QString("<...>"));
+    controller.selectedTarget_ = "5H1LM";
+    QCOMPARE(controller.targetCall(message), QString("5H1LM"));
+  }
+
   void loggedQsoUdp() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);

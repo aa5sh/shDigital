@@ -3285,6 +3285,19 @@ QString AppController::targetCall(
   // station/target. This also covers CQ messages (CQ <call> <grid>).
   // An unresolved hashed call is no target: if it is the current partner's
   // hash, keep the partner; otherwise prefer any explicit call.
+  // DXpedition "A RR73; B <FOX> +NN": both calls are hounds; the sender is
+  // the fox, whose 10-bit hash resolveHashedCalls writes into the text.
+  if (message.messageType == 0 && message.subtype == 1) {
+    const auto words = QString::fromStdString(message.text).trimmed().toUpper().split(' ', Qt::SkipEmptyParts);
+    auto fox = words.size() == 5 ? words[3] : QString{};
+    fox.remove('<');
+    fox.remove('>');
+    if (!fox.isEmpty() && fox != QStringLiteral("...")) return fox;
+    if (!selectedTarget_.isEmpty() && selectedTarget_ != QStringLiteral("CQ") &&
+        shdigi::ft8CallHash(selectedTarget_.toStdString(), 10) == message.hash2)
+      return selectedTarget_;
+    return QStringLiteral("<...>");
+  }
   if (call2 == QStringLiteral("<...>")) {
     const unsigned width = message.messageType == 4 ? 12 : 22;
     const auto partner = selectedTarget_.toStdString();

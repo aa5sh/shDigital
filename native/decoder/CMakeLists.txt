@@ -37,6 +37,14 @@ if(WIN32)
   set_target_properties(ShDigiDecoderCore PROPERTIES PREFIX "")
 endif()
 
+# The FT8 window decoder spreads candidate decoding over worker threads
+# (see SHDIGI_DECODER_THREADS); Windows builds decode on one thread.
+if(NOT WIN32)
+  set(THREADS_PREFER_PTHREAD_FLAG ON)
+  find_package(Threads REQUIRED)
+  target_link_libraries(ShDigiDecoderCore PRIVATE Threads::Threads)
+endif()
+
 if(APPLE AND IOS)
   set_target_properties(ShDigiDecoderCore PROPERTIES
     FRAMEWORK TRUE

@@ -407,3 +407,36 @@ plus one genuine overlapping station jt9 did not report; SNR within 1.8 dB RMS
 of jt9; decode time 0.8 to 1.5 s instead of 3.3 s on an Apple silicon Mac. 40
 white-noise windows and 20 time-reversed or shifted busy-band windows produced
 no decode from either pipeline.
+
+### Weak-signal follow-up (OSD, early starts, threads)
+
+- Ordered statistics now matches WSJT-X `osd174_91`: each pivot is sought up
+  to column K+20 (it was 20 columns past the diagonal, and the whole attempt
+  was abandoned when that failed, so most weak-signal OSD calls never ran),
+  and a row without a pivot is skipped rather than ending the search.
+- In the FT8 window pipeline OSD is tried on the channel LLRs and on the
+  accumulated BP beliefs after iterations 1 and 2 (`decode174_91` maxosd=0
+  and maxosd=2 inputs together).
+- CRC-valid FT8 payloads pass `ft8b`'s plausibility checks: i3 > 5,
+  i3 = 0 with n3 = 2 or n3 > 6, and the all-zero codeword are rejected; its
+  `/R` and `TU; ` rule applies only to OSD decodes so BP-decoded contest
+  traffic is kept. OSD decodes naming two unresolved hashed calls
+  (`<...> <...>`) are also dropped; they appeared only as noise.
+- Sync8 candidates may start before the slot (negative DT, to about -2 s).
+- Candidates of a pass are decoded on up to four worker threads; results are
+  built, deduplicated and subtracted in candidate order, so output does not
+  depend on thread timing.
+- An `npre2` pair search is present (`SHDIGI_WSJT_OSD_PAIR_WEIGHT`) but off:
+  jt9 does not use it at norder=2 and it tripled decode time.
+
+Measured on 100 `ft8sim` slots per level (no fading, off the QSO frequency;
+jt9 run with `-d 3 -f 2700` and calls that match nothing):
+
+| SNR | shDigital before | shDigital now | jt9 -d 3 |
+|---|---|---|---|
+| -20 dB | 62 | 83 | 86 |
+| -21 dB | 17 | 45 | ~60 (18/30) |
+
+Recordings: a 44 decodes (jt9 49, before 38) in 0.64 s; b 31 (jt9 30), all
+but one of them also decoded by jt9 or confirmed in the station logs.
+No decodes from 360 noise and scrambled-audio slots; jt9 also gave none.

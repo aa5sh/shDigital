@@ -19,6 +19,15 @@
 #endif
 
 #define SHDIGI_REQUIRED_SAMPLE_RATE 12000u
+/* allow_deep_fallback value for WSJT-X decode174_91 ordered statistics,
+   which also searches from the channel LLRs, not only from BP beliefs. */
+#define SHDIGI_DEEP_WSJT_OSD 2
+#ifndef SHDIGI_WSJT_OSD_PAIR_WEIGHT
+#define SHDIGI_WSJT_OSD_PAIR_WEIGHT 0u
+#endif
+#ifndef SHDIGI_WSJT_OSD_BP_INPUTS
+#define SHDIGI_WSJT_OSD_BP_INPUTS 2u
+#endif
 #define SHDIGI_DEFAULT_MIN_FREQUENCY_HZ 200.0f
 #define SHDIGI_DEFAULT_MAX_FREQUENCY_HZ 3000.0f
 #define SHDIGI_DEFAULT_FT8_MIN_SYNC_SCORE 0.15f
@@ -314,7 +323,8 @@ typedef struct ShDigiSync8FrequencyPeak {
 } ShDigiSync8FrequencyPeak;
 
 typedef struct ShDigiSync8Candidate {
-  uint32_t start_sample;
+  uint32_t start_sample;  /* Clamped at zero. */
+  int32_t signed_start_sample;  /* Negative before the window begins. */
   float base_frequency_hz;
   float score;
 } ShDigiSync8Candidate;
@@ -682,7 +692,8 @@ static int32_t shdigi_ft8_sync8_candidates(
     const ShDigiSearchConfig *config,
     ShDigiSync8Candidate *candidates,
     uint32_t candidate_capacity,
-    uint32_t *candidates_written) {
+    uint32_t *candidates_written,
+    int allow_early_start) {
   static const uint8_t costas[7] = {3u, 1u, 4u, 0u, 6u, 5u, 2u};
   const uint32_t fft_count = 3840u;
   const uint32_t spectrum_bins = 1921u;
@@ -801,7 +812,10 @@ static int32_t shdigi_ft8_sync8_candidates(
       double total_c = 0.0;
       double score;
       uint32_t costas_index;
-      if (start_sample < (int64_t)config->minimum_start_sample ||
+      /* WSJT-X searches back to DT -2.5 s: a station that keys up early
+         keeps two Costas arrays, and the missing symbols read as zero. */
+      if ((start_sample < (int64_t)config->minimum_start_sample &&
+           !(allow_early_start && config->minimum_start_sample == 0u)) ||
           start_sample > (int64_t)config->maximum_start_sample) {
         continue;
       }
@@ -913,8 +927,12 @@ static int32_t shdigi_ft8_sync8_candidates(
     if (peak->local_lag != INT32_MIN &&
         isfinite(peak->local_score) &&
         peak->local_score >= sync_minimum) {
+      preliminary[preliminary_count].signed_start_sample =
+          (peak->local_lag + 12) * (int32_t)hop_samples;
       preliminary[preliminary_count].start_sample =
-          (uint32_t)(peak->local_lag + 12) * hop_samples;
+          peak->local_lag + 12 < 0
+              ? 0u
+              : (uint32_t)(peak->local_lag + 12) * hop_samples;
       preliminary[preliminary_count].base_frequency_hz = frequency;
       preliminary[preliminary_count].score = peak->local_score;
       ++preliminary_count;
@@ -926,8 +944,12 @@ static int32_t shdigi_ft8_sync8_candidates(
     if (peak->wide_lag != INT32_MIN &&
         isfinite(peak->wide_score) &&
         peak->wide_score >= sync_minimum) {
+      preliminary[preliminary_count].signed_start_sample =
+          (peak->wide_lag + 12) * (int32_t)hop_samples;
       preliminary[preliminary_count].start_sample =
-          (uint32_t)(peak->wide_lag + 12) * hop_samples;
+          peak->wide_lag + 12 < 0
+              ? 0u
+              : (uint32_t)(peak->wide_lag + 12) * hop_samples;
       preliminary[preliminary_count].base_frequency_hz = frequency;
       preliminary[preliminary_count].score = peak->wide_score;
       ++preliminary_count;
@@ -942,13 +964,11 @@ static int32_t shdigi_ft8_sync8_candidates(
       continue;
     }
     for (earlier = 0u; earlier < frequency_offset; ++earlier) {
-      const uint32_t time_distance =
-          preliminary[frequency_offset].start_sample >
-                  preliminary[earlier].start_sample
-              ? preliminary[frequency_offset].start_sample -
-                    preliminary[earlier].start_sample
-              : preliminary[earlier].start_sample -
-                    preliminary[frequency_offset].start_sample;
+      const int32_t time_difference =
+          preliminary[frequency_offset].signed_start_sample -
+          preliminary[earlier].signed_start_sample;
+      const uint32_t time_distance = (uint32_t)(
+          time_difference < 0 ? -time_difference : time_difference);
       if (preliminary[earlier].score != 0.0f &&
           fabsf(preliminary[frequency_offset].base_frequency_hz -
                 preliminary[earlier].base_frequency_hz) < 4.0f &&
@@ -1572,7 +1592,8 @@ static int32_t shdigi_append_ft8_sync8_fallbacks(
       &effective,
       coarse,
       (uint32_t)(sizeof(coarse) / sizeof(coarse[0])),
-      &coarse_count);
+      &coarse_count,
+      0);
   if (status == SHDIGI_DECODER_NO_SYNC) {
     return SHDIGI_DECODER_OK;
   }
@@ -2790,11 +2811,110 @@ static float shdigi_ldpc_osd_distance(
 /* WSJT-X regular FT8 decoding requests OSD depth 2.  At that setting the
    reference enumerates order-one and order-two changes to the most-reliable
    basis, pruning with the first 40 redundant positions and threshold 10. */
+/* WSJT-X osd174_91 second pre-processing rule (npre2).  Every pair of
+   most-reliable-basis rows is indexed by its effect on the next ntau
+   parity bits.  For each base pattern of base_weight flips, pairs that
+   cancel the base pattern's parity mismatch on those bits (allowing one
+   mismatch) complete a pattern of base_weight + 2 flips, which plain
+   order-2 search cannot reach.  Updates best_* when a closer codeword is
+   found. */
+static void shdigi_ldpc_osd_pair_search(
+    const uint8_t generator[91][174],
+    const uint8_t order_zero[174],
+    const uint8_t hard_bits[174],
+    const float reliability[174],
+    uint32_t base_weight,
+    uint8_t best_codeword[174],
+    float *best_distance,
+    uint32_t *best_hard_errors) {
+  const uint32_t ntau = base_weight >= 2u ? 17u : 14u;
+  const uint32_t buckets = 1u << ntau;
+  uint32_t row_key[91];
+  uint32_t zero_key = 0u;
+  int32_t *heads;
+  uint8_t pair_first[4095];
+  uint8_t pair_second[4095];
+  int16_t pair_next[4095];
+  uint8_t base_codeword[174];
+  uint8_t candidate[174];
+  uint32_t pairs = 0u;
+  uint32_t first;
+  uint32_t second;
+  uint32_t bit;
+
+  heads = (int32_t *)malloc(buckets * sizeof(*heads));
+  if (heads == NULL) {
+    return;
+  }
+  memset(heads, 0xff, buckets * sizeof(*heads));
+  for (bit = 0u; bit < ntau; ++bit) {
+    zero_key |= (uint32_t)(order_zero[91u + bit] ^ hard_bits[91u + bit])
+        << bit;
+  }
+  for (first = 0u; first < 91u; ++first) {
+    row_key[first] = 0u;
+    for (bit = 0u; bit < ntau; ++bit) {
+      row_key[first] |= (uint32_t)generator[first][91u + bit] << bit;
+    }
+  }
+  for (first = 1u; first < 91u; ++first) {
+    for (second = 0u; second < first; ++second) {
+      const uint32_t key = row_key[first] ^ row_key[second];
+      pair_first[pairs] = (uint8_t)first;
+      pair_second[pairs] = (uint8_t)second;
+      pair_next[pairs] = (int16_t)heads[key];
+      heads[key] = (int32_t)pairs;
+      ++pairs;
+    }
+  }
+  for (first = 0u; first < 91u; ++first) {
+    for (second = base_weight >= 2u ? 0u : first;
+         second < (base_weight >= 2u ? first : first + 1u);
+         ++second) {
+      const uint32_t base_key = zero_key ^ row_key[first] ^
+          (base_weight >= 2u ? row_key[second] : 0u);
+      uint32_t flip;
+      for (bit = 0u; bit < 174u; ++bit) {
+        base_codeword[bit] = order_zero[bit] ^ generator[first][bit] ^
+            (base_weight >= 2u ? generator[second][bit] : 0u);
+      }
+      for (flip = 0u; flip <= ntau; ++flip) {
+        const uint32_t target =
+            base_key ^ (flip == 0u ? 0u : 1u << (flip - 1u));
+        int32_t pair;
+        for (pair = heads[target]; pair >= 0; pair = pair_next[pair]) {
+          const uint32_t a = pair_first[pair];
+          const uint32_t b = pair_second[pair];
+          uint32_t hard_errors;
+          float distance;
+          if (a == first || b == first ||
+              (base_weight >= 2u && (a == second || b == second))) {
+            continue;
+          }
+          for (bit = 0u; bit < 174u; ++bit) {
+            candidate[bit] =
+                base_codeword[bit] ^ generator[a][bit] ^ generator[b][bit];
+          }
+          distance = shdigi_ldpc_osd_distance(
+              candidate, hard_bits, reliability, &hard_errors);
+          if (distance < *best_distance) {
+            *best_distance = distance;
+            *best_hard_errors = hard_errors;
+            memcpy(best_codeword, candidate, 174u);
+          }
+        }
+      }
+    }
+  }
+  free(heads);
+}
+
 static int shdigi_ldpc_osd_order2(
     ShDigiOSDGenerator *systematic_generator,
     const float llr[174],
     uint8_t recovered_codeword[174],
-    uint32_t *selected_hard_errors) {
+    uint32_t *selected_hard_errors,
+    uint32_t pair_search_weight) {
   ShDigiReliabilityOrder order[174];
   uint16_t indices[174];
   uint8_t generator[91][174];
@@ -2834,14 +2954,15 @@ static int shdigi_ldpc_osd_order2(
   for (row = 0u; row < 91u; ++row) {
     uint32_t column = row;
     uint32_t other_row;
-    const uint32_t last_column = row + 20u < 174u
-        ? row + 20u
-        : 173u;
+    /* WSJT-X osd174_91 looks for each pivot as far as column K+20;
+       stopping 20 columns past the diagonal made most weak-signal
+       attempts give up before the search began. */
+    const uint32_t last_column = 91u + 20u;
     while (column <= last_column && generator[row][column] == 0u) {
       ++column;
     }
     if (column > last_column) {
-      return 0;
+      continue; /* as osd174_91 does: leave this row without a pivot */
     }
     if (column != row) {
       uint16_t temporary_index = indices[row];
@@ -2923,6 +3044,13 @@ static int shdigi_ldpc_osd_order2(
         }
       }
     }
+  }
+
+  if (pair_search_weight > 0u) {
+    shdigi_ldpc_osd_pair_search(
+        (const uint8_t (*)[174])generator, order_zero, hard_bits,
+        reliability, pair_search_weight, best_codeword, &best_distance,
+        &best_hard_errors);
   }
 
   memset(recovered_codeword, 0, 174u);
@@ -3215,7 +3343,7 @@ static int32_t shdigi_decode_ldpc_174_91_internal(
   float check_to_variable[83][7];
   float variable_total[174];
   float osd_accumulated[174];
-  float osd_inputs[2][174];
+  float osd_inputs[3][174];
   uint8_t initial_hard_bits[174];
   uint8_t hard_bits[174];
   uint32_t failed_checks;
@@ -3288,6 +3416,7 @@ static int32_t shdigi_decode_ldpc_174_91_internal(
     channel[variable] = (float)-input;
     variable_total[variable] = channel[variable];
     osd_accumulated[variable] = channel[variable];
+    osd_inputs[0][variable] = -channel[variable];
     initial_hard_bits[variable] = channel[variable] < 0.0f ? 1u : 0u;
     hard_bits[variable] = initial_hard_bits[variable];
   }
@@ -3301,6 +3430,8 @@ static int32_t shdigi_decode_ldpc_174_91_internal(
 
   failed_checks = shdigi_ldpc_failed_checks(hard_bits);
   previous_failed_checks = failed_checks;
+  /* Slot 0 already holds the channel LLRs for the WSJT-X rule. */
+  osd_input_count = allow_deep_fallback == SHDIGI_DEEP_WSJT_OSD ? 1u : 0u;
   for (iteration = 0u; iteration <= maximum_iterations; ++iteration) {
     if (failed_checks == 0u) {
       uint8_t candidate_message[91];
@@ -3369,7 +3500,10 @@ static int32_t shdigi_decode_ldpc_174_91_internal(
     }
     failed_checks = shdigi_ldpc_failed_checks(hard_bits);
     if (allow_deep_fallback &&
-        osd_generator != NULL && osd_input_count < 2u) {
+        osd_generator != NULL &&
+        osd_input_count < (allow_deep_fallback == SHDIGI_DEEP_WSJT_OSD
+                               ? 1u + SHDIGI_WSJT_OSD_BP_INPUTS
+                               : 2u)) {
       for (variable = 0u; variable < 174u; ++variable) {
         osd_accumulated[variable] += variable_total[variable];
         osd_inputs[osd_input_count][variable] =
@@ -3441,7 +3575,10 @@ static int32_t shdigi_decode_ldpc_174_91_internal(
                 osd_generator,
                 osd_inputs[input_index],
                 recovered_codeword,
-                &osd_hard_errors)) {
+                &osd_hard_errors,
+                allow_deep_fallback == SHDIGI_DEEP_WSJT_OSD
+                    ? SHDIGI_WSJT_OSD_PAIR_WEIGHT
+                    : 0u)) {
           recovered = 1;
           break;
         }
@@ -4521,13 +4658,13 @@ static void shdigi_normalize_ft8_metric(float metric[174]) {
   }
 }
 
-static int32_t shdigi_ft8_downsampled_metrics(
+static int32_t shdigi_ft8_downsampled_metrics_signed(
     ShDigiFT8DownsampleContext *context,
-    uint32_t initial_frame_start_sample,
+    int32_t initial_frame_start_sample,
     float initial_base_frequency_hz,
     int squared_metrics,
     float metrics[5][174],
-    uint32_t *refined_frame_start_sample,
+    int32_t *refined_frame_start_sample,
     float *refined_base_frequency_hz) {
   static const uint8_t graymap[8] = {0u, 1u, 3u, 2u, 5u, 6u, 4u, 7u};
   ShDigiComplex downsampled[3200];
@@ -4719,25 +4856,79 @@ static int32_t shdigi_ft8_downsampled_metrics(
   for (symbol = 0u; symbol < 5u; ++symbol) {
     shdigi_normalize_ft8_metric(metrics[symbol]);
   }
-  *refined_frame_start_sample = best_start < 0
-      ? 0u
-      : (uint32_t)best_start * 60u;
+  *refined_frame_start_sample = best_start * 60;
   *refined_base_frequency_hz =
       initial_base_frequency_hz + best_frequency_offset;
   return SHDIGI_DECODER_OK;
 }
 
-static int32_t shdigi_decode_ft8_downsampled(
+static int32_t shdigi_ft8_downsampled_metrics(
+    ShDigiFT8DownsampleContext *context,
+    uint32_t initial_frame_start_sample,
+    float initial_base_frequency_hz,
+    int squared_metrics,
+    float metrics[5][174],
+    uint32_t *refined_frame_start_sample,
+    float *refined_base_frequency_hz) {
+  int32_t refined = 0;
+  const int32_t status = shdigi_ft8_downsampled_metrics_signed(
+      context, (int32_t)initial_frame_start_sample,
+      initial_base_frequency_hz, squared_metrics, metrics, &refined,
+      refined_base_frequency_hz);
+  if (status == SHDIGI_DECODER_OK) {
+    *refined_frame_start_sample = refined < 0 ? 0u : (uint32_t)refined;
+  }
+  return status;
+}
+
+/* WSJT-X ft8b's checks on a CRC-valid FT8 payload: drop i3/n3 values no
+   transmitter sends and the all-zero codeword.  Its '/R' and 'TU; '
+   rule (contest-only forms seen outside a contest) is applied here only
+   to ordered-statistics decodes, which are where noise slips through, so
+   real contest traffic decoded by BP is never dropped; so is rejecting an
+   OSD decode whose two callsigns are both unresolved hashes. */
+static int shdigi_ft8_payload_plausible(
+    const uint8_t message_bits[91],
+    const ShDigiDecodedMessage *message,
+    const ShDigiLDPCResult *ldpc) {
+  const uint32_t n3 = shdigi_payload_uint(message_bits, 71u, 3u);
+  const uint32_t i3 = shdigi_payload_uint(message_bits, 74u, 3u);
+  uint32_t index;
+  int any_set = 0;
+  for (index = 0u; index < 91u; ++index) {
+    any_set |= message_bits[index] != 0u;
+  }
+  if (!any_set || i3 > 5u || (i3 == 0u && (n3 > 6u || n3 == 2u))) {
+    return 0;
+  }
+  if (ldpc != NULL &&
+      ldpc->decode_method == SHDIGI_LDPC_DECODE_ORDERED_STATISTICS &&
+      i3 >= 1u && i3 <= 3u &&
+      (strstr(message->text, "/R") != NULL ||
+       strncmp(message->text, "TU; ", 4u) == 0)) {
+    return 0;
+  }
+  /* An ordered-statistics decode naming no callsign we can resolve is
+     almost always noise that happened to pass the CRC. */
+  if (ldpc != NULL &&
+      ldpc->decode_method == SHDIGI_LDPC_DECODE_ORDERED_STATISTICS &&
+      strncmp(message->text, "<...> <...>", 11u) == 0) {
+    return 0;
+  }
+  return 1;
+}
+
+static int32_t shdigi_decode_ft8_downsampled_signed(
     ShDigiFT8DownsampleContext *context,
     const ShDigiWindowDecodeConfig *config,
-    uint32_t initial_frame_start_sample,
+    int32_t initial_frame_start_sample,
     float initial_base_frequency_hz,
     ShDigiLDPCResult *ldpc,
     ShDigiDecodedMessage *message,
     uint8_t recovered_codeword[174],
     int squared_metrics,
     int allow_deep_fallback,
-    uint32_t *refined_frame_start_sample,
+    int32_t *refined_frame_start_sample,
     float *refined_base_frequency_hz) {
   ShDigiOSDGenerator osd_generator;
   float metrics[5][174];
@@ -4748,7 +4939,7 @@ static int32_t shdigi_decode_ft8_downsampled(
           config->maximum_ldpc_iterations > 30u
       ? 30u
       : config->maximum_ldpc_iterations;
-  int32_t status = shdigi_ft8_downsampled_metrics(
+  int32_t status = shdigi_ft8_downsampled_metrics_signed(
       context,
       initial_frame_start_sample,
       initial_base_frequency_hz,
@@ -4783,11 +4974,34 @@ static int32_t shdigi_decode_ft8_downsampled(
         message_bits,
         sizeof(message_bits),
         message);
-    if (status == SHDIGI_DECODER_OK && message->text[0] != '\0') {
+    if (status == SHDIGI_DECODER_OK && message->text[0] != '\0' &&
+        shdigi_ft8_payload_plausible(message_bits, message, ldpc)) {
       return status;
     }
   }
   return SHDIGI_DECODER_LDPC_FAILED;
+}
+
+static int32_t shdigi_decode_ft8_downsampled(
+    ShDigiFT8DownsampleContext *context,
+    const ShDigiWindowDecodeConfig *config,
+    uint32_t initial_frame_start_sample,
+    float initial_base_frequency_hz,
+    ShDigiLDPCResult *ldpc,
+    ShDigiDecodedMessage *message,
+    uint8_t recovered_codeword[174],
+    int squared_metrics,
+    int allow_deep_fallback,
+    uint32_t *refined_frame_start_sample,
+    float *refined_base_frequency_hz) {
+  int32_t refined = (int32_t)initial_frame_start_sample;
+  const int32_t status = shdigi_decode_ft8_downsampled_signed(
+      context, config, (int32_t)initial_frame_start_sample,
+      initial_base_frequency_hz, ldpc, message, recovered_codeword,
+      squared_metrics, allow_deep_fallback, &refined,
+      refined_base_frequency_hz);
+  *refined_frame_start_sample = refined < 0 ? 0u : (uint32_t)refined;
+  return status;
 }
 
 static int32_t shdigi_decode_candidate_hypothesis(
@@ -4891,7 +5105,10 @@ static int32_t shdigi_decode_candidate_hypothesis(
   message->struct_size = (uint32_t)sizeof(*message);
   status = shdigi_decoder_unpack_message(
       config->mode, message_bits, sizeof(message_bits), message);
-  if (status == SHDIGI_DECODER_OK && message->text[0] == '\0') {
+  if (status == SHDIGI_DECODER_OK &&
+      (message->text[0] == '\0' ||
+       (config->mode == SHDIGI_DECODER_MODE_FT8 &&
+        !shdigi_ft8_payload_plausible(message_bits, message, ldpc)))) {
     return SHDIGI_DECODER_INVALID_PAYLOAD;
   }
   return status;
@@ -6356,7 +6573,17 @@ static int32_t shdigi_decode_window_internal(
 }
 
 #define SHDIGI_WSJT_FT8_PASSES 3u
-#define SHDIGI_WSJT_FT8_AP_CANDIDATES 32u
+/* Whole-passband AP is tried on failed candidates among this many of the
+   strongest by sync. */
+#define SHDIGI_WSJT_FT8_AP_CANDIDATES 48u
+#define SHDIGI_MAX_DECODE_THREADS 4u
+#if !defined(_WIN32) && !defined(SHDIGI_DECODER_NO_THREADS)
+#define SHDIGI_DECODER_THREADS 1
+#include <pthread.h>
+#include <unistd.h>
+#else
+#define SHDIGI_DECODER_THREADS 0
+#endif
 #define SHDIGI_WSJT_FT8_MAX_CANDIDATES 600u
 
 #define SHDIGI_FAST_SUBTRACTION_DECIMATION 40u
@@ -6457,7 +6684,7 @@ static void shdigi_cancel_decoded_ft8_signal_fast(
     ShDigiFT8SubtractionContext *context,
     float *samples,
     size_t sample_count,
-    uint32_t frame_start_sample,
+    int32_t frame_start_sample,
     float base_frequency_hz,
     const uint8_t codeword[174]) {
   const uint32_t decimation = SHDIGI_FAST_SUBTRACTION_DECIMATION;
@@ -6487,8 +6714,8 @@ static void shdigi_cancel_decoded_ft8_signal_fast(
     double imaginary = 0.0;
     for (index = block * decimation; index < (block + 1u) * decimation;
          ++index) {
-      const size_t sample_index = (size_t)frame_start_sample + index;
-      if (sample_index < sample_count) {
+      const int64_t sample_index = (int64_t)frame_start_sample + index;
+      if (sample_index >= 0 && sample_index < (int64_t)sample_count) {
         const float value = samples[sample_index];
         real += value * context->reference[index].real;
         imaginary -= value * context->reference[index].imaginary;
@@ -6511,7 +6738,7 @@ static void shdigi_cancel_decoded_ft8_signal_fast(
     filtered[block].imaginary = imaginary;
   }
   for (index = 0u; index < SHDIGI_FT8_FRAME_SAMPLES; ++index) {
-    const size_t sample_index = (size_t)frame_start_sample + index;
+    const int64_t sample_index = (int64_t)frame_start_sample + index;
     const float position =
         ((float)index - 0.5f * (float)(decimation - 1u)) / decimation;
     int32_t left = (int32_t)floorf(position);
@@ -6538,7 +6765,7 @@ static void shdigi_cancel_decoded_ft8_signal_fast(
       amplitude.real *= context->end_correction[edge];
       amplitude.imaginary *= context->end_correction[edge];
     }
-    if (sample_index < sample_count) {
+    if (sample_index >= 0 && sample_index < (int64_t)sample_count) {
       reconstructed = shdigi_complex_multiply(
           amplitude, context->reference[index]);
       samples[sample_index] -= 2.0f * reconstructed.real;
@@ -6592,12 +6819,14 @@ static double shdigi_ft8_noise_variance(
    removed over the frame against the window's noise in 2500 Hz. */
 static float shdigi_ft8_snr_from_subtraction(
     double removed_energy,
+    uint32_t frame_samples,
     double noise_variance) {
   double ratio;
-  if (!(noise_variance > 0.0) || !(removed_energy > 0.0)) {
+  if (!(noise_variance > 0.0) || !(removed_energy > 0.0) ||
+      frame_samples == 0u) {
     return -24.0f;
   }
-  ratio = (removed_energy / (double)SHDIGI_FT8_FRAME_SAMPLES) /
+  ratio = (removed_energy / (double)frame_samples) /
       (noise_variance * 2500.0 / 6000.0);
   /* +2 dB matches jt9's reports on recorded K4 windows. */
   ratio = 10.0 * log10(ratio) + 2.0;
@@ -6607,16 +6836,25 @@ static float shdigi_ft8_snr_from_subtraction(
 static double shdigi_frame_energy(
     const float *samples,
     size_t sample_count,
-    uint32_t frame_start_sample) {
+    int32_t frame_start_sample) {
   double energy = 0.0;
-  size_t index;
-  for (index = frame_start_sample;
-       index < sample_count &&
-           index < (size_t)frame_start_sample + SHDIGI_FT8_FRAME_SAMPLES;
-       ++index) {
+  int64_t index = frame_start_sample < 0 ? 0 : frame_start_sample;
+  const int64_t end = (int64_t)frame_start_sample + SHDIGI_FT8_FRAME_SAMPLES;
+  for (; index < (int64_t)sample_count && index < end; ++index) {
     energy += (double)samples[index] * samples[index];
   }
   return energy;
+}
+
+/* Samples of the frame inside the window, for a frame that starts early or
+   runs past the end. */
+static uint32_t shdigi_frame_samples_present(
+    size_t sample_count,
+    int32_t frame_start_sample) {
+  const int64_t begin = frame_start_sample < 0 ? 0 : frame_start_sample;
+  int64_t end = (int64_t)frame_start_sample + SHDIGI_FT8_FRAME_SAMPLES;
+  if (end > (int64_t)sample_count) end = (int64_t)sample_count;
+  return end > begin ? (uint32_t)(end - begin) : 0u;
 }
 
 /* WSJT-X ft8_decode structure: sync8 candidates from the whole passband,
@@ -6627,6 +6865,197 @@ static double shdigi_frame_energy(
 static int shdigi_ap_hypothesis_ranged(const ShDigiApHypothesis *hypothesis) {
   return !(hypothesis->minimum_frequency_hz == 0.0f &&
            hypothesis->maximum_frequency_hz == 0.0f);
+}
+
+/* One candidate's decode, made independently of every other candidate in
+   the pass so the candidates can be shared among threads. */
+typedef struct ShDigiFT8Attempt {
+  int decoded;
+  int ap_decoded;
+  int32_t start;
+  float base;
+  ShDigiLDPCResult ldpc;
+  ShDigiDecodedMessage message;
+  uint8_t codeword[174];
+} ShDigiFT8Attempt;
+
+typedef struct ShDigiFT8Attempts {
+  ShDigiFT8DownsampleContext *context;  /* Shared spectrum, read only. */
+  const ShDigiWindowDecodeConfig *config;
+  const float *samples;
+  size_t sample_count;
+  const ShDigiSync8Candidate *coarse;
+  uint32_t coarse_count;
+  ShDigiFT8Attempt *outcomes;
+  const ShDigiApHypothesis *ap_hypotheses;
+  size_t ap_hypothesis_count;
+  size_t ap_hypothesis_stride_bytes;
+  int whole_band_ap;
+  float tone_spacing_hz;
+  uint32_t thread_count;
+} ShDigiFT8Attempts;
+
+typedef struct ShDigiFT8AttemptWorker {
+  ShDigiFT8Attempts *attempts;
+  uint32_t first;
+  int32_t status;
+} ShDigiFT8AttemptWorker;
+
+static void shdigi_ft8_attempt(
+    const ShDigiFT8Attempts *attempts,
+    ShDigiFT8DownsampleContext *context,
+    uint32_t index) {
+  ShDigiFT8Attempt *attempt = &attempts->outcomes[index];
+  const ShDigiSync8Candidate *coarse = &attempts->coarse[index];
+  /* sync8 lag zero is 0.5 s into the window and its quarter-symbol frames
+     are centred half a step late. */
+  const int32_t coarse_start = coarse->signed_start_sample - 240;
+  const float center =
+      coarse->base_frequency_hz + 3.5f * attempts->tone_spacing_hz;
+  ShDigiSignalCandidate candidate;
+  uint32_t ap_start = 0u;
+  int in_range = 0;
+  size_t hypothesis_index;
+
+  memset(attempt, 0, sizeof(*attempt));
+  if (shdigi_decode_ft8_downsampled_signed(
+          context, attempts->config, coarse_start, coarse->base_frequency_hz,
+          &attempt->ldpc, &attempt->message, attempt->codeword, 0,
+          SHDIGI_DEEP_WSJT_OSD, &attempt->start, &attempt->base) ==
+      SHDIGI_DECODER_OK) {
+    attempt->decoded = 1;
+    return;
+  }
+  /* A priori decoding, as in WSJT-X: every failed candidate near the QSO
+     partner, and the strongest-ranked failed candidates for calls to us
+     from anywhere in the passband. */
+  if (attempts->ap_hypothesis_count == 0u) {
+    return;
+  }
+  for (hypothesis_index = 0u;
+       hypothesis_index < attempts->ap_hypothesis_count;
+       ++hypothesis_index) {
+    const ShDigiApHypothesis *hypothesis = (const ShDigiApHypothesis *)(
+        (const uint8_t *)attempts->ap_hypotheses +
+        hypothesis_index * attempts->ap_hypothesis_stride_bytes);
+    if (shdigi_ap_hypothesis_ranged(hypothesis) &&
+        center >= hypothesis->minimum_frequency_hz &&
+        center <= hypothesis->maximum_frequency_hz) {
+      in_range = 1;
+    }
+  }
+  if (!in_range &&
+      !(attempts->whole_band_ap && index < SHDIGI_WSJT_FT8_AP_CANDIDATES)) {
+    return;
+  }
+  memset(&candidate, 0, sizeof(candidate));
+  candidate.frame_start_sample =
+      coarse_start < 0 ? 0u : (uint32_t)coarse_start;
+  candidate.base_frequency_hz = coarse->base_frequency_hz;
+  candidate.center_frequency_hz = center;
+  candidate.sync_score = coarse->score;
+  if (shdigi_decode_candidate_ap(
+          attempts->samples, attempts->sample_count, attempts->config,
+          &candidate, context, attempts->ap_hypotheses,
+          attempts->ap_hypothesis_count, attempts->ap_hypothesis_stride_bytes,
+          0, &attempt->ldpc, &attempt->message, attempt->codeword, &ap_start,
+          &attempt->base) == SHDIGI_DECODER_OK) {
+    attempt->start = (int32_t)ap_start;
+    attempt->decoded = 1;
+    attempt->ap_decoded = 1;
+  }
+}
+
+/* Candidates first, first + threads, ...: sync order spreads the expensive
+   weak candidates evenly. Each worker has its own downsampling scratch. */
+static int32_t shdigi_ft8_attempt_range(ShDigiFT8AttemptWorker *worker) {
+  const ShDigiFT8Attempts *attempts = worker->attempts;
+  ShDigiFT8DownsampleContext context = *attempts->context;
+  uint32_t index;
+  context.work_input = (ShDigiComplex *)malloc(3200u * sizeof(ShDigiComplex));
+  context.work_output =
+      (ShDigiComplex *)malloc(3200u * sizeof(ShDigiComplex));
+  if (context.work_input == NULL || context.work_output == NULL) {
+    free(context.work_input);
+    free(context.work_output);
+    return SHDIGI_DECODER_OUT_OF_MEMORY;
+  }
+  for (index = worker->first; index < attempts->coarse_count;
+       index += attempts->thread_count) {
+    shdigi_ft8_attempt(attempts, &context, index);
+  }
+  free(context.work_input);
+  free(context.work_output);
+  return SHDIGI_DECODER_OK;
+}
+
+#if SHDIGI_DECODER_THREADS
+static void *shdigi_ft8_attempt_thread(void *argument) {
+  ShDigiFT8AttemptWorker *worker = (ShDigiFT8AttemptWorker *)argument;
+  worker->status = shdigi_ft8_attempt_range(worker);
+  return NULL;
+}
+#endif
+
+static uint32_t shdigi_ft8_decode_threads(void) {
+#if SHDIGI_DECODER_THREADS
+  const long processors = sysconf(_SC_NPROCESSORS_ONLN);
+  if (processors <= 1) {
+    return 1u;
+  }
+  return processors > (long)SHDIGI_MAX_DECODE_THREADS
+      ? SHDIGI_MAX_DECODE_THREADS
+      : (uint32_t)processors;
+#else
+  return 1u;
+#endif
+}
+
+static int32_t shdigi_run_ft8_attempts(ShDigiFT8Attempts *attempts) {
+  ShDigiFT8AttemptWorker workers[SHDIGI_MAX_DECODE_THREADS];
+  uint32_t threads = shdigi_ft8_decode_threads();
+  uint32_t worker;
+  int32_t status = SHDIGI_DECODER_OK;
+  if (threads > attempts->coarse_count / 16u + 1u) {
+    threads = attempts->coarse_count / 16u + 1u;
+  }
+  attempts->thread_count = threads;
+  for (worker = 0u; worker < threads; ++worker) {
+    workers[worker].attempts = attempts;
+    workers[worker].first = worker;
+    workers[worker].status = SHDIGI_DECODER_OK;
+  }
+#if SHDIGI_DECODER_THREADS
+  {
+    pthread_t handles[SHDIGI_MAX_DECODE_THREADS];
+    int started[SHDIGI_MAX_DECODE_THREADS] = {0};
+    for (worker = 1u; worker < threads; ++worker) {
+      started[worker] = pthread_create(
+          &handles[worker], NULL, shdigi_ft8_attempt_thread,
+          &workers[worker]) == 0;
+      if (!started[worker]) {
+        /* Run that share here instead. */
+        workers[worker].status = shdigi_ft8_attempt_range(&workers[worker]);
+      }
+    }
+    workers[0].status = shdigi_ft8_attempt_range(&workers[0]);
+    for (worker = 1u; worker < threads; ++worker) {
+      if (started[worker]) {
+        pthread_join(handles[worker], NULL);
+      }
+    }
+  }
+#else
+  for (worker = 0u; worker < threads; ++worker) {
+    workers[worker].status = shdigi_ft8_attempt_range(&workers[worker]);
+  }
+#endif
+  for (worker = 0u; worker < threads; ++worker) {
+    if (workers[worker].status != SHDIGI_DECODER_OK) {
+      status = workers[worker].status;
+    }
+  }
+  return status;
 }
 
 static int32_t shdigi_decode_window_ft8_wsjt(
@@ -6645,6 +7074,7 @@ static int32_t shdigi_decode_window_ft8_wsjt(
   ShDigiModeDefinition definition;
   ShDigiFT8SubtractionContext subtraction_context;
   ShDigiSync8Candidate *coarse = NULL;
+  ShDigiFT8Attempt *outcomes = NULL;
   float *working = NULL;
   double noise_variance = 0.0;
   int whole_band_ap = 0;
@@ -6675,9 +7105,12 @@ static int32_t shdigi_decode_window_ft8_wsjt(
 
   coarse = (ShDigiSync8Candidate *)malloc(
       SHDIGI_WSJT_FT8_MAX_CANDIDATES * sizeof(*coarse));
+  outcomes = (ShDigiFT8Attempt *)malloc(
+      SHDIGI_WSJT_FT8_MAX_CANDIDATES * sizeof(*outcomes));
   working = (float *)malloc(sample_count * sizeof(*working));
-  if (coarse == NULL || working == NULL) {
+  if (coarse == NULL || outcomes == NULL || working == NULL) {
     free(coarse);
+    free(outcomes);
     free(working);
     return SHDIGI_DECODER_OUT_OF_MEMORY;
   }
@@ -6696,6 +7129,7 @@ static int32_t shdigi_decode_window_ft8_wsjt(
   status = shdigi_build_ft8_subtraction_context(&subtraction_context);
   if (status != SHDIGI_DECODER_OK) {
     free(coarse);
+    free(outcomes);
     free(working);
     return status;
   }
@@ -6707,10 +7141,9 @@ static int32_t shdigi_decode_window_ft8_wsjt(
     uint32_t coarse_count = 0u;
     uint32_t index;
     uint32_t pass_decodes = 0u;
-    uint32_t whole_band_ap_attempts = 0u;
     status = shdigi_ft8_sync8_candidates(
         working, sample_count, &search, coarse,
-        SHDIGI_WSJT_FT8_MAX_CANDIDATES, &coarse_count);
+        SHDIGI_WSJT_FT8_MAX_CANDIDATES, &coarse_count, 1);
     if (status == SHDIGI_DECODER_NO_SYNC || coarse_count == 0u) {
       break;
     }
@@ -6729,100 +7162,69 @@ static int32_t shdigi_decode_window_ft8_wsjt(
           &ft8_context, sample_count, config->minimum_frequency_hz,
           config->maximum_frequency_hz);
     }
+    {
+      ShDigiFT8Attempts attempts;
+      memset(&attempts, 0, sizeof(attempts));
+      attempts.context = &ft8_context;
+      attempts.config = config;
+      attempts.samples = working;
+      attempts.sample_count = sample_count;
+      attempts.coarse = coarse;
+      attempts.coarse_count = coarse_count;
+      attempts.outcomes = outcomes;
+      attempts.ap_hypotheses = pass == 0u ? ap_hypotheses : NULL;
+      attempts.ap_hypothesis_count = pass == 0u ? ap_hypothesis_count : 0u;
+      attempts.ap_hypothesis_stride_bytes = ap_hypothesis_stride_bytes;
+      attempts.whole_band_ap = whole_band_ap;
+      attempts.tone_spacing_hz = definition.tone_spacing_hz;
+      status = shdigi_run_ft8_attempts(&attempts);
+      if (status != SHDIGI_DECODER_OK) {
+        shdigi_free_ft8_downsample_context(&ft8_context);
+        break;
+      }
+    }
+    /* Results and subtractions in candidate (sync) order, so the output
+       does not depend on thread scheduling. */
     for (index = 0u;
          index < coarse_count && *results_written < result_capacity;
          ++index) {
-      ShDigiLDPCResult ldpc;
-      ShDigiDecodedMessage message;
+      const ShDigiFT8Attempt *attempt = &outcomes[index];
       ShDigiWindowDecodeResult decoded;
-      uint8_t codeword[174];
-      uint32_t refined_start = 0u;
-      float refined_base = 0.0f;
-      /* sync8 lag zero is 0.5 s into the window and its quarter-symbol
-         frames are centred half a step late. */
-      const uint32_t coarse_start = coarse[index].start_sample > 240u
-          ? coarse[index].start_sample - 240u
-          : 0u;
       int32_t duplicate;
-      int ap_decoded = 0;
-      if (shdigi_decode_ft8_downsampled(
-              &ft8_context, config, coarse_start,
-              coarse[index].base_frequency_hz, &ldpc, &message, codeword,
-              0, 1, &refined_start, &refined_base) !=
-          SHDIGI_DECODER_OK) {
-        /* A priori decoding, as in WSJT-X: every failed candidate near
-           the QSO partner, and the strongest failed candidates for calls
-           to us from anywhere in the passband. */
-        ShDigiSignalCandidate candidate;
-        const float center = coarse[index].base_frequency_hz +
-            3.5f * definition.tone_spacing_hz;
-        int in_range = 0;
-        size_t hypothesis_index;
-        if (pass != 0u || ap_hypothesis_count == 0u) {
-          continue;
-        }
-        for (hypothesis_index = 0u; hypothesis_index < ap_hypothesis_count;
-             ++hypothesis_index) {
-          const ShDigiApHypothesis *hypothesis =
-              (const ShDigiApHypothesis *)(
-                  (const uint8_t *)ap_hypotheses +
-                  hypothesis_index * ap_hypothesis_stride_bytes);
-          if (shdigi_ap_hypothesis_ranged(hypothesis) &&
-              center >= hypothesis->minimum_frequency_hz &&
-              center <= hypothesis->maximum_frequency_hz) {
-            in_range = 1;
-          }
-        }
-        if (!in_range &&
-            !(whole_band_ap &&
-              whole_band_ap_attempts < SHDIGI_WSJT_FT8_AP_CANDIDATES)) {
-          continue;
-        }
-        if (!in_range) {
-          ++whole_band_ap_attempts;
-        }
-        memset(&candidate, 0, sizeof(candidate));
-        candidate.frame_start_sample = coarse_start;
-        candidate.base_frequency_hz = coarse[index].base_frequency_hz;
-        candidate.center_frequency_hz = center;
-        candidate.sync_score = coarse[index].score;
-        if (shdigi_decode_candidate_ap(
-                working, sample_count, config, &candidate, &ft8_context,
-                ap_hypotheses, ap_hypothesis_count,
-                ap_hypothesis_stride_bytes, 0, &ldpc, &message, codeword,
-                &refined_start, &refined_base) != SHDIGI_DECODER_OK) {
-          continue;
-        }
-        ap_decoded = 1;
+      if (!attempt->decoded) {
+        continue;
       }
       memset(&decoded, 0, sizeof(decoded));
       decoded.struct_size = (uint32_t)sizeof(decoded);
       decoded.abi_version = SHDIGI_DECODER_ABI_VERSION;
       decoded.mode = SHDIGI_DECODER_MODE_FT8;
       decoded.status = SHDIGI_DECODER_OK;
-      decoded.frame_start_sample = refined_start;
-      decoded.ldpc_iterations = ldpc.iterations;
-      decoded.corrected_bits = ldpc.corrected_bits;
-      decoded.subtype = message.subtype;
-      decoded.base_frequency_hz = refined_base;
+      decoded.frame_start_sample = attempt->start < 0
+          ? 0u : (uint32_t)attempt->start;
+      decoded.ldpc_iterations = attempt->ldpc.iterations;
+      decoded.corrected_bits = attempt->ldpc.corrected_bits;
+      decoded.subtype = attempt->message.subtype;
+      decoded.base_frequency_hz = attempt->base;
       decoded.center_frequency_hz =
-          refined_base + 3.5f * definition.tone_spacing_hz;
+          attempt->base + 3.5f * definition.tone_spacing_hz;
       decoded.sync_score = coarse[index].score;
       decoded.delta_time_seconds =
-          (float)refined_start / config->sample_rate - 0.5f;
-      decoded.mean_absolute_llr = ldpc.mean_absolute_llr;
-      decoded.minimum_absolute_llr = ldpc.minimum_absolute_llr;
-      decoded.message_type = message.message_type;
+          (float)attempt->start / config->sample_rate - 0.5f;
+      decoded.mean_absolute_llr = attempt->ldpc.mean_absolute_llr;
+      decoded.minimum_absolute_llr = attempt->ldpc.minimum_absolute_llr;
+      decoded.message_type = attempt->message.message_type;
       /* Every result here comes from the refined downsampled metrics. */
-      decoded.flags = message.flags | SHDIGI_MESSAGE_SYNC8_FALLBACK |
+      decoded.flags = attempt->message.flags | SHDIGI_MESSAGE_SYNC8_FALLBACK |
           SHDIGI_MESSAGE_REFINED_DECODED;
-      if (ldpc.decode_method != SHDIGI_LDPC_DECODE_BELIEF_PROPAGATION) {
+      if (attempt->ldpc.decode_method !=
+          SHDIGI_LDPC_DECODE_BELIEF_PROPAGATION) {
         decoded.flags |= SHDIGI_MESSAGE_DEEP_DECODED;
       }
-      if (ldpc.decode_method == SHDIGI_LDPC_DECODE_ORDERED_STATISTICS) {
+      if (attempt->ldpc.decode_method ==
+          SHDIGI_LDPC_DECODE_ORDERED_STATISTICS) {
         decoded.flags |= SHDIGI_MESSAGE_OSD_DECODED;
       }
-      if (ap_decoded) {
+      if (attempt->ap_decoded) {
         decoded.flags |= SHDIGI_MESSAGE_AP_DECODED;
       }
       if (pass > 0u) {
@@ -6830,14 +7232,15 @@ static int32_t shdigi_decode_window_ft8_wsjt(
             SHDIGI_MESSAGE_WSJT_FT8_SUBTRACTION |
             SHDIGI_MESSAGE_WSJT_FT8_RESIDUAL;
       }
-      memcpy(decoded.text, message.text, sizeof(decoded.text));
-      memcpy(decoded.call1, message.call1, sizeof(decoded.call1));
-      memcpy(decoded.call2, message.call2, sizeof(decoded.call2));
-      memcpy(decoded.grid, message.grid, sizeof(decoded.grid));
-      memcpy(decoded.exchange, message.exchange, sizeof(decoded.exchange));
-      decoded.hash1 = message.hash1;
-      decoded.hash2 = message.hash2;
-      decoded.report_db = message.report_db;
+      memcpy(decoded.text, attempt->message.text, sizeof(decoded.text));
+      memcpy(decoded.call1, attempt->message.call1, sizeof(decoded.call1));
+      memcpy(decoded.call2, attempt->message.call2, sizeof(decoded.call2));
+      memcpy(decoded.grid, attempt->message.grid, sizeof(decoded.grid));
+      memcpy(decoded.exchange, attempt->message.exchange,
+             sizeof(decoded.exchange));
+      decoded.hash1 = attempt->message.hash1;
+      decoded.hash2 = attempt->message.hash2;
+      decoded.report_db = attempt->message.report_db;
       duplicate = shdigi_window_result_duplicate_index(
           results, *results_written, result_stride_bytes, &decoded);
       if (duplicate >= 0) {
@@ -6845,12 +7248,14 @@ static int32_t shdigi_decode_window_ft8_wsjt(
       }
       {
         const double before =
-            shdigi_frame_energy(working, sample_count, refined_start);
+            shdigi_frame_energy(working, sample_count, attempt->start);
         shdigi_cancel_decoded_ft8_signal_fast(
             &subtraction_context, working, sample_count,
-            refined_start, refined_base, codeword);
+            attempt->start, attempt->base, attempt->codeword);
         decoded.estimated_snr_db = shdigi_ft8_snr_from_subtraction(
-            before - shdigi_frame_energy(working, sample_count, refined_start),
+            before -
+                shdigi_frame_energy(working, sample_count, attempt->start),
+            shdigi_frame_samples_present(sample_count, attempt->start),
             noise_variance);
       }
       memcpy((uint8_t *)results +
@@ -6866,6 +7271,7 @@ static int32_t shdigi_decode_window_ft8_wsjt(
   }
   shdigi_free_ft8_subtraction_context(&subtraction_context);
   free(coarse);
+  free(outcomes);
   free(working);
   return SHDIGI_DECODER_OK;
 }

@@ -66,8 +66,8 @@ struct DecodeRequest {
   // slot can exceed 64.
   std::uint32_t maximumResults{200};
   std::vector<ApHypothesis> apHypotheses;
-  // Filled by AsyncDecoder from this receiver's decodes 30 s earlier when
-  // previousPeriodDecoding is set (FT8 only).
+  // Filled by AsyncDecoder from this receiver's decodes two periods earlier when
+  // previousPeriodDecoding is set (FT8 and FT4).
   bool previousPeriodDecoding{false};
   std::vector<PreviousPeriodStation> previousPeriod;
 };

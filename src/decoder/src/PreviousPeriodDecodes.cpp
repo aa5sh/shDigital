@@ -14,7 +14,12 @@
 namespace shdigi {
 namespace {
 
-constexpr std::int64_t kFt8PeriodNanoseconds = 15'000'000'000;
+// FT8 and FT4 (whose a7 works the same way, on 7.5 s periods).
+std::int64_t periodNanoseconds(const DigitalMode mode) {
+  return mode == DigitalMode::ft8   ? 15'000'000'000
+         : mode == DigitalMode::ft4 ? 7'500'000'000
+                                    : 0;
+}
 constexpr std::size_t kMaximumStations = 200;  // WSJT-X MAXDEC
 
 // WSJT-X isgrid4: two letters A-R, two digits.
@@ -94,10 +99,11 @@ std::vector<PreviousPeriodStation> previousPeriodStations(
 }
 
 void PreviousPeriodDecodes::record(const DecodeBatch& batch) {
-  if (batch.mode != DigitalMode::ft8 || !batch.succeeded()) return;
+  if (periodNanoseconds(batch.mode) == 0 || !batch.succeeded()) return;
   std::lock_guard lock(mutex_);
   auto& periods = periods_[batch.receiver];
   periods.push_back({.slotStartEpochNanoseconds = batch.slotStartEpochNanoseconds,
+                     .mode = batch.mode,
                      .decodes = batch.messages});
   while (periods.size() > 4) periods.pop_front();
 }
@@ -105,16 +111,18 @@ void PreviousPeriodDecodes::record(const DecodeBatch& batch) {
 std::vector<PreviousPeriodStation> PreviousPeriodDecodes::stationsBefore(
     const ReceiverId& receiver, const DigitalMode mode,
     const std::int64_t slotStartEpochNanoseconds) const {
-  if (mode != DigitalMode::ft8) return {};
+  const auto period = periodNanoseconds(mode);
+  if (period == 0) return {};
   std::vector<DecodedMessage> decodes;
   {
     std::lock_guard lock(mutex_);
     const auto found = periods_.find(receiver);
     if (found == periods_.end()) return {};
-    const auto wanted = slotStartEpochNanoseconds - 2 * kFt8PeriodNanoseconds;
-    for (const auto& period : found->second)
-      if (std::llabs(period.slotStartEpochNanoseconds - wanted) < kFt8PeriodNanoseconds / 2)
-        decodes = period.decodes;
+    const auto wanted = slotStartEpochNanoseconds - 2 * period;
+    for (const auto& recorded : found->second)
+      if (recorded.mode == mode &&
+          std::llabs(recorded.slotStartEpochNanoseconds - wanted) < period / 2)
+        decodes = recorded.decodes;
   }
   return previousPeriodStations(decodes);
 }

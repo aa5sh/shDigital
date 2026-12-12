@@ -524,3 +524,66 @@ On all 133 saved periods (with a7): 7692 -> 7844 decodes, from 90.1% to
 ordinary exchanges between active stations. A busy period takes about 8%
 longer. No decodes from 360 noise periods or from 136 noise periods each
 following a real one.
+
+## WSJT-X style FT4 window pipeline
+
+`SHDIGI_WINDOW_OPTION_WSJT_FT4_PIPELINE` (on by default for FT4) replaces
+the established FT4 path with a clean reimplementation of the stages of
+WSJT-X `ft4_decode`, written from the published algorithm and its
+parameters, not ported code:
+
+- Candidates (`getcandidates4`, `ft4_baseline`): Nuttall-windowed
+  2304-point spectra every 576 samples over the first 72576 samples
+  (6.048 s), averaged and smoothed over 15 bins, divided by a quartic fitted
+  to the lowest tenth of each tenth of the band (in dB, +0.65 dB); peaks of
+  at least 1.18 between 200 and 4910 Hz, at most 200.
+- Downsampling (`ft4_downsample`): one transform per pass, then 32 samples
+  per symbol around each candidate with a flat 4-baud passband and
+  half-baud raised-cosine edges. The 72576 samples are zero-padded to 73728
+  (2^13 * 9) for the mixed-radix transform; the downsampled rate is the
+  same, and power and sync use the unpadded 4032 samples.
+- Sync (`sync4d`): coherent correlation with the four 4-tone Costas blocks
+  over three time segments, coarse (3 Hz, 4 samples) then fine (1 Hz,
+  1 sample), with the same "at least 1.2, and not weaker than segment 1"
+  rules.
+- Bit metrics (`get_ft4_bitmetrics`): 1-, 2- and 4-symbol coherent sets,
+  the 8-of-16 hard sync check and the 20-of-32 sync bit check, scaled by
+  2.83. Each set gets belief propagation with ordered statistics
+  (`SHDIGI_DEEP_WSJT_OSD`, as FT8).
+- Subtraction (`subtractft4`): the decoded waveform's complex amplitude is
+  estimated with a 1400-sample cos^2 filter (here on 8-sample block
+  averages) and the reconstruction subtracted; up to three passes, the
+  second only after decodes and the third only after new ones.
+- SNR and DT as WSJT-X: 10 log10(peak - 1) - 14.8 dB (at least -21), and
+  the frame start in downsampled samples / 666.67 - 0.5 s.
+
+A priori hypotheses (calls to us anywhere, the QSO partner near its
+frequency) are tried on every candidate that passes the sync checks, as
+WSJT-X does, using the same metric sets; the partner window search of the
+established path still runs afterwards.
+
+Previous-period ("a7") decoding works as in FT8 on 7.5 s periods: each
+station decoded one same-parity period (15 s) ago is searched for within
+4 Hz and 10 downsampled samples of its last frequency and time on the
+residual, and its likely next messages (whitened before encoding) are
+scored with the FT8 distance and ratio rule. WSJT-X 3.2's FT4 a7 source
+was not available; this follows the FT8 design.
+
+Measurements (jt9 3.2.0 `-5 -d 3`, each file decoded on its own unless
+noted):
+
+| Test | Old FT4 path | New | jt9 |
+|---|---|---|---|
+| One signal, 100 files each, -16/-17/-18/-19 dB | 8/1/0/0 | 99/80/36/3 | 99/81/30/3 |
+| 30 busy simulated periods, 750 signals | 354 | 575 | 583 (+8 AP a1) |
+| 147 real 20 m periods (K4), no a7 | 744 | 1253 | 1275 |
+| Same, in order with a7 | - | 1347 | 1337 |
+
+K4-WSJTX logged 1224 decodes live on those periods. jt9's single-signal
+figures exclude its a2 and a7 decodes (its default call is the test
+message's call1, and repeated test files feed its a7). No decodes from 200
+noise periods or 30 time-reversed busy periods, with or without a priori
+calls, or from 150 noise periods each following a real one (a7). A busy
+period takes about 0.15-0.2 s, single-threaded.
+
+FT2 still uses the established path.

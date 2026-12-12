@@ -4561,6 +4561,8 @@ int32_t shdigi_decoder_default_window_decode_config(
         SHDIGI_WINDOW_OPTION_WSJT_FT8_SUBTRACTION |
         SHDIGI_WINDOW_OPTION_WSJT_FT8_RESIDUAL_PASSES |
         SHDIGI_WINDOW_OPTION_BP_CANDIDATE_FALLBACK;
+  } else if (mode == SHDIGI_DECODER_MODE_FT4) {
+    config->options = SHDIGI_WINDOW_OPTION_WSJT_FT4_PIPELINE;
   }
   return SHDIGI_DECODER_OK;
 }
@@ -5539,12 +5541,16 @@ static void shdigi_cancel_decoded_ft8_signal(
 /* Tries each applicable AP hypothesis on one candidate the normal decoder
    failed. Belief propagation only: the deep searches are what produce
    CRC-valid noise, and pinned bits make them far more willing to. */
-static int32_t shdigi_decode_candidate_ap(
+/* given_metrics, when not NULL, are bit metric sets the caller already
+   computed for this candidate (the FT4 pipeline's). */
+static int32_t shdigi_decode_candidate_ap_metrics(
     const float *samples,
     size_t sample_count,
     const ShDigiWindowDecodeConfig *config,
     const ShDigiSignalCandidate *candidate,
     ShDigiFT8DownsampleContext *ft8_context,
+    const float (*given_metrics)[174],
+    uint32_t given_metric_count,
     const ShDigiApHypothesis *hypotheses,
     size_t hypothesis_count,
     size_t hypothesis_stride_bytes,
@@ -5590,7 +5596,11 @@ static int32_t shdigi_decode_candidate_ap(
 
   *refined_frame_start_sample = candidate->frame_start_sample;
   *refined_base_frequency_hz = candidate->base_frequency_hz;
-  if (config->mode == SHDIGI_DECODER_MODE_FT8 && ft8_context != NULL) {
+  if (given_metrics != NULL && given_metric_count > 0u) {
+    set_count = given_metric_count < SHDIGI_AP_MAX_METRIC_SETS
+        ? given_metric_count : SHDIGI_AP_MAX_METRIC_SETS;
+    memcpy(metrics, given_metrics, (size_t)set_count * sizeof(metrics[0]));
+  } else if (config->mode == SHDIGI_DECODER_MODE_FT8 && ft8_context != NULL) {
     if (shdigi_ft8_downsampled_metrics(
             ft8_context,
             candidate->frame_start_sample,
@@ -5779,6 +5789,28 @@ static int32_t shdigi_decode_candidate_ap(
   }
 
   return SHDIGI_DECODER_LDPC_FAILED;
+}
+
+static int32_t shdigi_decode_candidate_ap(
+    const float *samples,
+    size_t sample_count,
+    const ShDigiWindowDecodeConfig *config,
+    const ShDigiSignalCandidate *candidate,
+    ShDigiFT8DownsampleContext *ft8_context,
+    const ShDigiApHypothesis *hypotheses,
+    size_t hypothesis_count,
+    size_t hypothesis_stride_bytes,
+    int full_message_only,
+    ShDigiLDPCResult *ldpc,
+    ShDigiDecodedMessage *message,
+    uint8_t recovered_codeword[174],
+    uint32_t *refined_frame_start_sample,
+    float *refined_base_frequency_hz) {
+  return shdigi_decode_candidate_ap_metrics(
+      samples, sample_count, config, candidate, ft8_context, NULL, 0u,
+      hypotheses, hypothesis_count, hypothesis_stride_bytes,
+      full_message_only, ldpc, message, recovered_codeword,
+      refined_frame_start_sample, refined_base_frequency_hz);
 }
 
 static int shdigi_ap_full_message(const ShDigiApHypothesis *hypothesis) {
@@ -7757,6 +7789,1078 @@ static int32_t shdigi_decode_window_internal(
     uint32_t *results_written,
     uint32_t *candidates_examined);
 
+/* FT4 decoding after WSJT-X ft4_decode: getcandidates4 (averaged spectrum
+   over a fitted noise baseline), ft4_downsample to 32 samples per symbol,
+   sync4d time and frequency search over three time segments,
+   get_ft4_bitmetrics (1-, 2- and 4-symbol coherent metric sets),
+   decode174_91 with ordered statistics, and subtractft4, over up to three
+   passes.  WSJT-X decodes the first 72576 samples (6.048 s); they are
+   zero-padded to 73728 (2^13 * 9) for the transforms here, which keeps the
+   666.67 Hz downsampled rate. */
+#define SHDIGI_FT4_NMAX 72576u
+#define SHDIGI_FT4_NFFT 73728u
+#define SHDIGI_FT4_NDOWN 18u
+#define SHDIGI_FT4_NP (SHDIGI_FT4_NFFT / SHDIGI_FT4_NDOWN)
+#define SHDIGI_FT4_NSPS 576u
+#define SHDIGI_FT4_NSS 32u
+#define SHDIGI_FT4_NN 103u
+#define SHDIGI_FT4_NFFT1 2304u
+#define SHDIGI_FT4_NH1 1152u
+#define SHDIGI_FT4_NHSYM 122u
+#define SHDIGI_FT4_MAX_CANDIDATES 200u
+#define SHDIGI_FT4_PASSES 3u
+#define SHDIGI_FT4_FRAME ((SHDIGI_FT4_NN + 2u) * SHDIGI_FT4_NSPS)
+#define SHDIGI_FT4_SUBTRACT_BLOCK 8u
+#define SHDIGI_FT4_SUBTRACT_FILTER 1400u
+
+static const uint8_t shdigi_ft4_costas[4][4] = {
+    {0u, 1u, 3u, 2u}, {1u, 0u, 2u, 3u}, {2u, 3u, 1u, 0u}, {3u, 2u, 0u, 1u}};
+static const uint8_t shdigi_ft4_graymap[4] = {0u, 1u, 3u, 2u};
+
+typedef struct ShDigiFT4Candidate {
+  float frequency_hz;
+  float power;
+} ShDigiFT4Candidate;
+
+typedef struct ShDigiFT4Context {
+  ShDigiComplex *spectrum;
+  ShDigiComplex *big_roots;
+  ShDigiComplex *big_input;
+  ShDigiComplex *down_roots;
+  ShDigiComplex *down_input;
+  ShDigiComplex *reference;
+  ShDigiComplex *amplitude;
+  float *down_window;
+  float *phase_step;
+  ShDigiComplex symbol_roots[SHDIGI_FT4_NSS];
+  ShDigiComplex spectrum_roots[SHDIGI_FT4_NFFT1];
+  ShDigiComplex twk[33][2u * SHDIGI_FT4_NSS];
+  ShDigiComplex sync[4][2u * SHDIGI_FT4_NSS];
+  float pulse[3u * SHDIGI_FT4_NSPS];
+  float filter_taps[2u * (SHDIGI_FT4_SUBTRACT_FILTER / 2u /
+                          SHDIGI_FT4_SUBTRACT_BLOCK) + 1u];
+} ShDigiFT4Context;
+
+static float shdigi_gfsk_pulse(float bandwidth_time, float t) {
+  const double c = M_PI * sqrt(2.0 / log(2.0));
+  return (float)(0.5 * (erf(c * bandwidth_time * (t + 0.5)) -
+                        erf(c * bandwidth_time * (t - 0.5))));
+}
+
+static void shdigi_free_ft4_context(ShDigiFT4Context *context) {
+  if (context == NULL) {
+    return;
+  }
+  free(context->spectrum);
+  free(context->big_roots);
+  free(context->big_input);
+  free(context->down_roots);
+  free(context->down_input);
+  free(context->reference);
+  free(context->amplitude);
+  free(context->down_window);
+  free(context->phase_step);
+  free(context);
+}
+
+static ShDigiFT4Context *shdigi_build_ft4_context(void) {
+  ShDigiFT4Context *context =
+      (ShDigiFT4Context *)calloc(1u, sizeof(ShDigiFT4Context));
+  const double df = 12000.0 / SHDIGI_FT4_NFFT;
+  const double baud = 12000.0 / SHDIGI_FT4_NSPS;
+  const double fs = 12000.0 / SHDIGI_FT4_NDOWN;
+  uint32_t transition, flat, shift, index, set, tone, k;
+  float *window;
+  double tap_sum = 0.0;
+  int32_t tap;
+  const int32_t half_taps =
+      (int32_t)(SHDIGI_FT4_SUBTRACT_FILTER / 2u / SHDIGI_FT4_SUBTRACT_BLOCK);
+  if (context == NULL) {
+    return NULL;
+  }
+  context->spectrum = (ShDigiComplex *)malloc(
+      SHDIGI_FT4_NFFT * sizeof(ShDigiComplex));
+  context->big_roots = (ShDigiComplex *)malloc(
+      SHDIGI_FT4_NFFT * sizeof(ShDigiComplex));
+  context->big_input = (ShDigiComplex *)malloc(
+      SHDIGI_FT4_NFFT * sizeof(ShDigiComplex));
+  context->down_roots = (ShDigiComplex *)malloc(
+      SHDIGI_FT4_NP * sizeof(ShDigiComplex));
+  context->down_input = (ShDigiComplex *)malloc(
+      SHDIGI_FT4_NP * sizeof(ShDigiComplex));
+  context->reference = (ShDigiComplex *)malloc(
+      SHDIGI_FT4_FRAME * sizeof(ShDigiComplex));
+  context->amplitude = (ShDigiComplex *)malloc(
+      (SHDIGI_FT4_FRAME / SHDIGI_FT4_SUBTRACT_BLOCK + 1u) *
+      sizeof(ShDigiComplex));
+  context->down_window = (float *)calloc(SHDIGI_FT4_NP, sizeof(float));
+  context->phase_step = (float *)malloc(SHDIGI_FT4_FRAME * sizeof(float));
+  window = (float *)calloc(SHDIGI_FT4_NP, sizeof(float));
+  if (context->spectrum == NULL || context->big_roots == NULL ||
+      context->big_input == NULL || context->down_roots == NULL ||
+      context->down_input == NULL || context->reference == NULL ||
+      context->amplitude == NULL || context->down_window == NULL ||
+      context->phase_step == NULL || window == NULL) {
+    free(window);
+    shdigi_free_ft4_context(context);
+    return NULL;
+  }
+  shdigi_fft_roots(context->big_roots, SHDIGI_FT4_NFFT, 0);
+  shdigi_fft_roots(context->down_roots, SHDIGI_FT4_NP, 1);
+  shdigi_fft_roots(context->symbol_roots, SHDIGI_FT4_NSS, 0);
+  shdigi_fft_roots(context->spectrum_roots, SHDIGI_FT4_NFFT1, 0);
+  /* ft4_downsample: raised-cosine edges half a baud wide around a flat
+     4-baud passband, starting one baud below the base frequency. */
+  transition = (uint32_t)(0.5 * baud / df + 1.0e-6);
+  flat = (uint32_t)(4.0 * baud / df + 1.0e-6);
+  shift = (uint32_t)(baud / df + 1.0e-6);
+  for (index = 0u; index < transition; ++index) {
+    window[index] = (float)(0.5 * (1.0 + cos(M_PI * (double)(transition - 1u - index) / transition)));
+    window[transition + flat + index] =
+        (float)(0.5 * (1.0 + cos(M_PI * (double)index / transition)));
+  }
+  for (index = 0u; index < flat; ++index) {
+    window[transition + index] = 1.0f;
+  }
+  for (index = 0u; index < SHDIGI_FT4_NP; ++index) {
+    context->down_window[index] = window[(index + shift) % SHDIGI_FT4_NP];
+  }
+  free(window);
+  /* sync4d works on every second downsampled sample. */
+  for (k = 0u; k < 33u; ++k) {
+    const double offset_hz = (double)k - 16.0;
+    for (index = 0u; index < 2u * SHDIGI_FT4_NSS; ++index) {
+      const double phase = 2.0 * M_PI * offset_hz * (index + 1u) / (fs / 2.0);
+      context->twk[k][index].real = (float)cos(phase);
+      context->twk[k][index].imaginary = (float)sin(phase);
+    }
+  }
+  for (set = 0u; set < 4u; ++set) {
+    double phase = 0.0;
+    k = 0u;
+    for (tone = 0u; tone < 4u; ++tone) {
+      const double step = 2.0 * 2.0 * M_PI * shdigi_ft4_costas[set][tone] / SHDIGI_FT4_NSS;
+      for (index = 0u; index < SHDIGI_FT4_NSS / 2u; ++index) {
+        context->sync[set][k].real = (float)cos(phase);
+        context->sync[set][k].imaginary = (float)sin(phase);
+        phase = fmod(phase + step, 2.0 * M_PI);
+        ++k;
+      }
+    }
+  }
+  for (index = 0u; index < 3u * SHDIGI_FT4_NSPS; ++index) {
+    context->pulse[index] = shdigi_gfsk_pulse(
+        1.0f, ((float)(index + 1u) - 1.5f * SHDIGI_FT4_NSPS) / SHDIGI_FT4_NSPS);
+  }
+  for (tap = -half_taps; tap <= half_taps; ++tap) {
+    const double c = cos(M_PI * tap * (double)SHDIGI_FT4_SUBTRACT_BLOCK /
+                         SHDIGI_FT4_SUBTRACT_FILTER);
+    context->filter_taps[tap + half_taps] = (float)(c * c);
+    tap_sum += c * c;
+  }
+  for (tap = 0; tap <= 2 * half_taps; ++tap) {
+    context->filter_taps[tap] = (float)(context->filter_taps[tap] / tap_sum);
+  }
+  return context;
+}
+
+/* The complex spectrum of the (residual) window, shared by every
+   candidate in a pass. */
+static void shdigi_ft4_transform(ShDigiFT4Context *context, const float *samples) {
+  uint32_t index;
+  for (index = 0u; index < SHDIGI_FT4_NFFT; ++index) {
+    context->big_input[index].real = index < SHDIGI_FT4_NMAX ? samples[index] : 0.0f;
+    context->big_input[index].imaginary = 0.0f;
+  }
+  shdigi_fft_mixed_recursive(context->spectrum, context->big_input, 1u,
+                             SHDIGI_FT4_NFFT, SHDIGI_FT4_NFFT, context->big_roots);
+}
+
+static void shdigi_ft4_downsample(ShDigiFT4Context *context, float base_frequency_hz,
+                                  ShDigiComplex *output) {
+  const double df = 12000.0 / SHDIGI_FT4_NFFT;
+  const int32_t center = (int32_t)lround(base_frequency_hz / df);
+  const int32_t half = (int32_t)(SHDIGI_FT4_NFFT / 2u);
+  uint32_t index;
+  memset(context->down_input, 0, SHDIGI_FT4_NP * sizeof(ShDigiComplex));
+  if (center >= 0 && center <= half) {
+    context->down_input[0] = context->spectrum[center];
+  }
+  for (index = 1u; index <= SHDIGI_FT4_NP / 2u; ++index) {
+    if (center + (int32_t)index >= 0 && center + (int32_t)index <= half) {
+      context->down_input[index] = context->spectrum[center + (int32_t)index];
+    }
+    if (center - (int32_t)index >= 0 && center - (int32_t)index <= half) {
+      context->down_input[SHDIGI_FT4_NP - index] =
+          context->spectrum[center - (int32_t)index];
+    }
+  }
+  for (index = 0u; index < SHDIGI_FT4_NP; ++index) {
+    const float scale = context->down_window[index] / SHDIGI_FT4_NP;
+    context->down_input[index].real *= scale;
+    context->down_input[index].imaginary *= scale;
+  }
+  shdigi_fft_mixed_recursive(output, context->down_input, 1u, SHDIGI_FT4_NP,
+                             SHDIGI_FT4_NP, context->down_roots);
+}
+
+/* Power over the first count samples (WSJT-X's 4032), scale applied to
+   the whole transform, padding tail included. */
+static void shdigi_ft4_normalize(ShDigiComplex *values, uint32_t count, double divisor) {
+  double power = 0.0;
+  uint32_t index;
+  for (index = 0u; index < count; ++index) {
+    power += (double)values[index].real * values[index].real +
+             (double)values[index].imaginary * values[index].imaginary;
+  }
+  power /= divisor;
+  if (power > 0.0) {
+    const float scale = (float)(1.0 / sqrt(power));
+    for (index = 0u; index < SHDIGI_FT4_NP; ++index) {
+      values[index].real *= scale;
+      values[index].imaginary *= scale;
+    }
+  }
+}
+
+static float shdigi_ft4_sync(const ShDigiFT4Context *context, const ShDigiComplex *cd,
+                             int32_t start, int32_t frequency_offset) {
+  const int32_t nss = (int32_t)SHDIGI_FT4_NSS;
+  /* The unpadded downsampled length, as in WSJT-X. */
+  const int32_t np = (int32_t)(SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN);
+  const ShDigiComplex *twk = context->twk[frequency_offset + 16];
+  const float fac = 1.0f / (2.0f * SHDIGI_FT4_NSS);
+  float sync = 0.0f;
+  uint32_t set;
+  for (set = 0u; set < 4u; ++set) {
+    const int32_t i0 = start + (int32_t)set * 33 * nss;
+    int32_t first_sample = 0;    /* index into cd of the first term */
+    int32_t first_template = 0;  /* index into the template of that term */
+    int32_t terms = 2 * nss;
+    double re = 0.0, im = 0.0;
+    int32_t m;
+    if (i0 >= 0 && i0 + 4 * nss - 1 <= np - 1) {
+      first_sample = i0;
+    } else if (set == 0u && i0 < 0) {
+      const int32_t npts = (i0 + 4 * nss - 1) / 2;
+      if (npts <= 16) continue;
+      first_sample = 0;
+      terms = npts + 1;
+      first_template = 2 * nss - npts - 1;
+    } else if (set == 3u && i0 + 4 * nss - 1 > np - 1) {
+      const int32_t npts = (np - i0) / 2;
+      if (npts <= 16) continue;
+      first_sample = i0;
+      terms = npts;
+      first_template = 0;
+    } else {
+      continue;
+    }
+    for (m = 0; m < terms; ++m) {
+      const ShDigiComplex s = cd[first_sample + 2 * m];
+      const ShDigiComplex t = shdigi_complex_multiply(
+          twk[first_template + m], context->sync[set][first_template + m]);
+      re += (double)s.real * t.real + (double)s.imaginary * t.imaginary;
+      im += (double)s.imaginary * t.real - (double)s.real * t.imaginary;
+    }
+    sync += (float)(sqrt(re * re + im * im) * fac);
+  }
+  return sync;
+}
+
+static void shdigi_ft4_normalize_metric(float *metric, uint32_t count) {
+  double mean = 0.0, square = 0.0, sigma;
+  uint32_t index;
+  for (index = 0u; index < count; ++index) {
+    mean += metric[index];
+    square += (double)metric[index] * metric[index];
+  }
+  mean /= count;
+  square /= count;
+  sigma = square - mean * mean > 0.0 ? sqrt(square - mean * mean) : sqrt(square);
+  if (sigma > 0.0) {
+    for (index = 0u; index < count; ++index) {
+      metric[index] = (float)(metric[index] / sigma);
+    }
+  }
+}
+
+/* get_ft4_bitmetrics: returns 0 when fewer than 8 of the 16 sync symbols
+   are the strongest tone. */
+static int shdigi_ft4_bitmetrics(const ShDigiFT4Context *context, const ShDigiComplex *cd,
+                                 int require_sync, float metrics[3][2u * SHDIGI_FT4_NN]) {
+  ShDigiComplex symbols[SHDIGI_FT4_NN][4];
+  float magnitude[SHDIGI_FT4_NN][4];
+  ShDigiComplex transformed[SHDIGI_FT4_NSS];
+  uint32_t symbol, set, k, sync_hits = 0u;
+  for (symbol = 0u; symbol < SHDIGI_FT4_NN; ++symbol) {
+    shdigi_fft_mixed_recursive(transformed, cd + symbol * SHDIGI_FT4_NSS, 1u,
+                               SHDIGI_FT4_NSS, SHDIGI_FT4_NSS, context->symbol_roots);
+    for (k = 0u; k < 4u; ++k) {
+      symbols[symbol][k] = transformed[k];
+      magnitude[symbol][k] = hypotf(transformed[k].real, transformed[k].imaginary);
+    }
+  }
+  for (set = 0u; set < 4u; ++set) {
+    for (k = 0u; k < 4u; ++k) {
+      const uint32_t s = set * 33u + k;
+      uint32_t best = 0u, tone;
+      for (tone = 1u; tone < 4u; ++tone) {
+        if (magnitude[s][tone] > magnitude[s][best]) best = tone;
+      }
+      if (best == shdigi_ft4_costas[set][k]) ++sync_hits;
+    }
+  }
+  if (require_sync && sync_hits < 8u) {
+    return 0;
+  }
+  memset(metrics, 0, 3u * 2u * SHDIGI_FT4_NN * sizeof(float));
+  for (set = 0u; set < 3u; ++set) {
+    const uint32_t group = set == 0u ? 1u : set == 1u ? 2u : 4u;
+    const uint32_t combinations = 1u << (2u * group);
+    const uint32_t bits = 2u * group;
+    uint32_t start;
+    for (start = 0u; start + group <= SHDIGI_FT4_NN; start += group) {
+      float value[256];
+      uint32_t i, b;
+      for (i = 0u; i < combinations; ++i) {
+        ShDigiComplex sum = {0.0f, 0.0f};
+        uint32_t g;
+        for (g = 0u; g < group; ++g) {
+          const uint32_t pair = (i >> (2u * (group - 1u - g))) & 3u;
+          sum = shdigi_complex_add(sum, symbols[start + g][shdigi_ft4_graymap[pair]]);
+        }
+        value[i] = hypotf(sum.real, sum.imaginary);
+      }
+      for (b = 0u; b < bits; ++b) {
+        const uint32_t mask = 1u << (bits - 1u - b);
+        float one = -1.0f, zero = -1.0f;
+        const uint32_t position = 2u * start + b;
+        for (i = 0u; i < combinations; ++i) {
+          if ((i & mask) != 0u) {
+            if (value[i] > one) one = value[i];
+          } else if (value[i] > zero) {
+            zero = value[i];
+          }
+        }
+        if (position < 2u * SHDIGI_FT4_NN) {
+          metrics[set][position] = one - zero;
+        }
+      }
+    }
+  }
+  metrics[1][204] = metrics[0][204];
+  metrics[1][205] = metrics[0][205];
+  for (k = 200u; k < 204u; ++k) metrics[2][k] = metrics[1][k];
+  metrics[2][204] = metrics[0][204];
+  metrics[2][205] = metrics[0][205];
+  for (set = 0u; set < 3u; ++set) {
+    shdigi_ft4_normalize_metric(metrics[set], 2u * SHDIGI_FT4_NN);
+  }
+  return 1;
+}
+
+/* WSJT-X polyfit, unweighted: y = a0 + a1 x + ... + a4 x^4. */
+static void shdigi_polyfit4(const double *x, const double *y, uint32_t count,
+                            double scale, double coefficients[5]) {
+  double matrix[5][6];
+  uint32_t row, column, index;
+  memset(matrix, 0, sizeof(matrix));
+  for (index = 0u; index < count; ++index) {
+    double powers[9];
+    const double u = x[index] / scale;
+    powers[0] = 1.0;
+    for (row = 1u; row < 9u; ++row) powers[row] = powers[row - 1u] * u;
+    for (row = 0u; row < 5u; ++row) {
+      for (column = 0u; column < 5u; ++column) matrix[row][column] += powers[row + column];
+      matrix[row][5] += powers[row] * y[index];
+    }
+  }
+  for (column = 0u; column < 5u; ++column) {
+    uint32_t pivot = column;
+    for (row = column + 1u; row < 5u; ++row) {
+      if (fabs(matrix[row][column]) > fabs(matrix[pivot][column])) pivot = row;
+    }
+    if (fabs(matrix[pivot][column]) < 1.0e-300) {
+      memset(coefficients, 0, 5u * sizeof(double));
+      return;
+    }
+    if (pivot != column) {
+      for (index = 0u; index < 6u; ++index) {
+        const double t = matrix[column][index];
+        matrix[column][index] = matrix[pivot][index];
+        matrix[pivot][index] = t;
+      }
+    }
+    for (row = 0u; row < 5u; ++row) {
+      if (row != column) {
+        const double factor = matrix[row][column] / matrix[column][column];
+        for (index = column; index < 6u; ++index) matrix[row][index] -= factor * matrix[column][index];
+      }
+    }
+  }
+  for (row = 0u; row < 5u; ++row) coefficients[row] = matrix[row][5] / matrix[row][row];
+}
+
+static int shdigi_compare_float_ascending_ft4(const void *left, const void *right) {
+  const float a = *(const float *)left, b = *(const float *)right;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/* getcandidates4 and ft4_baseline. */
+static uint32_t shdigi_ft4_candidates(const ShDigiFT4Context *context, const float *samples,
+                                      float minimum_frequency_hz, float maximum_frequency_hz,
+                                      float sync_minimum, ShDigiFT4Candidate *candidates) {
+  const double df = 12000.0 / SHDIGI_FT4_NFFT1;
+  static const double nuttall[4] = {0.3635819, -0.4891775, 0.1365995, -0.0106411};
+  float average[SHDIGI_FT4_NH1 + 1u];
+  float smoothed[SHDIGI_FT4_NH1 + 1u];
+  float baseline[SHDIGI_FT4_NH1 + 1u];
+  ShDigiComplex input[SHDIGI_FT4_NFFT1];
+  ShDigiComplex output[SHDIGI_FT4_NFFT1];
+  float window[SHDIGI_FT4_NFFT1];
+  double x[1000], y[1000], coefficients[5];
+  uint32_t index, block, count = 0u, points = 0u;
+  int32_t first, last, lowest, highest, middle, length, segment, i;
+  for (index = 0u; index < SHDIGI_FT4_NFFT1; ++index) {
+    const double a = 2.0 * M_PI * index / SHDIGI_FT4_NFFT1;
+    window[index] = (float)(nuttall[0] + nuttall[1] * cos(a) + nuttall[2] * cos(2.0 * a) +
+                            nuttall[3] * cos(3.0 * a));
+  }
+  memset(average, 0, sizeof(average));
+  memset(smoothed, 0, sizeof(smoothed));
+  memset(baseline, 0, sizeof(baseline));
+  for (block = 0u; block < SHDIGI_FT4_NHSYM; ++block) {
+    const uint32_t offset = block * SHDIGI_FT4_NSPS;
+    if (offset + SHDIGI_FT4_NFFT1 > SHDIGI_FT4_NMAX) break;
+    for (index = 0u; index < SHDIGI_FT4_NFFT1; ++index) {
+      input[index].real = samples[offset + index] / 300.0f * window[index];
+      input[index].imaginary = 0.0f;
+    }
+    shdigi_fft_mixed_recursive(output, input, 1u, SHDIGI_FT4_NFFT1, SHDIGI_FT4_NFFT1,
+                               context->spectrum_roots);
+    for (index = 1u; index <= SHDIGI_FT4_NH1; ++index) {
+      average[index] += output[index].real * output[index].real +
+                        output[index].imaginary * output[index].imaginary;
+    }
+  }
+  for (index = 1u; index <= SHDIGI_FT4_NH1; ++index) average[index] /= SHDIGI_FT4_NHSYM;
+  for (index = 8u; index <= SHDIGI_FT4_NH1 - 7u; ++index) {
+    double sum = 0.0;
+    for (i = -7; i <= 7; ++i) sum += average[(int32_t)index + i];
+    smoothed[index] = (float)(sum / 15.0);
+  }
+  first = (int32_t)(minimum_frequency_hz / df);
+  if (first < (int32_t)lround(200.0 / df)) first = (int32_t)lround(200.0 / df);
+  last = (int32_t)(maximum_frequency_hz / df);
+  if (last > (int32_t)lround(4910.0 / df)) last = (int32_t)lround(4910.0 / df);
+  if (last > (int32_t)SHDIGI_FT4_NH1 - 8) last = (int32_t)SHDIGI_FT4_NH1 - 8;
+  if (last - first < 20) return 0u;
+  /* ft4_baseline: a quartic through the lowest tenth of each tenth of the
+     band, in dB, raised 0.65 dB. */
+  lowest = first;
+  highest = last;
+  for (i = lowest; i <= highest; ++i) {
+    average[i] = average[i] > 0.0f ? 10.0f * log10f(average[i]) : -100.0f;
+  }
+  length = (highest - lowest + 1) / 10;
+  middle = (highest - lowest + 1) / 2;
+  for (segment = 0; segment < 10; ++segment) {
+    float sorted[256];
+    const int32_t start = lowest + segment * length;
+    int32_t rank;
+    float base;
+    if (length <= 0 || length > 256) break;
+    memcpy(sorted, average + start, (size_t)length * sizeof(float));
+    qsort(sorted, (size_t)length, sizeof(float), shdigi_compare_float_ascending_ft4);
+    rank = (int32_t)lround(length * 0.10);
+    if (rank < 1) rank = 1;
+    if (rank > length) rank = length;
+    base = sorted[rank - 1];
+    for (i = start; i < start + length; ++i) {
+      if (average[i] <= base && points < 1000u) {
+        x[points] = (double)(i - middle);
+        y[points] = average[i];
+        ++points;
+      }
+    }
+  }
+  if (points < 5u) return 0u;
+  shdigi_polyfit4(x, y, points, 500.0, coefficients);
+  for (i = lowest; i <= highest; ++i) {
+    const double u = (double)(i - middle) / 500.0;
+    const double db = coefficients[0] + u * (coefficients[1] + u * (coefficients[2] +
+                      u * (coefficients[3] + u * coefficients[4]))) + 0.65;
+    baseline[i] = (float)pow(10.0, db / 10.0);
+    if (baseline[i] <= 0.0f) return 0u;
+    smoothed[i] /= baseline[i];
+  }
+  for (i = first + 1; i <= last - 1 && count < SHDIGI_FT4_MAX_CANDIDATES; ++i) {
+    if (smoothed[i] >= smoothed[i - 1] && smoothed[i] >= smoothed[i + 1] &&
+        smoothed[i] >= sync_minimum) {
+      const float denominator = smoothed[i - 1] - 2.0f * smoothed[i] + smoothed[i + 1];
+      const float delta = denominator != 0.0f
+          ? 0.5f * (smoothed[i - 1] - smoothed[i + 1]) / denominator : 0.0f;
+      const float peak_hz = (float)((i + delta) * df - 1.5 * 12000.0 / SHDIGI_FT4_NSPS);
+      if (peak_hz < 200.0f || peak_hz > 4910.0f) continue;
+      candidates[count].frequency_hz = peak_hz;
+      candidates[count].power =
+          smoothed[i] - 0.25f * (smoothed[i - 1] - smoothed[i + 1]) * delta;
+      ++count;
+    }
+  }
+  return count;
+}
+
+/* gen_ft4wave (complex) and subtractft4: the decoded waveform's slowly
+   varying complex amplitude is estimated with a 1400-sample cos^2 filter
+   and the reconstruction subtracted.  The filter runs on 8-sample block
+   averages. */
+static void shdigi_ft4_subtract(ShDigiFT4Context *context, float *samples, size_t sample_count,
+                                const uint8_t tones[SHDIGI_FT4_NN], float base_frequency_hz,
+                                int32_t frame_start) {
+  const uint32_t nsps = SHDIGI_FT4_NSPS;
+  const uint32_t blocks = SHDIGI_FT4_FRAME / SHDIGI_FT4_SUBTRACT_BLOCK;
+  const int32_t half_taps =
+      (int32_t)(SHDIGI_FT4_SUBTRACT_FILTER / 2u / SHDIGI_FT4_SUBTRACT_BLOCK);
+  const double peak = 2.0 * M_PI / nsps;
+  const double carrier = 2.0 * M_PI * base_frequency_hz / 12000.0;
+  ShDigiComplex *filtered;
+  double phase = 0.0;
+  uint32_t symbol, index, block;
+  for (index = 0u; index < SHDIGI_FT4_FRAME; ++index) context->phase_step[index] = 0.0f;
+  for (symbol = 0u; symbol < SHDIGI_FT4_NN; ++symbol) {
+    const uint32_t start = symbol * nsps;
+    for (index = 0u; index < 3u * nsps && start + index < SHDIGI_FT4_FRAME; ++index) {
+      context->phase_step[start + index] += (float)(peak * context->pulse[index] * tones[symbol]);
+    }
+  }
+  for (index = 0u; index < SHDIGI_FT4_FRAME; ++index) {
+    float envelope = 1.0f;
+    if (index < nsps) {
+      envelope = (float)((1.0 - cos(2.0 * M_PI * index / (2.0 * nsps))) / 2.0);
+    } else if (index >= (SHDIGI_FT4_NN + 1u) * nsps) {
+      envelope = (float)((1.0 + cos(2.0 * M_PI * (index - (SHDIGI_FT4_NN + 1u) * nsps) /
+                                    (2.0 * nsps))) / 2.0);
+    }
+    context->reference[index].real = (float)(envelope * cos(phase));
+    context->reference[index].imaginary = (float)(envelope * sin(phase));
+    phase = fmod(phase + context->phase_step[index] + carrier, 2.0 * M_PI);
+  }
+  for (block = 0u; block < blocks; ++block) {
+    double re = 0.0, im = 0.0;
+    for (index = block * SHDIGI_FT4_SUBTRACT_BLOCK;
+         index < (block + 1u) * SHDIGI_FT4_SUBTRACT_BLOCK; ++index) {
+      const int64_t at = (int64_t)frame_start + index;
+      if (at >= 0 && at < (int64_t)sample_count) {
+        re += samples[at] * context->reference[index].real;
+        im -= samples[at] * context->reference[index].imaginary;
+      }
+    }
+    context->amplitude[block].real = (float)(re / SHDIGI_FT4_SUBTRACT_BLOCK);
+    context->amplitude[block].imaginary = (float)(im / SHDIGI_FT4_SUBTRACT_BLOCK);
+  }
+  filtered = (ShDigiComplex *)malloc((blocks + 1u) * sizeof(ShDigiComplex));
+  if (filtered == NULL) return;
+  for (block = 0u; block < blocks; ++block) {
+    float re = 0.0f, im = 0.0f;
+    int32_t tap;
+    for (tap = -half_taps; tap <= half_taps; ++tap) {
+      const int32_t source = (int32_t)block + tap;
+      if (source >= 0 && source < (int32_t)blocks) {
+        re += context->filter_taps[tap + half_taps] * context->amplitude[source].real;
+        im += context->filter_taps[tap + half_taps] * context->amplitude[source].imaginary;
+      }
+    }
+    filtered[block].real = re;
+    filtered[block].imaginary = im;
+  }
+  for (index = 0u; index < SHDIGI_FT4_FRAME; ++index) {
+    const int64_t at = (int64_t)frame_start + index;
+    const float position = ((float)index - 0.5f * (SHDIGI_FT4_SUBTRACT_BLOCK - 1u)) /
+                           SHDIGI_FT4_SUBTRACT_BLOCK;
+    int32_t left = (int32_t)floorf(position);
+    float fraction = position - (float)left;
+    ShDigiComplex amplitude;
+    if (left < 0) {
+      left = 0;
+      fraction = 0.0f;
+    } else if (left >= (int32_t)blocks - 1) {
+      left = (int32_t)blocks - 2;
+      fraction = 1.0f;
+    }
+    amplitude.real = filtered[left].real + fraction * (filtered[left + 1].real - filtered[left].real);
+    amplitude.imaginary = filtered[left].imaginary +
+        fraction * (filtered[left + 1].imaginary - filtered[left].imaginary);
+    if (at >= 0 && at < (int64_t)sample_count) {
+      const ShDigiComplex value = shdigi_complex_multiply(amplitude, context->reference[index]);
+      samples[at] -= 2.0f * value.real;
+    }
+  }
+  free(filtered);
+}
+
+static void shdigi_ft4_tones(const uint8_t codeword[174], uint8_t tones[SHDIGI_FT4_NN]) {
+  uint32_t symbol, data = 0u;
+  for (symbol = 0u; symbol < SHDIGI_FT4_NN; ++symbol) {
+    const uint32_t set = symbol / 33u;
+    const uint32_t within = symbol % 33u;
+    if (within < 4u) {
+      tones[symbol] = shdigi_ft4_costas[set][within];
+    } else {
+      const uint32_t value = 2u * codeword[2u * data] + codeword[2u * data + 1u];
+      tones[symbol] = shdigi_ft4_graymap[value];
+      ++data;
+    }
+  }
+}
+
+/* Previous-period ("a7") decoding for FT4, on the same lines as the FT8
+   pass: each station decoded one same-parity period ago is looked for near
+   its last frequency and time on the residual, and its likely next messages
+   are scored against the bit metrics.  The closest must be close enough and
+   clearly closer than the runner-up. */
+static void shdigi_ft4_a7_pass(
+    ShDigiFT4Context *context, float *working, const ShDigiWindowDecodeConfig *config,
+    ShDigiComplex *coarse, ShDigiComplex *fine, ShDigiComplex *frame,
+    const ShDigiA7Entry *entries, size_t entry_count, size_t entry_stride_bytes,
+    ShDigiWindowDecodeResult *results, size_t result_capacity, size_t result_stride_bytes,
+    uint32_t *results_written) {
+  ShDigiOSDGenerator *generator;
+  double noise = 0.0;
+  size_t entry_index;
+  uint32_t index;
+  if (entries == NULL || entry_count == 0u || entry_stride_bytes < sizeof(ShDigiA7Entry) ||
+      *results_written >= result_capacity) {
+    return;
+  }
+  generator = (ShDigiOSDGenerator *)calloc(1u, sizeof(*generator));
+  if (generator == NULL || !shdigi_ldpc_build_osd_generator(generator)) {
+    free(generator);
+    return;
+  }
+  for (index = 0u; index < SHDIGI_FT4_NMAX; ++index) {
+    noise += (double)working[index] * working[index];
+  }
+  noise /= SHDIGI_FT4_NMAX;  /* the residual is mostly noise */
+  shdigi_ft4_transform(context, working);
+  for (entry_index = 0u; entry_index < entry_count && *results_written < result_capacity;
+       ++entry_index) {
+    const ShDigiA7Entry *entry = (const ShDigiA7Entry *)(
+        (const uint8_t *)entries + entry_index * entry_stride_bytes);
+    const int32_t expected_start =
+        (int32_t)lroundf((entry->delta_time_seconds + 0.5f) * 666.67f);
+    float metrics[3][2u * SHDIGI_FT4_NN];
+    float llrs[3][174];
+    uint8_t bits[91], codeword[174], best_bits[91], best_codeword[174];
+    float best = FLT_MAX, second = FLT_MAX, smax = -1.0f, base;
+    int64_t best_index = -1;
+    int32_t best_start = expected_start, best_df = 0, df, start;
+    uint32_t payload_index, set, bit, hard_errors = 0u;
+    ShDigiDecodedMessage message;
+    ShDigiWindowDecodeResult decoded;
+    int skip = 0;
+    if (entry->struct_size < sizeof(*entry) || entry->abi_version != SHDIGI_DECODER_ABI_VERSION ||
+        entry->payloads == NULL || entry->reportable == NULL || entry->payload_count < 2u ||
+        !isfinite(entry->base_frequency_hz) || !isfinite(entry->delta_time_seconds)) {
+      continue;
+    }
+    /* Already decoded this period: same sender within 3 Hz. */
+    memset(&message, 0, sizeof(message));
+    for (payload_index = 0u; payload_index < entry->payload_count && payload_index < 4u &&
+                             message.call2[0] == '\0';
+         ++payload_index) {
+      shdigi_a7_payload_bits(entry->payloads + (size_t)payload_index * 77u, bits);
+      memset(&message, 0, sizeof(message));
+      message.struct_size = (uint32_t)sizeof(message);
+      if (shdigi_decoder_unpack_message(SHDIGI_DECODER_MODE_FT8, bits, 91u, &message) !=
+          SHDIGI_DECODER_OK) {
+        message.call2[0] = '\0';
+      }
+    }
+    if (message.call2[0] != '\0') {
+      for (index = 0u; index < *results_written && !skip; ++index) {
+        const ShDigiWindowDecodeResult *existing = (const ShDigiWindowDecodeResult *)(
+            (const uint8_t *)results + (size_t)index * result_stride_bytes);
+        skip = fabsf(existing->base_frequency_hz - entry->base_frequency_hz) <= 3.0f &&
+               strcmp(existing->call2, message.call2) == 0;
+      }
+    }
+    if (skip) continue;
+    shdigi_ft4_downsample(context, entry->base_frequency_hz, coarse);
+    shdigi_ft4_normalize(coarse, SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN,
+                         (double)(SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN));
+    /* Within 4 Hz and 15 ms (10 downsampled samples) of last time. */
+    for (df = -4; df <= 4; ++df) {
+      for (start = expected_start - 10; start <= expected_start + 10; ++start) {
+        const float sync = shdigi_ft4_sync(context, coarse, start, df);
+        if (sync > smax) { smax = sync; best_start = start; best_df = df; }
+      }
+    }
+    base = entry->base_frequency_hz + (float)best_df;
+    shdigi_ft4_downsample(context, base, fine);
+    shdigi_ft4_normalize(fine, SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN,
+                         (double)(SHDIGI_FT4_NSS * SHDIGI_FT4_NN));
+    for (index = 0u; index < SHDIGI_FT4_NN * SHDIGI_FT4_NSS; ++index) {
+      const int32_t at = best_start + (int32_t)index;
+      frame[index] = at >= 0 && at < (int32_t)(SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN)
+          ? fine[at] : (ShDigiComplex){0.0f, 0.0f};
+    }
+    shdigi_ft4_bitmetrics(context, frame, 0, metrics);
+    for (set = 0u; set < 3u; ++set) {
+      for (bit = 0u; bit < 58u; ++bit) {
+        llrs[set][bit] = 2.83f * metrics[set][8u + bit];
+        llrs[set][58u + bit] = 2.83f * metrics[set][74u + bit];
+        llrs[set][116u + bit] = 2.83f * metrics[set][140u + bit];
+      }
+    }
+    for (payload_index = 0u; payload_index < entry->payload_count; ++payload_index) {
+      float distance = FLT_MAX;
+      const uint8_t *payload = entry->payloads + (size_t)payload_index * 77u;
+      uint8_t whitened[77];
+      for (bit = 0u; bit < 77u; ++bit) {
+        whitened[bit] = (uint8_t)((payload[bit] & 1u) ^ shdigi_ft4_whitening[bit]);
+      }
+      shdigi_a7_payload_bits(whitened, bits);
+      shdigi_ldpc_osd_encode(bits, (const uint8_t (*)[174])generator->rows, codeword);
+      for (set = 0u; set < 3u; ++set) {
+        float total = 0.0f;
+        for (bit = 0u; bit < 174u; ++bit) {
+          if ((llrs[set][bit] > 0.0f ? 1u : 0u) != codeword[bit]) total += fabsf(llrs[set][bit]);
+        }
+        if (total < distance) distance = total;
+      }
+      if (distance < best) {
+        second = best;
+        best = distance;
+        best_index = (int64_t)payload_index;
+        memcpy(best_bits, bits, sizeof(best_bits));
+        memcpy(best_codeword, codeword, sizeof(best_codeword));
+      } else if (distance < second) {
+        second = distance;
+      }
+    }
+    if (best_index < 0 || best > SHDIGI_A7_MAXIMUM_DISTANCE ||
+        second < SHDIGI_A7_MINIMUM_RATIO * (best + 1.0e-6f) ||
+        entry->reportable[best_index] == 0u) {
+      continue;
+    }
+    memset(&message, 0, sizeof(message));
+    message.struct_size = (uint32_t)sizeof(message);
+    if (shdigi_decoder_unpack_message(SHDIGI_DECODER_MODE_FT4, best_bits, 91u, &message) !=
+            SHDIGI_DECODER_OK ||
+        message.text[0] == '\0') {
+      continue;
+    }
+    for (bit = 0u; bit < 174u; ++bit) {
+      hard_errors += (llrs[0][bit] > 0.0f ? 1u : 0u) != best_codeword[bit];
+    }
+    memset(&decoded, 0, sizeof(decoded));
+    decoded.struct_size = (uint32_t)sizeof(decoded);
+    decoded.abi_version = SHDIGI_DECODER_ABI_VERSION;
+    decoded.mode = config->mode;
+    decoded.status = SHDIGI_DECODER_OK;
+    decoded.frame_start_sample =
+        best_start < 0 ? 0u : (uint32_t)(best_start * (int32_t)SHDIGI_FT4_NDOWN);
+    decoded.corrected_bits = hard_errors;
+    decoded.subtype = message.subtype;
+    decoded.base_frequency_hz = base;
+    decoded.center_frequency_hz = base + 1.5f * (12000.0f / SHDIGI_FT4_NSPS);
+    decoded.sync_score = smax;
+    decoded.delta_time_seconds = (float)best_start / 666.67f - 0.5f;
+    decoded.message_type = message.message_type;
+    decoded.flags = message.flags | SHDIGI_MESSAGE_REFINED_DECODED |
+        SHDIGI_MESSAGE_AP_DECODED | SHDIGI_MESSAGE_A7_DECODED;
+    memcpy(decoded.text, message.text, sizeof(decoded.text));
+    memcpy(decoded.call1, message.call1, sizeof(decoded.call1));
+    memcpy(decoded.call2, message.call2, sizeof(decoded.call2));
+    memcpy(decoded.grid, message.grid, sizeof(decoded.grid));
+    memcpy(decoded.exchange, message.exchange, sizeof(decoded.exchange));
+    decoded.hash1 = message.hash1;
+    decoded.hash2 = message.hash2;
+    decoded.report_db = message.report_db;
+    if (shdigi_window_result_duplicate_index(results, *results_written, result_stride_bytes,
+                                             &decoded) >= 0) {
+      continue;
+    }
+    {
+      /* SNR in 2500 Hz from the energy the subtraction removes. */
+      const int32_t frame_start = best_start * (int32_t)SHDIGI_FT4_NDOWN -
+                                  (int32_t)SHDIGI_FT4_NSPS;
+      double before = 0.0, after = 0.0, snr_db = -21.0;
+      uint32_t counted = 0u;
+      uint8_t tones[SHDIGI_FT4_NN];
+      for (index = 0u; index < SHDIGI_FT4_FRAME; ++index) {
+        const int64_t at = (int64_t)frame_start + index;
+        if (at >= 0 && at < (int64_t)SHDIGI_FT4_NMAX) before += (double)working[at] * working[at];
+      }
+      shdigi_ft4_tones(best_codeword, tones);
+      shdigi_ft4_subtract(context, working, SHDIGI_FT4_NMAX, tones, base, frame_start);
+      for (index = 0u; index < SHDIGI_FT4_FRAME; ++index) {
+        const int64_t at = (int64_t)frame_start + index;
+        if (at >= 0 && at < (int64_t)SHDIGI_FT4_NMAX) {
+          after += (double)working[at] * working[at];
+          ++counted;
+        }
+      }
+      if (counted > 0u && noise > 0.0 && before > after) {
+        snr_db = 10.0 * log10(((before - after) / counted) / (noise * 2500.0 / 6000.0));
+      }
+      decoded.estimated_snr_db = (float)lround(snr_db < -21.0 ? -21.0 : snr_db);
+    }
+    memcpy((uint8_t *)results + (size_t)(*results_written) * result_stride_bytes, &decoded,
+           sizeof(decoded));
+    ++(*results_written);
+  }
+  free(generator);
+}
+
+static int32_t shdigi_decode_window_ft4_wsjt(
+    const float *samples, size_t sample_count, const ShDigiWindowDecodeConfig *config,
+    const ShDigiApHypothesis *ap_hypotheses, size_t ap_hypothesis_count,
+    size_t ap_hypothesis_stride_bytes,
+    const ShDigiA7Entry *a7_entries, size_t a7_entry_count, size_t a7_entry_stride_bytes,
+    ShDigiWindowDecodeResult *results, size_t result_capacity, size_t result_stride_bytes,
+    uint32_t *results_written, uint32_t *candidates_examined) {
+  ShDigiFT4Context *context;
+  ShDigiFT4Candidate candidates[SHDIGI_FT4_MAX_CANDIDATES];
+  ShDigiComplex *coarse, *fine, *frame;
+  ShDigiOSDGenerator *osd_generator;
+  float *working;
+  uint32_t pass, first_pass_decodes = 0u;
+  const uint32_t iterations = config->maximum_ldpc_iterations == 0u ||
+      config->maximum_ldpc_iterations > 40u ? 40u : config->maximum_ldpc_iterations;
+  ShDigiModeDefinition definition;
+  size_t sample;
+  if (!shdigi_mode_definition(config->mode, &definition)) {
+    return SHDIGI_DECODER_UNSUPPORTED_MODE;
+  }
+  if (sample_count <
+      (size_t)(definition.last_sync_symbol + 1u) * definition.symbol_samples) {
+    return SHDIGI_DECODER_BUFFER_TOO_SHORT;
+  }
+  for (sample = 0u; sample < sample_count; ++sample) {
+    if (!isfinite(samples[sample])) {
+      return SHDIGI_DECODER_NONFINITE_SAMPLE;
+    }
+  }
+  context = shdigi_build_ft4_context();
+  working = (float *)calloc(SHDIGI_FT4_NMAX, sizeof(float));
+  coarse = (ShDigiComplex *)malloc(SHDIGI_FT4_NP * sizeof(ShDigiComplex));
+  fine = (ShDigiComplex *)malloc(SHDIGI_FT4_NP * sizeof(ShDigiComplex));
+  frame = (ShDigiComplex *)malloc(SHDIGI_FT4_NN * SHDIGI_FT4_NSS * sizeof(ShDigiComplex));
+  osd_generator = (ShDigiOSDGenerator *)calloc(1u, sizeof(ShDigiOSDGenerator));
+  if (context == NULL || working == NULL || coarse == NULL || fine == NULL || frame == NULL ||
+      osd_generator == NULL) {
+    free(osd_generator);
+    shdigi_free_ft4_context(context);
+    free(working);
+    free(coarse);
+    free(fine);
+    free(frame);
+    return SHDIGI_DECODER_OUT_OF_MEMORY;
+  }
+  memcpy(working, samples,
+         (sample_count < SHDIGI_FT4_NMAX ? sample_count : SHDIGI_FT4_NMAX) * sizeof(float));
+  for (pass = 0u; pass < SHDIGI_FT4_PASSES && *results_written < result_capacity; ++pass) {
+    const uint32_t before_pass = *results_written;
+    uint32_t count, candidate;
+    if (pass == 1u && *results_written == 0u) break;
+    if (pass == 2u && *results_written == first_pass_decodes) break;
+    if (pass == 1u) first_pass_decodes = *results_written;
+    count = shdigi_ft4_candidates(context, working, config->minimum_frequency_hz,
+                                  config->maximum_frequency_hz, 1.18f, candidates);
+    *candidates_examined += count;
+    if (count == 0u) break;
+    shdigi_ft4_transform(context, working);
+    for (candidate = 0u; candidate < count && *results_written < result_capacity; ++candidate) {
+      static const uint8_t sync_bits[4][8] = {
+          {0u, 0u, 0u, 1u, 1u, 0u, 1u, 1u}, {0u, 1u, 0u, 0u, 1u, 1u, 1u, 0u},
+          {1u, 1u, 1u, 0u, 0u, 1u, 0u, 0u}, {1u, 0u, 1u, 1u, 0u, 0u, 0u, 1u}};
+      static const uint32_t sync_bit_start[4] = {0u, 66u, 132u, 198u};
+      const float f0 = candidates[candidate].frequency_hz;
+      float metrics[3][2u * SHDIGI_FT4_NN];
+      float llrs[3][174];
+      float smax1 = 0.0f;
+      uint32_t segment;
+      int decoded_here = 0;
+      shdigi_ft4_downsample(context, f0, coarse);
+      shdigi_ft4_normalize(coarse, SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN,
+                           (double)(SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN));
+      for (segment = 1u; segment <= 3u && !decoded_here; ++segment) {
+        int32_t best_start = -1, best_df = 0, step, df, start;
+        float smax = -99.0f, f1;
+        uint32_t bit, set, sync_quality = 0u, attempt;
+        for (step = 0; step < 2; ++step) {
+          int32_t df_min, df_max, df_step, start_min, start_max, start_step;
+          if (step == 0) {
+            df_min = -12; df_max = 12; df_step = 3; start_step = 4;
+            if (segment == 1u) { start_min = 108; start_max = 560; }
+            else if (segment == 2u) { start_min = 560; start_max = 1012; }
+            else { start_min = -344; start_max = 108; }
+          } else {
+            df_min = best_df - 4; df_max = best_df + 4; df_step = 1;
+            start_min = best_start - 5; start_max = best_start + 5; start_step = 1;
+          }
+          best_start = -1; best_df = 0; smax = -99.0f;
+          for (df = df_min; df <= df_max; df += df_step) {
+            if (df < -16 || df > 16) continue;
+            for (start = start_min; start <= start_max; start += start_step) {
+              const float sync = shdigi_ft4_sync(context, coarse, start, df);
+              if (sync > smax) { smax = sync; best_start = start; best_df = df; }
+            }
+          }
+        }
+        if (segment == 1u) smax1 = smax;
+        if (smax < 1.2f) continue;
+        if (segment > 1u && smax < smax1) continue;
+        f1 = f0 + (float)best_df;
+        if (f1 <= 10.0f || f1 >= 4990.0f) continue;
+        shdigi_ft4_downsample(context, f1, fine);
+        shdigi_ft4_normalize(fine, SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN,
+                             (double)(SHDIGI_FT4_NSS * SHDIGI_FT4_NN));
+        memset(frame, 0, SHDIGI_FT4_NN * SHDIGI_FT4_NSS * sizeof(ShDigiComplex));
+        {
+          uint32_t i;
+          for (i = 0u; i < SHDIGI_FT4_NN * SHDIGI_FT4_NSS; ++i) {
+            const int32_t at = best_start + (int32_t)i;
+            if (at >= 0 && at < (int32_t)(SHDIGI_FT4_NMAX / SHDIGI_FT4_NDOWN)) frame[i] = fine[at];
+          }
+        }
+        if (!shdigi_ft4_bitmetrics(context, frame, 1, metrics)) continue;
+        for (set = 0u; set < 4u; ++set) {
+          for (bit = 0u; bit < 8u; ++bit) {
+            if ((metrics[0][sync_bit_start[set] + bit] >= 0.0f ? 1u : 0u) == sync_bits[set][bit]) {
+              ++sync_quality;
+            }
+          }
+        }
+        if (sync_quality < 20u) continue;
+        {
+          uint32_t q;
+          for (q = 0u; q < 3u; ++q) {
+            for (bit = 0u; bit < 58u; ++bit) {
+              llrs[q][bit] = 2.83f * metrics[q][8u + bit];
+              llrs[q][58u + bit] = 2.83f * metrics[q][74u + bit];
+              llrs[q][116u + bit] = 2.83f * metrics[q][140u + bit];
+            }
+          }
+        }
+        for (attempt = 0u; attempt < 4u && !decoded_here; ++attempt) {
+          ShDigiOSDGenerator *osd = NULL;
+          const float *llr = llrs[attempt < 3u ? attempt : 0u];
+          uint8_t message_bits[91], codeword[174];
+          ShDigiLDPCResult ldpc;
+          ShDigiDecodedMessage message;
+          int ap_decoded = 0;
+          memset(&ldpc, 0, sizeof(ldpc));
+          ldpc.struct_size = (uint32_t)sizeof(ldpc);
+          if (osd_generator != NULL) osd = osd_generator;
+          memset(&message, 0, sizeof(message));
+          message.struct_size = (uint32_t)sizeof(message);
+          if (attempt == 3u) {
+            /* A priori decoding of the expected messages, as WSJT-X does
+               for every FT4 candidate that passes the sync checks. */
+            ShDigiSignalCandidate signal;
+            uint32_t ap_start = 0u;
+            float ap_base = f1;
+            if (ap_hypothesis_count == 0u) break;
+            memset(&signal, 0, sizeof(signal));
+            signal.base_frequency_hz = f1;
+            signal.center_frequency_hz = f1 + 1.5f * (12000.0f / SHDIGI_FT4_NSPS);
+            signal.sync_score = smax;
+            if (shdigi_decode_candidate_ap_metrics(
+                    samples, sample_count, config, &signal, NULL,
+                    (const float (*)[174])llrs, 3u, ap_hypotheses,
+                    ap_hypothesis_count, ap_hypothesis_stride_bytes, 0, &ldpc,
+                    &message, codeword, &ap_start, &ap_base) != SHDIGI_DECODER_OK) {
+              break;
+            }
+            ap_decoded = 1;
+          } else {
+            if (shdigi_decode_ldpc_174_91_internal(llr, 174u, iterations, message_bits,
+                                                   sizeof(message_bits), &ldpc, codeword, osd,
+                                                   SHDIGI_DEEP_WSJT_OSD) != SHDIGI_DECODER_OK) {
+              continue;
+            }
+            if (shdigi_decoder_unpack_message(config->mode, message_bits, sizeof(message_bits),
+                                              &message) != SHDIGI_DECODER_OK ||
+                message.text[0] == '\0') {
+              break;  /* WSJT-X stops trying this candidate when unpacking fails. */
+            }
+          }
+          decoded_here = 1;
+          {
+            ShDigiWindowDecodeResult decoded;
+            uint8_t tones[SHDIGI_FT4_NN];
+            const float snr = candidates[candidate].power - 1.0f;
+            float snr_db = snr > 0.0f ? 10.0f * log10f(snr) - 14.8f : -21.0f;
+            if (snr_db < -21.0f) snr_db = -21.0f;
+            memset(&decoded, 0, sizeof(decoded));
+            decoded.struct_size = (uint32_t)sizeof(decoded);
+            decoded.abi_version = SHDIGI_DECODER_ABI_VERSION;
+            decoded.mode = config->mode;
+            decoded.status = SHDIGI_DECODER_OK;
+            {
+              const int32_t frame_start = best_start * (int32_t)SHDIGI_FT4_NDOWN;
+              decoded.frame_start_sample = frame_start < 0 ? 0u : (uint32_t)frame_start;
+            }
+            decoded.ldpc_iterations = ldpc.iterations;
+            decoded.corrected_bits = ldpc.corrected_bits;
+            decoded.subtype = message.subtype;
+            decoded.base_frequency_hz = f1;
+            decoded.center_frequency_hz = f1 + 1.5f * (12000.0f / SHDIGI_FT4_NSPS);
+            decoded.sync_score = smax;
+            decoded.delta_time_seconds = (float)best_start / 666.67f - 0.5f;
+            decoded.estimated_snr_db = roundf(snr_db);
+            decoded.mean_absolute_llr = ldpc.mean_absolute_llr;
+            decoded.minimum_absolute_llr = ldpc.minimum_absolute_llr;
+            decoded.message_type = message.message_type;
+            decoded.flags = message.flags | SHDIGI_MESSAGE_REFINED_DECODED;
+            if (ldpc.decode_method != SHDIGI_LDPC_DECODE_BELIEF_PROPAGATION) {
+              decoded.flags |= SHDIGI_MESSAGE_DEEP_DECODED;
+            }
+            if (ldpc.decode_method == SHDIGI_LDPC_DECODE_ORDERED_STATISTICS) {
+              decoded.flags |= SHDIGI_MESSAGE_OSD_DECODED;
+            }
+            if (pass > 0u) decoded.flags |= SHDIGI_MESSAGE_INTERFERENCE_CANCELLED;
+            if (ap_decoded) decoded.flags |= SHDIGI_MESSAGE_AP_DECODED;
+            memcpy(decoded.text, message.text, sizeof(decoded.text));
+            memcpy(decoded.call1, message.call1, sizeof(decoded.call1));
+            memcpy(decoded.call2, message.call2, sizeof(decoded.call2));
+            memcpy(decoded.grid, message.grid, sizeof(decoded.grid));
+            memcpy(decoded.exchange, message.exchange, sizeof(decoded.exchange));
+            decoded.hash1 = message.hash1;
+            decoded.hash2 = message.hash2;
+            decoded.report_db = message.report_db;
+            if (shdigi_window_result_duplicate_index(results, *results_written,
+                                                     result_stride_bytes, &decoded) >= 0) {
+              break;
+            }
+            shdigi_ft4_tones(codeword, tones);
+            shdigi_ft4_subtract(context, working, SHDIGI_FT4_NMAX, tones, f1,
+                                best_start * (int32_t)SHDIGI_FT4_NDOWN - (int32_t)SHDIGI_FT4_NSPS);
+            memcpy((uint8_t *)results + (size_t)(*results_written) * result_stride_bytes,
+                   &decoded, sizeof(decoded));
+            ++(*results_written);
+          }
+        }
+      }
+    }
+    (void)before_pass;
+  }
+  shdigi_ft4_a7_pass(context, working, config, coarse, fine, frame, a7_entries, a7_entry_count,
+                     a7_entry_stride_bytes, results, result_capacity, result_stride_bytes,
+                     results_written);
+  shdigi_free_ft4_context(context);
+  free(osd_generator);
+  free(working);
+  free(coarse);
+  free(fine);
+  free(frame);
+  return SHDIGI_DECODER_OK;
+}
+
 static int32_t shdigi_decode_window_dispatch(
     const float *samples,
     size_t sample_count,
@@ -7789,14 +8893,17 @@ static int32_t shdigi_decode_window_dispatch(
       config->struct_size < sizeof(*config) ||
       config->abi_version != SHDIGI_DECODER_ABI_VERSION ||
       config->sample_rate != SHDIGI_REQUIRED_SAMPLE_RATE ||
-      config->mode != SHDIGI_DECODER_MODE_FT8 ||
-      (config->options & SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE) == 0u) {
+      !((config->mode == SHDIGI_DECODER_MODE_FT8 &&
+         (config->options & SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE) != 0u) ||
+        (config->mode == SHDIGI_DECODER_MODE_FT4 &&
+         (config->options & SHDIGI_WINDOW_OPTION_WSJT_FT4_PIPELINE) != 0u))) {
     ShDigiWindowDecodeConfig legacy;
     if (config == NULL) {
       return SHDIGI_DECODER_INVALID_ARGUMENT;
     }
     legacy = *config;
-    legacy.options &= ~SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE;
+    legacy.options &= ~(SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE |
+                        SHDIGI_WINDOW_OPTION_WSJT_FT4_PIPELINE);
     return shdigi_decode_window_internal(
         samples, sample_count, &legacy, ap_hypotheses, ap_hypothesis_count,
         ap_hypothesis_stride_bytes, results, result_capacity,
@@ -7804,11 +8911,19 @@ static int32_t shdigi_decode_window_dispatch(
   }
   *results_written = 0u;
   *candidates_examined = 0u;
-  status = shdigi_decode_window_ft8_wsjt(
-      samples, sample_count, config, ap_hypotheses, ap_hypothesis_count,
-      ap_hypothesis_stride_bytes, a7_entries, a7_entry_count,
-      a7_entry_stride_bytes, results, result_capacity,
-      result_stride_bytes, results_written, candidates_examined);
+  if (config->mode == SHDIGI_DECODER_MODE_FT4) {
+    status = shdigi_decode_window_ft4_wsjt(
+        samples, sample_count, config, ap_hypotheses, ap_hypothesis_count,
+        ap_hypothesis_stride_bytes, a7_entries, a7_entry_count, a7_entry_stride_bytes,
+        results, result_capacity,
+        result_stride_bytes, results_written, candidates_examined);
+  } else {
+    status = shdigi_decode_window_ft8_wsjt(
+        samples, sample_count, config, ap_hypotheses, ap_hypothesis_count,
+        ap_hypothesis_stride_bytes, a7_entries, a7_entry_count,
+        a7_entry_stride_bytes, results, result_capacity,
+        result_stride_bytes, results_written, candidates_examined);
+  }
   if (status != SHDIGI_DECODER_OK || ap_hypothesis_count == 0u ||
       *results_written >= result_capacity) {
     return status;
@@ -7848,7 +8963,8 @@ static int32_t shdigi_decode_window_dispatch(
   }
   if (ranged_count == 0u ||
       !(ap_config.maximum_frequency_hz - ap_config.minimum_frequency_hz >
-        8.0f * 6.25f)) {
+        (config->mode == SHDIGI_DECODER_MODE_FT4 ? 4.0f * 20.833f
+                                                 : 8.0f * 6.25f))) {
     free(ranged);
     return SHDIGI_DECODER_OK;
   }

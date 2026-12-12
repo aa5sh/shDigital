@@ -3,7 +3,10 @@
 // 12 kHz 16-bit mono) through the app's decoder in time order, with the
 // previous-period ("a7") history the live app keeps.
 //
-//   shdigi_ft8_replay [--no-a7] [--ap-cq] FILE.wav...
+//   shdigi_ft8_replay [--ft4] [--no-a7] [--ap-cq] [--ap-call CALL] FILE.wav...
+//
+// --ft4 replays FT4 periods (7.5 s; a7 looks two periods back, 15 s).
+// --ap-call adds the app's whole-band "calls to CALL" hypothesis.
 //
 // Prints one line per decode: period, SNR, DT, base Hz, message, and "a7"
 // for previous-period decodes.
@@ -23,7 +26,7 @@
 
 namespace {
 
-std::vector<float> readWav(const std::string& path) {
+std::vector<float> readWav(const std::string& path, std::size_t windowSamples) {
   std::ifstream file(path, std::ios::binary);
   std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
   std::vector<float> samples;
@@ -43,7 +46,7 @@ std::vector<float> readWav(const std::string& path) {
     }
     offset += 8 + size + (size & 1U);
   }
-  samples.resize(180'000, 0.0F);
+  samples.resize(windowSamples, 0.0F);
   return samples;
 }
 
@@ -61,14 +64,20 @@ std::int64_t slotNanoseconds(const std::string& stem) {
 int main(int argc, char** argv) {
   bool a7 = true;
   bool cq = false;
+  auto mode = shdigi::DigitalMode::ft8;
+  std::string apCall;
   std::vector<std::string> files;
   for (int index = 1; index < argc; ++index) {
     if (std::strcmp(argv[index], "--no-a7") == 0) a7 = false;
     else if (std::strcmp(argv[index], "--ap-cq") == 0) cq = true;
+    else if (std::strcmp(argv[index], "--ft4") == 0) mode = shdigi::DigitalMode::ft4;
+    else if (std::strcmp(argv[index], "--ap-call") == 0 && index + 1 < argc) apCall = argv[++index];
     else files.emplace_back(argv[index]);
   }
   if (files.empty()) {
-    std::fprintf(stderr, "usage: shdigi_ft8_replay [--no-a7] [--ap-cq] FILE.wav...\n");
+    std::fprintf(stderr,
+                 "usage: shdigi_ft8_replay [--ft4] [--no-a7] [--ap-cq] [--ap-call CALL] "
+                 "FILE.wav...\n");
     return 2;
   }
   std::sort(files.begin(), files.end(), [](const auto& left, const auto& right) {
@@ -81,11 +90,16 @@ int main(int argc, char** argv) {
     shdigi::DecodeRequest request{.receiver = "main",
                                   .windowSequence = 0,
                                   .slotStartEpochNanoseconds = slotNanoseconds(stem),
-                                  .mode = shdigi::DigitalMode::ft8,
-                                  .samples = readWav(path)};
+                                  .mode = mode,
+                                  .samples = readWav(path, mode == shdigi::DigitalMode::ft4
+                                                               ? 90'000
+                                                               : 180'000)};
     if (cq)
       request.apHypotheses.push_back(shdigi::makeApHypothesis(
-          shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, "CQ K1ABC FN42").payload,
+          shdigi::ftx::encodeMessage(mode, "CQ K1ABC FN42").payload, shdigi::ApFields::call1));
+    if (!apCall.empty())
+      request.apHypotheses.push_back(shdigi::makeApHypothesis(
+          shdigi::ftx::encodeMessage(mode, apCall + " K1ABC RRR").payload,
           shdigi::ApFields::call1));
     if (a7)
       request.previousPeriod = history.stationsBefore(request.receiver, request.mode,
@@ -95,7 +109,9 @@ int main(int argc, char** argv) {
     for (const auto& message : batch.messages)
       std::printf("%s\t%.0f\t%.2f\t%.1f\t%s%s\n", stem.c_str(), message.estimatedSnrDb,
                   message.deltaTimeSeconds, message.baseFrequencyHz, message.text.c_str(),
-                  message.previousPeriodDecoded() ? "\ta7" : "");
+                  message.previousPeriodDecoded() ? "\ta7"
+                  : message.apDecoded()           ? "\tap"
+                                                  : "");
   }
   return 0;
 }

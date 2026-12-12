@@ -566,7 +566,8 @@ int main(int argc, char **argv) {
     if (wsjt_ft8_pipeline == 1) {
       config.options |= SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE;
     } else if (wsjt_ft8_pipeline == 0) {
-      config.options &= ~SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE;
+      config.options &= ~(SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE |
+                          SHDIGI_WINDOW_OPTION_WSJT_FT4_PIPELINE);
     }
     if (disable_wsjt_ft8_residual_passes) {
       config.options &= ~SHDIGI_WINDOW_OPTION_WSJT_FT8_RESIDUAL_PASSES;

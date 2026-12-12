@@ -31,6 +31,7 @@ class PreviousPeriodDecodes {
  private:
   struct Period {
     std::int64_t slotStartEpochNanoseconds{0};
+    DigitalMode mode{DigitalMode::ft8};
     std::vector<DecodedMessage> decodes;
   };
   mutable std::mutex mutex_;

@@ -119,6 +119,17 @@ void verifyAutomatic(std::int64_t period) {
             "retry exhaustion disables automatic transmit");
   }
 
+  // A halted contact must not keep claiming to wait for the partner.
+  require(qso.start("AA5SH", "K3VZ", 1), "start report for halt status");
+  qso.enableAutomatic(3);
+  require(qso.noteTransmitCompleted(1, firstTx) &&
+              qso.state() == shdigi::QsoSequenceState::waitingForRReport,
+          "report sent waits for R-report");
+  require(qso.status().find("Auto QSO · waiting for reply") == 0, "running contact shows its attempt");
+  qso.stopAutomatic();
+  require(qso.status() == "Stopped · no R-report from K3VZ",
+          "a stopped contact says it stopped instead of waiting for an R-report");
+
   require(qso.start("AA5SH", "K1ABC", 1), "start report path");
   qso.enableAutomatic(1);
   require(qso.noteTransmitCompleted(1, firstTx) &&

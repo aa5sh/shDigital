@@ -308,6 +308,18 @@ std::string QsoSequencer::status() const {
         std::to_string(std::min(completedAttempts_ + (state_ == QsoSequenceState::awaitingTransmit ? 1 : 0), maximumAttempts_)) +
         "/" + std::to_string(maximumAttempts_);
   }
+  // HALT (or anything else that stopped the sequence) leaves nothing pending:
+  // say so rather than "waiting" for a reply that no longer advances it.
+  const auto stopped = [this](const char* awaited) {
+    return std::string("Stopped · no ") + awaited + (dxCall_.empty() ? "" : " from " + dxCall_);
+  };
+  if (!listening_) switch (state_) {
+    case QsoSequenceState::waitingForReport: return stopped("report");
+    case QsoSequenceState::waitingForRReport: return stopped("R-report");
+    case QsoSequenceState::waitingForRoger: return stopped("RRR/RR73");
+    case QsoSequenceState::waitingFor73: return stopped("73");
+    default: break;
+  }
   switch (state_) {
     case QsoSequenceState::callingCq: return "CQ stopped";
     case QsoSequenceState::idle: return "QSO idle";

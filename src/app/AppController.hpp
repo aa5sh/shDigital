@@ -630,6 +630,8 @@ class AppController final : public QObject {
   // as Field Day and the Roundup span two UTC days).
   [[nodiscard]] bool workedRecently(const QString& call, const QString& band, const QString& mode) const;
   [[nodiscard]] std::optional<int> clearMainTxFrequency() const;
+  // keepSequence: move TX without halting a running CQ / Auto Reply / QSO.
+  void setTxAudioFrequency(bool mainReceiver, int hz, bool keepSequence);
   void appendDecodeLog(const QStringList& lines);
   static void appendLogFile(const QString& path, const QByteArray& text, qint64 rotateBytes);
   QString lastLoggedSequence_;

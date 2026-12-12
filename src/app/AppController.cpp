@@ -789,6 +789,11 @@ void AppController::setWaterfallFrequency(bool mainReceiver, int hz, bool transm
     emit audioFrequencyChanged();
     return;
   }
+  setTxAudioFrequency(mainReceiver, hz, false);
+}
+
+void AppController::setTxAudioFrequency(bool mainReceiver, int hz, bool keepSequence) {
+  if (!mainReceiver && !supportsSubReceiver()) return;
   const auto dial = mainReceiver ? mainFrequencyHz_ : subFrequencyHz_;
   const auto mode = mainReceiver ? mainDecodeMode_ : subDecodeMode_;
   // Reserve the complete FT4/FT8 emission inside the waterfall/audio passband.
@@ -799,8 +804,12 @@ void AppController::setWaterfallFrequency(bool mainReceiver, int hz, bool transm
   }
   auto& offset = mainReceiver ? mainTxAudioHz_ : subTxAudioHz_;
   if (offset == hz && !hound_.active()) return;
-  haltTx(); // Revoke queued waveforms; changing a marker never starts TX.
-  if (txPreviewRunning()) cancelTxPreview();
+  // Like WSJT-X, Clear TX between transmissions keeps CQ / Auto Reply and the
+  // contact running: the next message goes out on the new spot.
+  if (!(keepSequence && !hound_.active() && sequenceRunning() && !txPreviewRunning())) {
+    haltTx(); // Revoke queued waveforms; changing a marker never starts TX.
+    if (txPreviewRunning()) cancelTxPreview();
+  }
   offset = hz;
   if (decodeSelected_ && selectedMainReceiver_ == mainReceiver) {
     selectedAudioFrequencyHz_ = hz;
@@ -2239,7 +2248,7 @@ void AppController::moveToClearFrequency() {
   if (!hz) return;
   if (*hz == mainTxAudioHz_) return;
   const int from = mainTxAudioHz_;
-  setWaterfallFrequency(true, *hz, true);
+  setTxAudioFrequency(true, *hz, true);
   if (mainTxAudioHz_ == *hz)
     logSequenceEvent(QStringLiteral("note   TX moved from %1 to %2 Hz (clear)").arg(from).arg(*hz));
 }

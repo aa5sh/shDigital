@@ -2831,6 +2831,20 @@ class DisplayTests : public QObject {
     controller.completeQsoTransmission(1, txSlot);
     QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::waitingForRReport);
     QCOMPARE(controller.sequenceProgressDeadline_, txSlot / 1'000'000LL + (2 * controller.maximumCallAttempts_ + 1) * (period / 1'000'000LL));
+    {
+      // Clear TX between attempts moves TX but keeps Auto Reply, the contact
+      // and its give-up deadline (it used to halt and hang on "Waiting for R-report").
+      const auto deadline = controller.sequenceProgressDeadline_;
+      const int txHz = controller.mainTxAudioFrequency();
+      QVERIFY(!controller.txPreviewRunning());
+      controller.setTxAudioFrequency(true, txHz == 2000 ? 2100 : 2000, true);
+      QVERIFY(controller.mainTxAudioFrequency() != txHz);
+      QVERIFY(controller.autoReply());
+      QVERIFY(controller.automaticQso());
+      QVERIFY(controller.replyListening());
+      QCOMPARE(controller.sequenceProgressDeadline_, deadline);
+      QCOMPARE(controller.qsoSequencer_.state(), shdigi::QsoSequenceState::waitingForRReport);
+    }
     controller.sequenceProgressDeadline_ = QDateTime::currentMSecsSinceEpoch() + 60'000;
     controller.updateRequestedTransmission();
     QCOMPARE(controller.selectedTarget(), QString("W1XYZ"));

@@ -7062,6 +7062,224 @@ static int32_t shdigi_run_ft8_attempts(ShDigiFT8Attempts *attempts) {
   return status;
 }
 
+/* WSJT-X ft8_a7d acceptance: the closest candidate must be within this
+   reliability-weighted distance and this much closer than the runner-up. */
+#define SHDIGI_A7_MAXIMUM_DISTANCE 100.0f
+#define SHDIGI_A7_MINIMUM_RATIO 1.3f
+
+static void shdigi_a7_payload_bits(const uint8_t *payload, uint8_t bits[91]) {
+  uint16_t crc;
+  uint32_t bit;
+  for (bit = 0u; bit < 77u; ++bit) {
+    bits[bit] = (uint8_t)(payload[bit] & 1u);
+  }
+  memset(bits + 77u, 0, 14u);
+  crc = shdigi_crc14_payload(bits);
+  for (bit = 0u; bit < 14u; ++bit) {
+    bits[77u + bit] = (uint8_t)((crc >> (13u - bit)) & 1u);
+  }
+}
+
+/* WSJT-X "a7": stations decoded one same-parity period ago are checked for
+   their likely next message on the residual left by normal decoding. */
+static void shdigi_ft8_a7_pass(
+    float *working,
+    size_t sample_count,
+    const ShDigiWindowDecodeConfig *config,
+    const ShDigiModeDefinition *definition,
+    ShDigiFT8SubtractionContext *subtraction_context,
+    double noise_variance,
+    const ShDigiA7Entry *entries,
+    size_t entry_count,
+    size_t entry_stride_bytes,
+    ShDigiWindowDecodeResult *results,
+    size_t result_capacity,
+    size_t result_stride_bytes,
+    uint32_t *results_written) {
+  ShDigiFT8DownsampleContext context;
+  ShDigiOSDGenerator generator;
+  size_t entry_index;
+
+  if (entries == NULL || entry_count == 0u ||
+      entry_stride_bytes < sizeof(ShDigiA7Entry) ||
+      *results_written >= result_capacity) {
+    return;
+  }
+  memset(&generator, 0, sizeof(generator));
+  if (!shdigi_ldpc_build_osd_generator(&generator)) {
+    return;
+  }
+  memset(&context, 0, sizeof(context));
+  if (shdigi_build_ft8_downsample_context(working, sample_count, &context) !=
+      SHDIGI_DECODER_OK) {
+    return;
+  }
+  for (entry_index = 0u;
+       entry_index < entry_count && *results_written < result_capacity;
+       ++entry_index) {
+    const ShDigiA7Entry *entry = (const ShDigiA7Entry *)(
+        (const uint8_t *)entries + entry_index * entry_stride_bytes);
+    float metrics[5][174];
+    uint8_t bits[91];
+    uint8_t codeword[174];
+    uint8_t best_bits[91];
+    uint8_t best_codeword[174];
+    float best = FLT_MAX;
+    float second = FLT_MAX;
+    uint32_t best_set = 0u;
+    int64_t best_index = -1;
+    int32_t refined_start = 0;
+    float refined_base = 0.0f;
+    ShDigiDecodedMessage message;
+    ShDigiWindowDecodeResult decoded;
+    uint32_t payload_index;
+    uint32_t index;
+    uint32_t hard_errors = 0u;
+    int skip = 0;
+
+    if (entry->struct_size < sizeof(*entry) ||
+        entry->abi_version != SHDIGI_DECODER_ABI_VERSION ||
+        entry->payloads == NULL || entry->reportable == NULL ||
+        entry->payload_count < 2u || !isfinite(entry->base_frequency_hz) ||
+        !isfinite(entry->delta_time_seconds)) {
+      continue;
+    }
+    /* Already decoded this period: same sender within 3 Hz.  The sender
+       comes from the first candidate that unpacks (the bare "call1 call2"
+       form does not). */
+    memset(&message, 0, sizeof(message));
+    for (payload_index = 0u;
+         payload_index < entry->payload_count && payload_index < 4u &&
+             message.call2[0] == '\0';
+         ++payload_index) {
+      shdigi_a7_payload_bits(
+          entry->payloads + (size_t)payload_index * 77u, bits);
+      memset(&message, 0, sizeof(message));
+      message.struct_size = (uint32_t)sizeof(message);
+      if (shdigi_decoder_unpack_message(
+              SHDIGI_DECODER_MODE_FT8, bits, 91u, &message) !=
+          SHDIGI_DECODER_OK) {
+        message.call2[0] = '\0';
+      }
+    }
+    if (message.call2[0] != '\0') {
+      for (index = 0u; index < *results_written && !skip; ++index) {
+        const ShDigiWindowDecodeResult *existing =
+            (const ShDigiWindowDecodeResult *)((const uint8_t *)results +
+                (size_t)index * result_stride_bytes);
+        skip = fabsf(existing->base_frequency_hz - entry->base_frequency_hz) <=
+                3.0f &&
+            strcmp(existing->call2, message.call2) == 0;
+      }
+    }
+    if (skip) {
+      continue;
+    }
+    if (shdigi_ft8_downsampled_metrics_signed(
+            &context,
+            (int32_t)lroundf((entry->delta_time_seconds + 0.5f) *
+                             (float)config->sample_rate),
+            entry->base_frequency_hz, 0, metrics, &refined_start,
+            &refined_base) != SHDIGI_DECODER_OK) {
+      continue;
+    }
+    for (payload_index = 0u; payload_index < entry->payload_count;
+         ++payload_index) {
+      float distance = FLT_MAX;
+      uint32_t distance_set = 0u;
+      uint32_t set;
+      shdigi_a7_payload_bits(entry->payloads + (size_t)payload_index * 77u,
+                             bits);
+      shdigi_ldpc_osd_encode(
+          bits, (const uint8_t (*)[174])generator.rows, codeword);
+      for (set = 0u; set < 5u; ++set) {
+        float total = 0.0f;
+        for (index = 0u; index < 174u; ++index) {
+          if ((metrics[set][index] > 0.0f ? 1u : 0u) != codeword[index]) {
+            total += fabsf(metrics[set][index]);
+          }
+        }
+        if (total < distance) {
+          distance = total;
+          distance_set = set;
+        }
+      }
+      if (distance < best) {
+        second = best;
+        best = distance;
+        best_set = distance_set;
+        best_index = (int64_t)payload_index;
+        memcpy(best_bits, bits, sizeof(best_bits));
+        memcpy(best_codeword, codeword, sizeof(best_codeword));
+      } else if (distance < second) {
+        second = distance;
+      }
+    }
+    if (best_index < 0 || best > SHDIGI_A7_MAXIMUM_DISTANCE ||
+        second < SHDIGI_A7_MINIMUM_RATIO * (best + 1.0e-6f) ||
+        entry->reportable[best_index] == 0u) {
+      continue;
+    }
+    memset(&message, 0, sizeof(message));
+    message.struct_size = (uint32_t)sizeof(message);
+    if (shdigi_decoder_unpack_message(
+            SHDIGI_DECODER_MODE_FT8, best_bits, 91u, &message) !=
+            SHDIGI_DECODER_OK ||
+        message.text[0] == '\0' ||
+        !shdigi_ft8_payload_plausible(best_bits, &message, NULL)) {
+      continue;
+    }
+    for (index = 0u; index < 174u; ++index) {
+      hard_errors +=
+          (metrics[best_set][index] > 0.0f ? 1u : 0u) != best_codeword[index];
+    }
+    memset(&decoded, 0, sizeof(decoded));
+    decoded.struct_size = (uint32_t)sizeof(decoded);
+    decoded.abi_version = SHDIGI_DECODER_ABI_VERSION;
+    decoded.mode = SHDIGI_DECODER_MODE_FT8;
+    decoded.status = SHDIGI_DECODER_OK;
+    decoded.frame_start_sample = refined_start < 0 ? 0u : (uint32_t)refined_start;
+    decoded.corrected_bits = hard_errors;
+    decoded.subtype = message.subtype;
+    decoded.base_frequency_hz = refined_base;
+    decoded.center_frequency_hz =
+        refined_base + 3.5f * definition->tone_spacing_hz;
+    decoded.delta_time_seconds =
+        (float)refined_start / config->sample_rate - 0.5f;
+    decoded.message_type = message.message_type;
+    decoded.flags = message.flags | SHDIGI_MESSAGE_REFINED_DECODED |
+        SHDIGI_MESSAGE_AP_DECODED | SHDIGI_MESSAGE_A7_DECODED;
+    memcpy(decoded.text, message.text, sizeof(decoded.text));
+    memcpy(decoded.call1, message.call1, sizeof(decoded.call1));
+    memcpy(decoded.call2, message.call2, sizeof(decoded.call2));
+    memcpy(decoded.grid, message.grid, sizeof(decoded.grid));
+    memcpy(decoded.exchange, message.exchange, sizeof(decoded.exchange));
+    decoded.hash1 = message.hash1;
+    decoded.hash2 = message.hash2;
+    decoded.report_db = message.report_db;
+    if (shdigi_window_result_duplicate_index(
+            results, *results_written, result_stride_bytes, &decoded) >= 0) {
+      continue;
+    }
+    {
+      const double before =
+          shdigi_frame_energy(working, sample_count, refined_start);
+      shdigi_cancel_decoded_ft8_signal_fast(
+          subtraction_context, working, sample_count, refined_start,
+          refined_base, best_codeword);
+      decoded.estimated_snr_db = shdigi_ft8_snr_from_subtraction(
+          before - shdigi_frame_energy(working, sample_count, refined_start),
+          shdigi_frame_samples_present(sample_count, refined_start),
+          noise_variance);
+    }
+    memcpy((uint8_t *)results +
+               (size_t)(*results_written) * result_stride_bytes,
+           &decoded, sizeof(decoded));
+    ++(*results_written);
+  }
+  shdigi_free_ft8_downsample_context(&context);
+}
+
 static int32_t shdigi_decode_window_ft8_wsjt(
     const float *samples,
     size_t sample_count,
@@ -7069,6 +7287,9 @@ static int32_t shdigi_decode_window_ft8_wsjt(
     const ShDigiApHypothesis *ap_hypotheses,
     size_t ap_hypothesis_count,
     size_t ap_hypothesis_stride_bytes,
+    const ShDigiA7Entry *a7_entries,
+    size_t a7_entry_count,
+    size_t a7_entry_stride_bytes,
     ShDigiWindowDecodeResult *results,
     size_t result_capacity,
     size_t result_stride_bytes,
@@ -7284,6 +7505,10 @@ static int32_t shdigi_decode_window_ft8_wsjt(
       break;
     }
   }
+  shdigi_ft8_a7_pass(
+      working, sample_count, config, &definition, &subtraction_context,
+      noise_variance, a7_entries, a7_entry_count, a7_entry_stride_bytes,
+      results, result_capacity, result_stride_bytes, results_written);
   shdigi_free_ft8_subtraction_context(&subtraction_context);
   free(coarse);
   free(outcomes);
@@ -7311,6 +7536,9 @@ static int32_t shdigi_decode_window_dispatch(
     const ShDigiApHypothesis *ap_hypotheses,
     size_t ap_hypothesis_count,
     size_t ap_hypothesis_stride_bytes,
+    const ShDigiA7Entry *a7_entries,
+    size_t a7_entry_count,
+    size_t a7_entry_stride_bytes,
     ShDigiWindowDecodeResult *results,
     size_t result_capacity,
     size_t result_stride_bytes,
@@ -7350,7 +7578,8 @@ static int32_t shdigi_decode_window_dispatch(
   *candidates_examined = 0u;
   status = shdigi_decode_window_ft8_wsjt(
       samples, sample_count, config, ap_hypotheses, ap_hypothesis_count,
-      ap_hypothesis_stride_bytes, results, result_capacity,
+      ap_hypothesis_stride_bytes, a7_entries, a7_entry_count,
+      a7_entry_stride_bytes, results, result_capacity,
       result_stride_bytes, results_written, candidates_examined);
   if (status != SHDIGI_DECODER_OK || ap_hypothesis_count == 0u ||
       *results_written >= result_capacity) {
@@ -7437,7 +7666,8 @@ int32_t shdigi_decoder_decode_window_f32(
     uint32_t *results_written,
     uint32_t *candidates_examined) {
   return shdigi_decode_window_dispatch(
-      samples, sample_count, config, NULL, 0u, 0u, results, result_capacity,
+      samples, sample_count, config, NULL, 0u, 0u, NULL, 0u, 0u, results,
+      result_capacity,
       result_stride_bytes, results_written, candidates_examined);
 }
 
@@ -7478,8 +7708,61 @@ int32_t shdigi_decoder_decode_window_ap_f32(
   }
   return shdigi_decode_window_dispatch(
       samples, sample_count, config, hypothesis_count > 0u ? hypotheses : NULL,
-      hypothesis_count, hypothesis_stride_bytes, results, result_capacity,
-      result_stride_bytes, results_written, candidates_examined);
+      hypothesis_count, hypothesis_stride_bytes, NULL, 0u, 0u, results,
+      result_capacity, result_stride_bytes, results_written,
+      candidates_examined);
+}
+
+int32_t shdigi_decoder_decode_window_a7_f32(
+    const float *samples,
+    size_t sample_count,
+    const ShDigiWindowDecodeConfig *config,
+    const ShDigiApHypothesis *hypotheses,
+    size_t hypothesis_count,
+    size_t hypothesis_stride_bytes,
+    const ShDigiA7Entry *entries,
+    size_t entry_count,
+    size_t entry_stride_bytes,
+    ShDigiWindowDecodeResult *results,
+    size_t result_capacity,
+    size_t result_stride_bytes,
+    uint32_t *results_written,
+    uint32_t *candidates_examined) {
+  size_t index;
+  if (entry_count > 0u &&
+      (entries == NULL || entry_stride_bytes < sizeof(ShDigiA7Entry))) {
+    if (results_written != NULL) *results_written = 0u;
+    if (candidates_examined != NULL) *candidates_examined = 0u;
+    return SHDIGI_DECODER_INVALID_ARGUMENT;
+  }
+  if (hypothesis_count > 0u) {
+    if (hypotheses == NULL ||
+        hypothesis_stride_bytes < sizeof(ShDigiApHypothesis) ||
+        hypothesis_count > 16u) {
+      if (results_written != NULL) *results_written = 0u;
+      if (candidates_examined != NULL) *candidates_examined = 0u;
+      return SHDIGI_DECODER_INVALID_ARGUMENT;
+    }
+    for (index = 0u; index < hypothesis_count; ++index) {
+      const ShDigiApHypothesis *hypothesis = (const ShDigiApHypothesis *)(
+          (const uint8_t *)hypotheses + index * hypothesis_stride_bytes);
+      if (hypothesis->struct_size < sizeof(*hypothesis) ||
+          hypothesis->abi_version != SHDIGI_DECODER_ABI_VERSION ||
+          !isfinite(hypothesis->minimum_frequency_hz) ||
+          !isfinite(hypothesis->maximum_frequency_hz) ||
+          hypothesis->minimum_frequency_hz > hypothesis->maximum_frequency_hz) {
+        if (results_written != NULL) *results_written = 0u;
+        if (candidates_examined != NULL) *candidates_examined = 0u;
+        return SHDIGI_DECODER_INVALID_ARGUMENT;
+      }
+    }
+  }
+  return shdigi_decode_window_dispatch(
+      samples, sample_count, config, hypothesis_count > 0u ? hypotheses : NULL,
+      hypothesis_count, hypothesis_stride_bytes,
+      entry_count > 0u ? entries : NULL, entry_count, entry_stride_bytes,
+      results, result_capacity, result_stride_bytes, results_written,
+      candidates_examined);
 }
 
 const char *shdigi_decoder_status_string(int32_t status) {

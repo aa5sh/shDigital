@@ -26,7 +26,8 @@ PipelineIngestResult ReceiverDecodePipeline::ingest(const PcmFrameView& frame) {
                                        window.slotStartEpochNanoseconds,
                                    .mode = window.mode,
                                    .samples = std::move(window.samples),
-                                   .apHypotheses = std::move(apHypotheses)});
+                                   .apHypotheses = std::move(apHypotheses),
+                                   .previousPeriodDecoding = previousPeriodDecoding_});
   result.decoderQueueFull = !result.decode.has_value();
   return result;
 }

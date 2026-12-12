@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/decoder/AsyncDecoder.hpp"
 
+#include "shdigi/decoder/PreviousPeriodDecodes.hpp"
+
 #include "ShDigiDecoderCore.h"
 
 #include <chrono>
@@ -88,7 +90,12 @@ class AsyncDecoder::Impl {
       }
       try {
         const auto startedAt = std::chrono::steady_clock::now();
+        if (job->request.previousPeriodDecoding && job->request.previousPeriod.empty())
+          job->request.previousPeriod = history_.stationsBefore(
+              job->request.receiver, job->request.mode,
+              job->request.slotStartEpochNanoseconds);
         auto batch = decoder.decode(job->request);
+        history_.record(batch);
         const auto finishedAt = std::chrono::steady_clock::now();
         batch.queuedMilliseconds = std::chrono::duration<double, std::milli>(
             startedAt - job->submittedAt).count();
@@ -106,6 +113,7 @@ class AsyncDecoder::Impl {
   std::condition_variable condition_;
   std::deque<std::unique_ptr<Job>> jobs_;
   std::vector<std::thread> workers_;
+  PreviousPeriodDecodes history_;
   bool stopping_{false};
 };
 

@@ -4,16 +4,22 @@ add_library(shdigi_decoder STATIC
   src/AsyncDecoder.cpp
   src/K4DualDecodePipeline.cpp
   src/NativeDecoder.cpp
+  src/PreviousPeriodDecodes.cpp
   src/ReceiverDecodePipeline.cpp)
 
 target_include_directories(shdigi_decoder PUBLIC include)
 target_link_libraries(shdigi_decoder PUBLIC shdigi_audio shdigi_core
-  PRIVATE ShDigiDecoderCore)
+  PRIVATE ShDigiDecoderCore shdigi_ftx)
 if(TARGET shdigi_radio_k4_audio)
   target_link_libraries(shdigi_decoder PUBLIC shdigi_radio_k4_audio)
 else()
   set_source_files_properties(src/K4DualDecodePipeline.cpp PROPERTIES
     HEADER_FILE_ONLY TRUE)
+endif()
+
+if(NOT IOS)
+  add_executable(shdigi_ft8_replay tools/Ft8ReplayWavs.cpp)
+  target_link_libraries(shdigi_ft8_replay PRIVATE shdigi_decoder)
 endif()
 
 if(TARGET shdigi_radio_k4_qt AND TARGET shdigi_radio_k4_audio AND NOT IOS)

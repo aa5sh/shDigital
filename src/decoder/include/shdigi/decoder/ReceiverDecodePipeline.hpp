@@ -31,10 +31,13 @@ class ReceiverDecodePipeline {
   [[nodiscard]] PipelineIngestResult ingest(const PcmFrameView& frame);
   void setMode(DigitalMode mode);
   void setApHypothesisProvider(ApHypothesisProvider provider);
+  // WSJT-X "a7": try each station's expected next message (FT8).
+  void setPreviousPeriodDecoding(bool enabled) { previousPeriodDecoding_ = enabled; }
   void reset();
 
  private:
   ApHypothesisProvider apProvider_;
+  bool previousPeriodDecoding_{true};
   PcmWindowAccumulator accumulator_;
   AsyncDecoder& decoder_;
 };

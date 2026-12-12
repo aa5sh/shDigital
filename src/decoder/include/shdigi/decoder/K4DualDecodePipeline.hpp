@@ -37,6 +37,10 @@ class K4DualDecodePipeline {
   void setSubMode(DigitalMode mode);
   void setSubEnabled(bool enabled);
   void setApHypothesisProvider(bool mainReceiver, ApHypothesisProvider provider);
+  void setPreviousPeriodDecoding(bool enabled) {
+    main_.setPreviousPeriodDecoding(enabled);
+    sub_.setPreviousPeriodDecoding(enabled);
+  }
   // A receiver used by a non-slotted mode (CW) still returns its audio but
   // skips FT8/FT4 window accumulation and decoding.
   void setSlotDecodeEnabled(bool mainReceiver, bool enabled);

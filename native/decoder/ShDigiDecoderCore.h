@@ -161,7 +161,10 @@ typedef enum ShDigiDecodedMessageFlags {
   SHDIGI_MESSAGE_WSJT_FT8_RESIDUAL = 1u << 17,
   SHDIGI_MESSAGE_BP_CANDIDATE_FALLBACK = 1u << 18,
   /* Decoded with a priori (expected) payload bits; see ShDigiApHypothesis. */
-  SHDIGI_MESSAGE_AP_DECODED = 1u << 19
+  SHDIGI_MESSAGE_AP_DECODED = 1u << 19,
+  /* Matched against a station's expected next message (WSJT-X "a7"); see
+     ShDigiA7Entry.  Set together with SHDIGI_MESSAGE_AP_DECODED. */
+  SHDIGI_MESSAGE_A7_DECODED = 1u << 20
 } ShDigiDecodedMessageFlags;
 
 typedef enum ShDigiWindowDecodeOptions {
@@ -427,6 +430,45 @@ SHDIGI_DECODER_API int32_t shdigi_decoder_decode_window_ap_f32(
     const ShDigiApHypothesis *hypotheses,
     size_t hypothesis_count,
     size_t hypothesis_stride_bytes,
+    ShDigiWindowDecodeResult *results,
+    size_t result_capacity,
+    size_t result_stride_bytes,
+    uint32_t *results_written,
+    uint32_t *candidates_examined);
+/*
+ * A station decoded in the previous period of the same parity (30 s earlier
+ * for FT8), with the messages it may send next (WSJT-X ft8_a7d): after
+ * normal decoding, the residual at that time and frequency is compared with
+ * every candidate, and the closest is reported when it is clearly closer
+ * than the runner-up.  reportable[i] == 0 marks a decoy (WSJT-X "QU1RK")
+ * that only competes.  Entries whose sender was already decoded within
+ * 3 Hz this period are skipped.
+ */
+typedef struct ShDigiA7Entry {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  float base_frequency_hz;
+  float delta_time_seconds;
+  const uint8_t *payloads;      /* payload_count x 77 payload bits */
+  const uint8_t *reportable;    /* payload_count flags */
+  uint32_t payload_count;
+  uint32_t reserved[3];
+} ShDigiA7Entry;
+
+/*
+ * shdigi_decoder_decode_window_ap_f32 followed by an a7 pass over
+ * entry_count entries (FT8 window pipeline only; ignored otherwise).
+ */
+SHDIGI_DECODER_API int32_t shdigi_decoder_decode_window_a7_f32(
+    const float *samples,
+    size_t sample_count,
+    const ShDigiWindowDecodeConfig *config,
+    const ShDigiApHypothesis *hypotheses,
+    size_t hypothesis_count,
+    size_t hypothesis_stride_bytes,
+    const ShDigiA7Entry *entries,
+    size_t entry_count,
+    size_t entry_stride_bytes,
     ShDigiWindowDecodeResult *results,
     size_t result_capacity,
     size_t result_stride_bytes,

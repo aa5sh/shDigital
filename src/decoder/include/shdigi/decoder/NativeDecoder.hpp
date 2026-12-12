@@ -43,6 +43,17 @@ enum class ApFields { call1, call1AndCall2, fullMessage };
   return hypothesis;
 }
 
+// WSJT-X "a7": a station decoded one same-parity period ago, at its time
+// and frequency, with the messages it may send next (see
+// PreviousPeriodDecodes). reportable[i] == 0 marks a decoy that only
+// competes.
+struct PreviousPeriodStation {
+  float baseFrequencyHz{0.0F};
+  float deltaTimeSeconds{0.0F};
+  std::vector<std::array<std::uint8_t, 77>> payloads;
+  std::vector<std::uint8_t> reportable;
+};
+
 struct DecodeRequest {
   ReceiverId receiver;
   std::uint64_t windowSequence{0};
@@ -51,8 +62,14 @@ struct DecodeRequest {
   std::vector<float> samples;
   float minimumFrequencyHz{200.0F};
   float maximumFrequencyHz{3000.0F};
-  std::uint32_t maximumResults{64};
+  // WSJT-X keeps up to 200 FT8 decodes per period (MAXDEC); a busy 40 m
+  // slot can exceed 64.
+  std::uint32_t maximumResults{200};
   std::vector<ApHypothesis> apHypotheses;
+  // Filled by AsyncDecoder from this receiver's decodes 30 s earlier when
+  // previousPeriodDecoding is set (FT8 only).
+  bool previousPeriodDecoding{false};
+  std::vector<PreviousPeriodStation> previousPeriod;
 };
 
 struct DecodedMessage {
@@ -68,6 +85,8 @@ struct DecodedMessage {
   std::uint32_t flags{0};
   std::uint32_t correctedBits{0};  // For AP decodes: hard errors vs received bits.
   [[nodiscard]] bool apDecoded() const noexcept { return (flags & (1U << 19)) != 0; }
+  // Matched against an expected next message (WSJT-X "a7").
+  [[nodiscard]] bool previousPeriodDecoded() const noexcept { return (flags & (1U << 20)) != 0; }
   std::int32_t reportDb{0};
   std::uint32_t messageType{1}, subtype{}, hash1{}, hash2{};
   float baseFrequencyHz{};

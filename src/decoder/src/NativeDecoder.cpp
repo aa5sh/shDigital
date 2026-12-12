@@ -69,12 +69,30 @@ DecodeBatch NativeDecoder::decode(const DecodeRequest& request) const {
     hypothesis.maximum_hard_errors = source.maximumHardErrors;
     hypotheses.push_back(hypothesis);
   }
+  std::vector<ShDigiA7Entry> a7Entries;
+  a7Entries.reserve(request.previousPeriod.size());
+  for (const auto& station : request.previousPeriod) {
+    if (station.payloads.size() < 2 || station.reportable.size() != station.payloads.size())
+      continue;
+    ShDigiA7Entry entry{};
+    entry.struct_size = sizeof(entry);
+    entry.abi_version = SHDIGI_DECODER_ABI_VERSION;
+    entry.base_frequency_hz = station.baseFrequencyHz;
+    entry.delta_time_seconds = station.deltaTimeSeconds;
+    entry.payloads = station.payloads.front().data();  // array<77> is contiguous
+    entry.reportable = station.reportable.data();
+    entry.payload_count = static_cast<std::uint32_t>(station.payloads.size());
+    a7Entries.push_back(entry);
+  }
+  static_assert(sizeof(std::array<std::uint8_t, 77>) == 77);
   std::vector<ShDigiWindowDecodeResult> nativeResults(request.maximumResults);
   std::uint32_t written = 0;
-  batch.status = shdigi_decoder_decode_window_ap_f32(
+  batch.status = shdigi_decoder_decode_window_a7_f32(
       request.samples.data(), request.samples.size(), &config,
       hypotheses.empty() ? nullptr : hypotheses.data(), hypotheses.size(),
       sizeof(ShDigiApHypothesis),
+      a7Entries.empty() ? nullptr : a7Entries.data(), a7Entries.size(),
+      sizeof(ShDigiA7Entry),
       nativeResults.data(), nativeResults.size(),
       sizeof(ShDigiWindowDecodeResult), &written, &batch.candidatesExamined);
   if (batch.status < 0) {

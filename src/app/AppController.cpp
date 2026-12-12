@@ -2074,6 +2074,7 @@ void AppController::setWsjtUdpRemoteTx(const bool allowed) {
 
 void AppController::setApDecoding(const bool enabled) {
   apDecoding_ = enabled;
+  if (pipeline_) pipeline_->setPreviousPeriodDecoding(enabled);
   QSettings().setValue(QStringLiteral("decoder/apDecoding"), enabled);
   emit operatingSettingsChanged();
 }
@@ -2269,6 +2270,8 @@ aids::ClockHealth AppController::clockHealth() const {
 }
 
 void AppController::installApProviders() {
+  // WSJT-X runs its "a7" next-message decoding only with AP enabled.
+  pipeline_->setPreviousPeriodDecoding(apDecoding_);
   for (const bool main : {true, false})
     pipeline_->setApHypothesisProvider(main, [this, main](const shdigi::DigitalMode mode) {
       return apHypotheses(main, mode);

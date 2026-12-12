@@ -447,3 +447,25 @@ jt9 run with `-d 3 -f 2700` and calls that match nothing):
 Recordings: a 44 decodes (jt9 49, before 38) in 0.64 s; b 31 (jt9 30), all
 but one of them also decoded by jt9 or confirmed in the station logs.
 No decodes from 360 noise and scrambled-audio slots; jt9 also gave none.
+
+### Previous-period ("a7") decoding
+
+`shdigi_decoder_decode_window_a7_f32` follows WSJT-X `ft8_a7d`: after the
+normal passes, each station decoded one same-parity period earlier (passed
+as an `ShDigiA7Entry`) is demodulated at its time and frequency on the
+residual, every candidate message is scored by reliability-weighted
+distance over the five metric sets, and the closest is reported when it is
+within 100 and 1.3 times closer than the runner-up. CQ callers get "QU1RK"
+decoys. A station whose sender was already decoded within 3 Hz this period
+is skipped. The candidate list (bare calls, RRR, RR73, 73, CQ, grid, every
+report from -50 to +49 with and without R) and the per-receiver history are
+built in `src/decoder/src/PreviousPeriodDecodes.cpp`; it runs when AP
+decoding is enabled, as in WSJT-X.
+
+On 17 saved 40 m periods (K4 network audio) it adds 38 decodes (780 -> 818);
+37 also appear in K4-WSJTX's live log or in a continuous jt9 replay, and the
+other ("NE5RO K0ZIA 73" after that station's "R-17") is a plausible reply.
+No a7 decodes came from 136 noise periods each following a real 40 m period
+(about 6,000 station checks). `shdigi_ft8_replay` replays saved
+`yyMMdd_hhmmss.wav` periods in order through the same path.
+

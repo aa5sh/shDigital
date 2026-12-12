@@ -601,8 +601,9 @@ FT2 (this project's FT4 at 288 samples per symbol, 3.75 s periods with a
 samples analysed (padded to 36864), 1152-point candidate spectra every 288
 samples, downsampling by 9 (still 32 samples per symbol, 1333.3 Hz), a
 700-sample subtraction filter, and 2 Hz frequency search steps. The
-reported SNR adds 3 dB to FT4's offset for the doubled bin width; DT keeps
-the established convention (frame start / 12000 - 0.5 s). a7 uses 3.75 s
+reported SNR adds 3 dB to FT4's offset for the doubled bin width; DT is
+measured from FT2's 0.3 s transmit lead (frame start / 12000 - 0.3 s;
+FT8 and FT4 keep 0.5 s), so an on-time station reads 0.0. a7 uses 3.75 s
 periods (two back: 7.5 s). There is no reference decoder, so it was
 checked against simulated FT2 (the app's own waveform, WSJT-X's SNR
 convention) and the established FT2 path:

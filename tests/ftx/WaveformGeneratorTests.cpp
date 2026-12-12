@@ -106,13 +106,14 @@ void verifyFt2() {
     });
   };
   // Decodes report the centre frequency, 1.5 tones (62.5 Hz) above the base,
-  // and DT relative to 0.5 s, so the 0.3 s transmit lead reads as -0.2 s.
+  // and DT relative to FT2's 0.3 s transmit lead, so an on-time signal reads
+  // 0.0 s (the second starts 40 ms late).
   constexpr float centre = 1.5F * 12000.0F / 288.0F;
   require(found("CQ AA5SH EM12", 1000.0F + centre), "FT2 CQ must decode at its frequency");
   require(found("K1ABC AA5SH -07", 1812.5F + centre), "FT2 report must decode at its frequency");
   require(std::ranges::all_of(batch.messages, [](const auto& message) {
-            return std::abs(message.deltaTimeSeconds + 0.2F) < 0.05F ||
-                   std::abs(message.deltaTimeSeconds + 0.16F) < 0.05F;
+            return std::abs(message.deltaTimeSeconds) < 0.05F ||
+                   std::abs(message.deltaTimeSeconds - 0.04F) < 0.05F;
           }), "FT2 DT must reflect each signal's start");
   // The same audio is not FT4: the symbol rate differs.
   const auto ft4 = decoder.decode({.receiver = "main", .mode = shdigi::DigitalMode::ft4,

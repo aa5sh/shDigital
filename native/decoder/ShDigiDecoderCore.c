@@ -87,6 +87,13 @@ static const uint8_t k_ft4_sync_tones[16] = {
     2, 3, 1, 0,
     3, 2, 0, 1};
 
+/* DT is reported relative to the mode's nominal transmit start: 0.5 s into
+   the period for FT8 and FT4 (as WSJT-X), 0.3 s for FT2, so an on-time
+   station shows 0.0 in every mode. */
+static float shdigi_dt_reference_seconds(int32_t mode) {
+  return mode == SHDIGI_DECODER_MODE_FT2 ? 0.3f : 0.5f;
+}
+
 static int shdigi_mode_definition(
     int32_t mode,
     ShDigiModeDefinition *definition) {
@@ -6409,7 +6416,8 @@ static int32_t shdigi_decode_window_internal(
     decoded.sync_score = candidates[candidate_index].sync_score;
     decoded.drift_hz_per_second = selected_drift;
     decoded.delta_time_seconds =
-        (float)selected_start / config->sample_rate - 0.5f;
+        (float)selected_start / config->sample_rate -
+        shdigi_dt_reference_seconds(config->mode);
     decoded.estimated_snr_db = shdigi_sync_score_to_snr(
         candidates[candidate_index].sync_score);
     decoded.mean_absolute_llr = ldpc.mean_absolute_llr;
@@ -7840,6 +7848,7 @@ typedef struct ShDigiFT4Context {
   uint32_t filter;   /* subtraction filter length: 1400, 700 */
   float fs_down;     /* downsampled rate: 666.67, 1333.33 Hz */
   float df_step_hz;  /* frequency search step: 1, 2 Hz */
+  float dt_reference; /* nominal transmit start: 0.5, 0.3 s */
   ShDigiComplex *spectrum;
   ShDigiComplex *big_roots;
   ShDigiComplex *big_input;
@@ -7901,6 +7910,7 @@ static ShDigiFT4Context *shdigi_build_ft4_context(int32_t mode) {
   context->frame = SHDIGI_FT4_FRAME / factor;
   context->filter = SHDIGI_FT4_SUBTRACT_FILTER / factor;
   context->fs_down = 12000.0f / (float)context->ndown;
+  context->dt_reference = shdigi_dt_reference_seconds(mode);
   /* Frequency search steps scale with the tone spacing: 1 Hz in FT4. */
   context->df_step_hz = (float)factor;
   df = 12000.0 / context->nfft;
@@ -8478,7 +8488,8 @@ static void shdigi_ft4_a7_pass(
     const ShDigiA7Entry *entry = (const ShDigiA7Entry *)(
         (const uint8_t *)entries + entry_index * entry_stride_bytes);
     const int32_t expected_start =
-        (int32_t)lroundf((entry->delta_time_seconds + 0.5f) * context->fs_down);
+        (int32_t)lroundf((entry->delta_time_seconds + context->dt_reference) *
+                         context->fs_down);
     float metrics[3][2u * SHDIGI_FT4_NN];
     float llrs[3][174];
     uint8_t bits[91], codeword[174], best_bits[91], best_codeword[174];
@@ -8597,7 +8608,7 @@ static void shdigi_ft4_a7_pass(
     decoded.base_frequency_hz = base;
     decoded.center_frequency_hz = base + 1.5f * (12000.0f / context->nsps);
     decoded.sync_score = smax;
-    decoded.delta_time_seconds = (float)best_start / context->fs_down - 0.5f;
+    decoded.delta_time_seconds = (float)best_start / context->fs_down - context->dt_reference;
     decoded.message_type = message.message_type;
     decoded.flags = message.flags | SHDIGI_MESSAGE_REFINED_DECODED |
         SHDIGI_MESSAGE_AP_DECODED | SHDIGI_MESSAGE_A7_DECODED;
@@ -8866,7 +8877,8 @@ static int32_t shdigi_decode_window_ft4_wsjt(
             decoded.base_frequency_hz = f1;
             decoded.center_frequency_hz = f1 + 1.5f * (12000.0f / context->nsps);
             decoded.sync_score = smax;
-            decoded.delta_time_seconds = (float)best_start / context->fs_down - 0.5f;
+            decoded.delta_time_seconds =
+                (float)best_start / context->fs_down - context->dt_reference;
             decoded.estimated_snr_db = roundf(snr_db);
             decoded.mean_absolute_llr = ldpc.mean_absolute_llr;
             decoded.minimum_absolute_llr = ldpc.minimum_absolute_llr;

@@ -7812,6 +7812,10 @@ static int32_t shdigi_decode_window_internal(
 #define SHDIGI_FT4_FRAME ((SHDIGI_FT4_NN + 2u) * SHDIGI_FT4_NSPS)
 #define SHDIGI_FT4_SUBTRACT_BLOCK 8u
 #define SHDIGI_FT4_SUBTRACT_FILTER 1400u
+/* WSJT-X a1: "CQ ??? ???" a priori decoding on every FT4 candidate. */
+#ifndef SHDIGI_FT4_CQ_AP
+#define SHDIGI_FT4_CQ_AP 1
+#endif
 
 static const uint8_t shdigi_ft4_costas[4][4] = {
     {0u, 1u, 3u, 2u}, {1u, 0u, 2u, 3u}, {2u, 3u, 1u, 0u}, {3u, 2u, 0u, 1u}};
@@ -8626,6 +8630,8 @@ static int32_t shdigi_decode_window_ft4_wsjt(
   ShDigiFT4Candidate candidates[SHDIGI_FT4_MAX_CANDIDATES];
   ShDigiComplex *coarse, *fine, *frame;
   ShDigiOSDGenerator *osd_generator;
+  ShDigiApHypothesis ft4_ap[17];
+  size_t ft4_ap_count = 0u;
   float *working;
   uint32_t pass, first_pass_decodes = 0u;
   const uint32_t iterations = config->maximum_ldpc_iterations == 0u ||
@@ -8662,6 +8668,26 @@ static int32_t shdigi_decode_window_ft4_wsjt(
   }
   memcpy(working, samples,
          (sample_count < SHDIGI_FT4_NMAX ? sample_count : SHDIGI_FT4_NMAX) * sizeof(float));
+  /* The caller's hypotheses, plus CQ: call1 = "CQ" (n28 = 2), i3 = 1. */
+  {
+    size_t h;
+    ft4_ap_count = 0u;
+    for (h = 0u; h < ap_hypothesis_count && h < 16u; ++h) {
+      ft4_ap[ft4_ap_count++] = *(const ShDigiApHypothesis *)(
+          (const uint8_t *)ap_hypotheses + h * ap_hypothesis_stride_bytes);
+    }
+    if (SHDIGI_FT4_CQ_AP) {
+      ShDigiApHypothesis *cq = &ft4_ap[ft4_ap_count++];
+      uint32_t b;
+      memset(cq, 0, sizeof(*cq));
+      cq->struct_size = (uint32_t)sizeof(*cq);
+      cq->abi_version = SHDIGI_DECODER_ABI_VERSION;
+      for (b = 0u; b < 28u; ++b) cq->payload[b] = (uint8_t)((2u >> (27u - b)) & 1u);
+      cq->payload[76] = 1u;
+      for (b = 0u; b < 29u; ++b) cq->known[b] = 1u;
+      for (b = 74u; b < 77u; ++b) cq->known[b] = 1u;
+    }
+  }
   for (pass = 0u; pass < SHDIGI_FT4_PASSES && *results_written < result_capacity; ++pass) {
     const uint32_t before_pass = *results_written;
     uint32_t count, candidate;
@@ -8764,15 +8790,15 @@ static int32_t shdigi_decode_window_ft4_wsjt(
             ShDigiSignalCandidate signal;
             uint32_t ap_start = 0u;
             float ap_base = f1;
-            if (ap_hypothesis_count == 0u) break;
+            if (ft4_ap_count == 0u) break;
             memset(&signal, 0, sizeof(signal));
             signal.base_frequency_hz = f1;
             signal.center_frequency_hz = f1 + 1.5f * (12000.0f / SHDIGI_FT4_NSPS);
             signal.sync_score = smax;
             if (shdigi_decode_candidate_ap_metrics(
                     samples, sample_count, config, &signal, NULL,
-                    (const float (*)[174])llrs, 3u, ap_hypotheses,
-                    ap_hypothesis_count, ap_hypothesis_stride_bytes, 0, &ldpc,
+                    (const float (*)[174])llrs, 3u, ft4_ap,
+                    ft4_ap_count, sizeof(ft4_ap[0]), 0, &ldpc,
                     &message, codeword, &ap_start, &ap_base) != SHDIGI_DECODER_OK) {
               break;
             }

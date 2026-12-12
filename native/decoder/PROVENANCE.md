@@ -586,4 +586,12 @@ noise periods or 30 time-reversed busy periods, with or without a priori
 calls, or from 150 noise periods each following a real one (a7). A busy
 period takes about 0.15-0.2 s, single-threaded.
 
+WSJT-X's a1 ("CQ ??? ???": call1 = CQ and i3 = 1 pinned) is also tried on
+every FT4 candidate that passes the sync checks (`SHDIGI_FT4_CQ_AP`). On the
+147 real periods it adds 5 decodes (1347 -> 1352; 4 also in jt9's output,
+the fifth a CQ from a station heard calling CQ elsewhere) for about 3% more
+time, and 1 on the busy set. No decodes from 590 noise and scrambled
+periods with it on. Live against K4-WSJTX on 20 m, 39 periods before this
+change: 304 decodes to its 301.
+
 FT2 still uses the established path.

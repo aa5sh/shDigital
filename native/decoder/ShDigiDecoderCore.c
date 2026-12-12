@@ -36,6 +36,10 @@
 #define SHDIGI_MAX_SEARCH_CANDIDATES 64u
 #define SHDIGI_MAX_REFINED_CANDIDATES 32u
 #define SHDIGI_SYNC8_FALLBACK_CANDIDATES 8u
+/* Latest sync8 lag in quarter-symbol steps: 64 puts DT +2.5 s (lag 63)
+   inside the search instead of on its edge, where WSJT-X's +62 leaves it
+   half a symbol out of step. */
+#define SHDIGI_SYNC8_MAXIMUM_LAG 64
 #define SHDIGI_SYNC8_REFINEMENT_CANDIDATES 32u
 #define SHDIGI_BP_FALLBACK_CANDIDATES 8u
 #define SHDIGI_ADAPTIVE_REFINEMENT_MIN_SYNC_SCORE 0.50f
@@ -801,7 +805,7 @@ static int32_t shdigi_ft8_sync8_candidates(
     peak->frequency_index = frequency_offset;
     peak->local_lag = INT32_MIN;
     peak->wide_lag = INT32_MIN;
-    for (lag = -62; lag <= 62; ++lag) {
+    for (lag = -62; lag <= SHDIGI_SYNC8_MAXIMUM_LAG; ++lag) {
       const int32_t start_hops = lag + 12;
       const int64_t start_sample = (int64_t)start_hops * hop_samples;
       double expected_a = 0.0;
@@ -7097,11 +7101,22 @@ static int32_t shdigi_decode_window_ft8_wsjt(
   search.minimum_frequency_hz = config->minimum_frequency_hz;
   search.maximum_frequency_hz = config->maximum_frequency_hz;
   search.minimum_start_sample = config->minimum_start_sample;
-  search.maximum_start_sample = config->maximum_start_sample != 0u
-      ? config->maximum_start_sample
-      : (uint32_t)(sample_count -
-            ((size_t)definition.last_sync_symbol + 1u) *
-                definition.symbol_samples);
+  /* WSJT-X sync8 searches to DT +2.5 s whether or not the whole frame
+     fits in the window: a late station's missing tail reads as silence and
+     its first two Costas arrays still sync.  Requiring all 79 symbols
+     stopped the search at DT +1.86 s.  Keep the first two arrays and half
+     the data inside the window. */
+  if (config->maximum_start_sample != 0u) {
+    search.maximum_start_sample = config->maximum_start_sample;
+  } else {
+    const size_t keep = (size_t)43u * definition.symbol_samples;
+    const uint32_t wsjt_latest =
+        (uint32_t)(SHDIGI_SYNC8_MAXIMUM_LAG + 12) * 480u;
+    search.maximum_start_sample = sample_count > keep &&
+            sample_count - keep < wsjt_latest
+        ? (uint32_t)(sample_count - keep)
+        : wsjt_latest;
+  }
 
   coarse = (ShDigiSync8Candidate *)malloc(
       SHDIGI_WSJT_FT8_MAX_CANDIDATES * sizeof(*coarse));

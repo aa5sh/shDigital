@@ -423,6 +423,13 @@ no decode from either pipeline.
   traffic is kept. OSD decodes naming two unresolved hashed calls
   (`<...> <...>`) are also dropped; they appeared only as noise.
 - Sync8 candidates may start before the slot (negative DT, to about -2 s).
+- Late starts: the pipeline required the whole 79-symbol frame inside the
+  window, which stopped the search at DT +1.86 s (live, no decode ever
+  passed DT +1.9 while WSJT-X logged stations at +2.3 and +2.5). It now
+  searches to lag +64 (DT +2.54), keeping the first two Costas arrays and
+  half the data in the window; the missing tail reads as silence. Simulated
+  DT +2.0/+2.3/+2.5 at -10 and -16 dB decode 10/10 and 20/20, also with the
+  app's 13.5 s collection cutoff (jt9: 10/10, 10/10, 4/10 at -10 dB).
 - Candidates of a pass are decoded on up to four worker threads; results are
   built, deduplicated and subtracted in candidate order, so output does not
   depend on thread timing.

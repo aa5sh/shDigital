@@ -181,9 +181,9 @@ typedef enum ShDigiWindowDecodeOptions {
      other options then apply only to a priori decoding near the expected
      station. */
   SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE = 1u << 4,
-  /* FT4 only: WSJT-X style decoding. Spectral-peak candidates over a
+  /* FT4 and FT2: WSJT-X style decoding. Spectral-peak candidates over a
      fitted noise baseline, downsampled sync search and bit metrics, and up
-     to three subtraction passes. */
+     to three subtraction passes. FT2 uses FT4's stages at twice the rate. */
   SHDIGI_WINDOW_OPTION_WSJT_FT4_PIPELINE = 1u << 5
 } ShDigiWindowDecodeOptions;
 

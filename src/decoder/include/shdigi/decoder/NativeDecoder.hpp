@@ -67,7 +67,7 @@ struct DecodeRequest {
   std::uint32_t maximumResults{200};
   std::vector<ApHypothesis> apHypotheses;
   // Filled by AsyncDecoder from this receiver's decodes two periods earlier when
-  // previousPeriodDecoding is set (FT8 and FT4).
+  // previousPeriodDecoding is set (FT8, FT4 and FT2).
   bool previousPeriodDecoding{false};
   std::vector<PreviousPeriodStation> previousPeriod;
 };

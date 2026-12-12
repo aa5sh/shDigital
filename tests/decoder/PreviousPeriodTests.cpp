@@ -50,7 +50,8 @@ int main() {
           "unsupported messages must give no stations");
 
   // History: stations come from the same receiver one same-parity period
-  // earlier: 30 s in FT8, 15 s in FT4, and only from the same mode.
+  // earlier: 30 s in FT8, 15 s in FT4, 7.5 s in FT2, and only from the same
+  // mode.
   shdigi::PreviousPeriodDecodes history;
   constexpr std::int64_t t0 = 900'000'000'000LL;
   history.record({.receiver = "main", .slotStartEpochNanoseconds = t0,
@@ -73,6 +74,13 @@ int main() {
           "the other FT4 parity must not");
   require(history.stationsBefore("main", shdigi::DigitalMode::ft8, t0 + 90'000'000'000LL).empty(),
           "an FT4 period must not supply FT8 stations");
+  history.record({.receiver = "main", .slotStartEpochNanoseconds = t0 + 120'000'000'000LL,
+                  .mode = shdigi::DigitalMode::ft2,
+                  .messages = {decode("W4SFX N8BTR EN55")}});
+  require(history.stationsBefore("main", shdigi::DigitalMode::ft2, t0 + 127'500'000'000LL).size() == 1,
+          "the FT2 period 7.5 s earlier must supply stations");
+  require(history.stationsBefore("main", shdigi::DigitalMode::ft2, t0 + 123'750'000'000LL).empty(),
+          "the other FT2 parity must not");
 
   // Noise: expected messages must not be found where nobody transmits.
   std::mt19937 random(7);

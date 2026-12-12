@@ -14,10 +14,11 @@
 namespace shdigi {
 namespace {
 
-// FT8 and FT4 (whose a7 works the same way, on 7.5 s periods).
+// FT8, FT4 and FT2 (whose a7 works the same way, on 7.5 and 3.75 s periods).
 std::int64_t periodNanoseconds(const DigitalMode mode) {
   return mode == DigitalMode::ft8   ? 15'000'000'000
          : mode == DigitalMode::ft4 ? 7'500'000'000
+         : mode == DigitalMode::ft2 ? 3'750'000'000
                                     : 0;
 }
 constexpr std::size_t kMaximumStations = 200;  // WSJT-X MAXDEC

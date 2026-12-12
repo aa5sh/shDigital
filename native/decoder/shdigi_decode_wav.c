@@ -117,7 +117,9 @@ static int decode_pcm16_wav(
 }
 
 static const char *mode_name(int32_t mode) {
-  return mode == SHDIGI_DECODER_MODE_FT4 ? "FT4" : "FT8";
+  return mode == SHDIGI_DECODER_MODE_FT4   ? "FT4"
+         : mode == SHDIGI_DECODER_MODE_FT2 ? "FT2"
+                                           : "FT8";
 }
 
 static const char *hypothesis_name(uint32_t hypothesis) {
@@ -359,6 +361,8 @@ int main(int argc, char **argv) {
   for (index = 1u; index < (uint32_t)argc; ++index) {
     if (strcmp(argv[index], "--ft4") == 0) {
       mode = SHDIGI_DECODER_MODE_FT4;
+    } else if (strcmp(argv[index], "--ft2") == 0) {
+      mode = SHDIGI_DECODER_MODE_FT2;
     } else if (strcmp(argv[index], "--ft8") == 0) {
       mode = SHDIGI_DECODER_MODE_FT8;
     } else if (strcmp(argv[index], "--minimum-frequency") == 0 &&
@@ -437,7 +441,7 @@ int main(int argc, char **argv) {
       (wsjt_ft8_residual_passes && disable_wsjt_ft8_residual_passes)) {
     fprintf(
         stderr,
-        "Usage: %s [--ft4|--ft8] [--minimum-frequency Hz] "
+        "Usage: %s [--ft4|--ft2|--ft8] [--minimum-frequency Hz] "
         "[--maximum-frequency Hz] [--minimum-sync-score 0..1] "
         "[--maximum-candidates 1..64] [--list-candidates] "
         "[--list-soft-tones] [--diagnose-candidates] "

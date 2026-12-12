@@ -594,4 +594,28 @@ time, and 1 on the busy set. No decodes from 590 noise and scrambled
 periods with it on. Live against K4-WSJTX on 20 m, 39 periods before this
 change: 304 decodes to its 301.
 
-FT2 still uses the established path.
+### FT2
+
+FT2 (this project's FT4 at 288 samples per symbol, 3.75 s periods with a
+0.3 s lead) uses the same pipeline with every FT4 length halved: 36288
+samples analysed (padded to 36864), 1152-point candidate spectra every 288
+samples, downsampling by 9 (still 32 samples per symbol, 1333.3 Hz), a
+700-sample subtraction filter, and 2 Hz frequency search steps. The
+reported SNR adds 3 dB to FT4's offset for the doubled bin width; DT keeps
+the established convention (frame start / 12000 - 0.5 s). a7 uses 3.75 s
+periods (two back: 7.5 s). There is no reference decoder, so it was
+checked against simulated FT2 (the app's own waveform, WSJT-X's SNR
+convention) and the established FT2 path:
+
+| Test | Old FT2 path | New |
+|---|---|---|
+| One signal, 100 files each, -12/-13/-14/-15/-16 dB | 30/5/0/0/0 | 100/100/77/32/4 |
+| 30 busy periods, 750 signals | 230 (1 false) | 420 (none) |
+| Time for those 30 periods | 10.7 s | 2.5 s |
+| a7: -17 dB "RR73" after a -10 dB call, 50 pairs | - | 43 (0 without a7) |
+
+The 50% point moves from about -11.5 to -14.5 dB, 3 dB above FT4's as the
+doubled bandwidth predicts. AP for our call at -16 dB: 4 -> 10 of 100. No
+decodes from 200 simulated noise periods, 30 time-reversed busy periods or
+360 other noise periods (with a priori calls), nor from 50 noise periods
+each following a real call (a7).

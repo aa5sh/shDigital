@@ -3,9 +3,10 @@
 // 12 kHz 16-bit mono) through the app's decoder in time order, with the
 // previous-period ("a7") history the live app keeps.
 //
-//   shdigi_ft8_replay [--ft4] [--no-a7] [--ap-cq] [--ap-call CALL] FILE.wav...
+//   shdigi_ft8_replay [--ft4|--ft2] [--no-a7] [--ap-cq] [--ap-call CALL] FILE.wav...
 //
-// --ft4 replays FT4 periods (7.5 s; a7 looks two periods back, 15 s).
+// --ft4 replays FT4 periods (7.5 s; a7 looks two periods back, 15 s),
+// --ft2 FT2 periods (3.75 s).
 // --ap-call adds the app's whole-band "calls to CALL" hypothesis.
 //
 // Prints one line per decode: period, SNR, DT, base Hz, message, and "a7"
@@ -71,12 +72,13 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[index], "--no-a7") == 0) a7 = false;
     else if (std::strcmp(argv[index], "--ap-cq") == 0) cq = true;
     else if (std::strcmp(argv[index], "--ft4") == 0) mode = shdigi::DigitalMode::ft4;
+    else if (std::strcmp(argv[index], "--ft2") == 0) mode = shdigi::DigitalMode::ft2;
     else if (std::strcmp(argv[index], "--ap-call") == 0 && index + 1 < argc) apCall = argv[++index];
     else files.emplace_back(argv[index]);
   }
   if (files.empty()) {
     std::fprintf(stderr,
-                 "usage: shdigi_ft8_replay [--ft4] [--no-a7] [--ap-cq] [--ap-call CALL] "
+                 "usage: shdigi_ft8_replay [--ft4|--ft2] [--no-a7] [--ap-cq] [--ap-call CALL] "
                  "FILE.wav...\n");
     return 2;
   }
@@ -93,6 +95,8 @@ int main(int argc, char** argv) {
                                   .mode = mode,
                                   .samples = readWav(path, mode == shdigi::DigitalMode::ft4
                                                                ? 90'000
+                                                           : mode == shdigi::DigitalMode::ft2
+                                                               ? 45'000
                                                                : 180'000)};
     if (cq)
       request.apHypotheses.push_back(shdigi::makeApHypothesis(

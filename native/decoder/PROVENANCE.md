@@ -469,3 +469,30 @@ No a7 decodes came from 136 noise periods each following a real 40 m period
 (about 6,000 station checks). `shdigi_ft8_replay` replays saved
 `yyMMdd_hhmmss.wav` periods in order through the same path.
 
+
+### RR73 sent as irpt 3, low reports, and refined subtraction
+
+Replaying 133 saved 40 m periods (K4 network audio) through
+`shdigi_ft8_replay` and stock `jt9 -d 3` found three causes of misses:
+
+- WSJT-X's packer sends RR73 as the grid square RR73 (exchange 32373), but
+  its unpacker also reads irpt 3 (32403), which other FT8 programs send.
+  The unpacker rejected 32403, so strong stations ending a QSO that way
+  were dropped. It now reads 32403 as RR73 and 32401 as bare calls, as
+  `unpk77` does.
+- Reports from -50 to -31 dB are sent as irpt 86..105 (`isnr > 50` wraps
+  by 101); they unpacked as +51..+70.
+- Subtraction used the decoder's time (5 ms steps) and frequency (0.5 Hz
+  steps), close enough to decode but leaving enough of a strong signal to
+  bury a weaker one a few hertz away. Following WSJT-X `subtractft8` with
+  `lrefinedt`, each decode above -12 dB is now trial-cancelled 30 samples
+  early and late and 0.25 Hz low and high, a parabola is fitted to the
+  remaining energy each way (`peakup`), and the signal is cancelled at the
+  minimum. A trial is scored from the cancellation's block averages
+  without changing the samples.
+
+On the 133 periods, decodes went from 7229 to 7692 against jt9's 8096
+(89.3% to 95.0%); misses at -8 dB or stronger fell from 267 to 133. Busy
+40 m periods take about 0.2 s longer (0.73 to 0.95 s on an 8-core Mac),
+mostly from decoding the stations the better subtraction uncovers. No
+decodes from 360 noise and scrambled-audio periods.

@@ -4208,10 +4208,18 @@ static int shdigi_unpack_exchange15(
         acknowledged ? "R %s" : "%s",
         value);
     result->flags |= SHDIGI_MESSAGE_HAS_GRID;
-  } else if (encoded == 32400u) {
+  } else if (encoded == 32400u || encoded == 32401u) {
+    /* 32401 is WSJT-X's bare "call1 call2" (irpt 1). */
     if (acknowledged) {
       return 0;
     }
+  } else if (encoded == 32403u) {
+    /* WSJT-X sends RR73 as the grid square (32373), but its unpacker also
+       reads irpt 3, which other FT8 programs send. */
+    if (acknowledged) {
+      return 0;
+    }
+    snprintf(result->exchange, sizeof(result->exchange), "RR73");
   } else if (encoded == 32402u) {
     if (acknowledged) {
       return 0;
@@ -4222,8 +4230,12 @@ static int shdigi_unpack_exchange15(
       return 0;
     }
     snprintf(result->exchange, sizeof(result->exchange), "73");
-  } else if (encoded >= 32405u && encoded <= 32534u) {
-    const int32_t report = (int32_t)(encoded - 32405u) - 30;
+  } else if (encoded >= 32405u && encoded <= 32505u) {
+    /* WSJT-X: isnr = irpt - 35, and -50..-31 are sent as +51..+70. */
+    int32_t report = (int32_t)(encoded - 32400u) - 35;
+    if (report > 50) {
+      report -= 101;
+    }
     result->report_db = report;
     result->flags |= SHDIGI_MESSAGE_HAS_REPORT;
     if (report >= 0) {
@@ -6684,13 +6696,18 @@ static void shdigi_generate_ft8_reference_fast(
    few hertz, so block means 40 samples wide (300 Hz rate) and a 101-tap
    decimated filter, linearly interpolated back, match the full-rate FFT
    convolution closely at a small fraction of its cost. */
-static void shdigi_cancel_decoded_ft8_signal_fast(
+/* Cancels the signal whose reference waveform is in context->reference,
+   shifted by frequency_offset_hz.  With apply == 0 the samples are left
+   alone and an estimate of the change in their energy the cancellation
+   would make is returned, so a time or frequency offset can be tried
+   cheaply. */
+static double shdigi_ft8_fast_subtraction_core(
     ShDigiFT8SubtractionContext *context,
     float *samples,
     size_t sample_count,
     int32_t frame_start_sample,
-    float base_frequency_hz,
-    const uint8_t codeword[174]) {
+    float frequency_offset_hz,
+    int apply) {
   const uint32_t decimation = SHDIGI_FAST_SUBTRACTION_DECIMATION;
   const uint32_t blocks = SHDIGI_FAST_SUBTRACTION_BLOCKS;
   const int32_t half_taps = (int32_t)SHDIGI_FAST_SUBTRACTION_HALF_TAPS;
@@ -6702,8 +6719,14 @@ static void shdigi_cancel_decoded_ft8_signal_fast(
   uint32_t block;
   uint32_t index;
   int32_t tap;
+  double energy_change = 0.0;
+  const double rotation_step =
+      2.0 * M_PI * frequency_offset_hz / SHDIGI_REQUIRED_SAMPLE_RATE;
+  const int rotate = frequency_offset_hz != 0.0f;
+  const float step_real = (float)cos(rotation_step);
+  const float step_imaginary = (float)sin(rotation_step);
+  ShDigiComplex rotation = {1.0f, 0.0f};
 
-  shdigi_generate_ft8_reference_fast(context, codeword, base_frequency_hz);
   for (tap = -half_taps; tap <= half_taps; ++tap) {
     const double cosine = cos(M_PI * tap * (double)decimation /
                               SHDIGI_FT8_SUBTRACTION_FILTER_SAMPLES);
@@ -6716,13 +6739,27 @@ static void shdigi_cancel_decoded_ft8_signal_fast(
   for (block = 0u; block < blocks; ++block) {
     double real = 0.0;
     double imaginary = 0.0;
+    if (rotate) {
+      rotation.real = (float)cos(rotation_step * block * decimation);
+      rotation.imaginary = (float)sin(rotation_step * block * decimation);
+    }
     for (index = block * decimation; index < (block + 1u) * decimation;
          ++index) {
       const int64_t sample_index = (int64_t)frame_start_sample + index;
+      const ShDigiComplex reference = rotate
+          ? shdigi_complex_multiply(context->reference[index], rotation)
+          : context->reference[index];
       if (sample_index >= 0 && sample_index < (int64_t)sample_count) {
         const float value = samples[sample_index];
-        real += value * context->reference[index].real;
-        imaginary -= value * context->reference[index].imaginary;
+        real += value * reference.real;
+        imaginary -= value * reference.imaginary;
+      }
+      if (rotate) {
+        const float next_real = rotation.real * step_real -
+            rotation.imaginary * step_imaginary;
+        rotation.imaginary = rotation.real * step_imaginary +
+            rotation.imaginary * step_real;
+        rotation.real = next_real;
       }
     }
     block_mean[block].real = (float)(real / decimation);
@@ -6741,8 +6778,35 @@ static void shdigi_cancel_decoded_ft8_signal_fast(
     filtered[block].real = real;
     filtered[block].imaginary = imaginary;
   }
+  if (!apply) {
+    /* Within a block the amplitude a is nearly constant and |reference| is
+       1, so cancelling changes the energy by about
+       D (2|a|^2 - 4 Re(a conj(mean))), mean being the block's average of
+       x conj(reference). */
+    for (block = 0u; block < blocks; ++block) {
+      const double a_real = filtered[block].real;
+      const double a_imaginary = filtered[block].imaginary;
+      energy_change += (double)decimation *
+          (2.0 * (a_real * a_real + a_imaginary * a_imaginary) -
+           4.0 * (a_real * block_mean[block].real +
+                  a_imaginary * block_mean[block].imaginary));
+    }
+    return energy_change;
+  }
   for (index = 0u; index < SHDIGI_FT8_FRAME_SAMPLES; ++index) {
     const int64_t sample_index = (int64_t)frame_start_sample + index;
+    if (rotate) {
+      if (index % decimation == 0u) {
+        rotation.real = (float)cos(rotation_step * index);
+        rotation.imaginary = (float)sin(rotation_step * index);
+      } else {
+        const float next_real = rotation.real * step_real -
+            rotation.imaginary * step_imaginary;
+        rotation.imaginary = rotation.real * step_imaginary +
+            rotation.imaginary * step_real;
+        rotation.real = next_real;
+      }
+    }
     const float position =
         ((float)index - 0.5f * (float)(decimation - 1u)) / decimation;
     int32_t left = (int32_t)floorf(position);
@@ -6770,11 +6834,27 @@ static void shdigi_cancel_decoded_ft8_signal_fast(
       amplitude.imaginary *= context->end_correction[edge];
     }
     if (sample_index >= 0 && sample_index < (int64_t)sample_count) {
-      reconstructed = shdigi_complex_multiply(
-          amplitude, context->reference[index]);
+      ShDigiComplex reference = context->reference[index];
+      if (rotate) {
+        reference = shdigi_complex_multiply(reference, rotation);
+      }
+      reconstructed = shdigi_complex_multiply(amplitude, reference);
       samples[sample_index] -= 2.0f * reconstructed.real;
     }
   }
+  return energy_change;
+}
+
+static void shdigi_cancel_decoded_ft8_signal_fast(
+    ShDigiFT8SubtractionContext *context,
+    float *samples,
+    size_t sample_count,
+    int32_t frame_start_sample,
+    float base_frequency_hz,
+    const uint8_t codeword[174]) {
+  shdigi_generate_ft8_reference_fast(context, codeword, base_frequency_hz);
+  (void)shdigi_ft8_fast_subtraction_core(
+      context, samples, sample_count, frame_start_sample, 0.0f, 1);
 }
 
 static int shdigi_compare_float_ascending(const void *left, const void *right) {
@@ -7064,6 +7144,72 @@ static int32_t shdigi_run_ft8_attempts(ShDigiFT8Attempts *attempts) {
 
 /* WSJT-X ft8_a7d acceptance: the closest candidate must be within this
    reliability-weighted distance and this much closer than the runner-up. */
+/* WSJT-X subtractft8 with lrefinedt: the decoder's time (5 ms steps) and
+   frequency (0.5 Hz steps) are close enough to decode but not to cancel a
+   strong signal, whose leftover buries weaker stations beside it.  Try the
+   cancellation 30 samples early and late, then 0.25 Hz low and high, fit a
+   parabola to the remaining energy each way (WSJT-X peakup), and cancel at
+   the minimum.  Weak stations, whose leftover is below the noise, are
+   cancelled as decoded. */
+#ifndef SHDIGI_SUBTRACTION_REFINE_MINIMUM_SNR_DB
+#define SHDIGI_SUBTRACTION_REFINE_MINIMUM_SNR_DB (-12.0f)
+#endif
+
+static float shdigi_parabolic_minimum(double low, double centre, double high) {
+  const double curvature = low - 2.0 * centre + high;
+  double offset;
+  if (curvature <= 0.0) {
+    return low < centre && low <= high ? -1.0f : (high < centre ? 1.0f : 0.0f);
+  }
+  offset = 0.5 * (low - high) / curvature;
+  if (offset < -1.0) {
+    offset = -1.0;
+  } else if (offset > 1.0) {
+    offset = 1.0;
+  }
+  return (float)offset;
+}
+
+static void shdigi_cancel_decoded_ft8_signal_refined(
+    ShDigiFT8SubtractionContext *context,
+    float *samples,
+    size_t sample_count,
+    int32_t frame_start_sample,
+    float base_frequency_hz,
+    const uint8_t codeword[174],
+    double noise_variance) {
+  const int32_t time_step = 30;
+  const float frequency_step = 0.25f;
+  double low, centre, high;
+  int32_t start = frame_start_sample;
+  float offset = 0.0f;
+
+  shdigi_generate_ft8_reference_fast(context, codeword, base_frequency_hz);
+  centre = shdigi_ft8_fast_subtraction_core(
+      context, samples, sample_count, start, 0.0f, 0);
+  if (shdigi_ft8_snr_from_subtraction(
+          -centre, shdigi_frame_samples_present(sample_count, start),
+          noise_variance) >= SHDIGI_SUBTRACTION_REFINE_MINIMUM_SNR_DB) {
+    low = shdigi_ft8_fast_subtraction_core(
+        context, samples, sample_count, start - time_step, 0.0f, 0);
+    high = shdigi_ft8_fast_subtraction_core(
+        context, samples, sample_count, start + time_step, 0.0f, 0);
+    start += (int32_t)lroundf(
+        (float)time_step * shdigi_parabolic_minimum(low, centre, high));
+    if (start != frame_start_sample) {
+      centre = shdigi_ft8_fast_subtraction_core(
+          context, samples, sample_count, start, 0.0f, 0);
+    }
+    low = shdigi_ft8_fast_subtraction_core(
+        context, samples, sample_count, start, -frequency_step, 0);
+    high = shdigi_ft8_fast_subtraction_core(
+        context, samples, sample_count, start, frequency_step, 0);
+    offset = frequency_step * shdigi_parabolic_minimum(low, centre, high);
+  }
+  (void)shdigi_ft8_fast_subtraction_core(
+      context, samples, sample_count, start, offset, 1);
+}
+
 #define SHDIGI_A7_MAXIMUM_DISTANCE 100.0f
 #define SHDIGI_A7_MINIMUM_RATIO 1.3f
 
@@ -7485,9 +7631,10 @@ static int32_t shdigi_decode_window_ft8_wsjt(
       {
         const double before =
             shdigi_frame_energy(working, sample_count, attempt->start);
-        shdigi_cancel_decoded_ft8_signal_fast(
+        shdigi_cancel_decoded_ft8_signal_refined(
             &subtraction_context, working, sample_count,
-            attempt->start, attempt->base, attempt->codeword);
+            attempt->start, attempt->base, attempt->codeword,
+            noise_variance);
         decoded.estimated_snr_db = shdigi_ft8_snr_from_subtraction(
             before -
                 shdigi_frame_energy(working, sample_count, attempt->start),

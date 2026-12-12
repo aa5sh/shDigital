@@ -231,6 +231,12 @@ add_executable(shdigi_hound_tests core/HoundTests.cpp)
 target_link_libraries(shdigi_hound_tests PRIVATE shdigi_core)
 add_test(NAME shdigi_hound_tests COMMAND shdigi_hound_tests)
 if(TARGET shdigi_decoder)
+  add_executable(shdigi_standard_exchange_unpack_tests
+    decoder/StandardExchangeUnpackTests.cpp)
+  target_link_libraries(shdigi_standard_exchange_unpack_tests PRIVATE
+    shdigi_ftx ShDigiDecoderCore)
+  add_test(NAME shdigi_standard_exchange_unpack_tests
+    COMMAND shdigi_standard_exchange_unpack_tests)
   add_executable(shdigi_hound_codec_tests decoder/HoundCodecTests.cpp)
   target_link_libraries(shdigi_hound_codec_tests PRIVATE shdigi_decoder shdigi_ftx ShDigiDecoderCore)
   add_test(NAME shdigi_hound_codec_tests COMMAND shdigi_hound_codec_tests)

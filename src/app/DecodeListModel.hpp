@@ -33,6 +33,9 @@ class DecodeListModel final : public QAbstractListModel {
     NewCallRole,
     NewDxccRole,
     AvailableRole,
+    // What the "unworked only" filter keeps: available stations, our own
+    // transmissions, and anything sent to us.
+    ListedWhenFilteredRole,
     SourceRowRole,
     CountryRole,
     NewGridRole,
@@ -68,6 +71,7 @@ class DecodeListModel final : public QAbstractListModel {
   void setNewGridLookup(std::function<bool(const QString& grid, const QString& band, shdigi::DigitalMode)> lookup);
   void setLotwLookup(std::function<bool(const QString& call)> lookup);
   void setHomeGrid(const QString& grid);
+  void setStationCall(const QString& call);
   void refreshLotw();
   void refreshWorked();
   QAbstractItemModel* viewModel() { return &viewModel_; }
@@ -115,4 +119,5 @@ class DecodeListModel final : public QAbstractListModel {
   std::function<bool(const QString&, const QString&, shdigi::DigitalMode)> newGridLookup_;
   std::function<bool(const QString&)> lotwLookup_;
   QString homeGrid_;
+  std::string stationCall_;
 };

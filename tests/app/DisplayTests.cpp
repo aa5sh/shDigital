@@ -604,8 +604,17 @@ class DisplayTests : public QObject {
     model.append(batch, "20m");
     QCOMPARE(model.rowCount(), 4);
     QVERIFY(!model.data(model.index(3), DecodeListModel::TransmittedRole).toBool());
+    // Hiding worked/unavailable stations keeps our own transmissions.
     model.setUnworkedOnly(true);
-    QCOMPARE(model.viewModel()->rowCount(), 3);
+    QCOMPARE(model.viewModel()->rowCount(), 4);
+    // ...and anyone calling us, which is neither a CQ nor a sign-off.
+    batch.slotStartEpochNanoseconds = 45'000'000'000;
+    batch.messages = {{.text = "AA5SH K1ABC -07", .call1 = "AA5SH", .call2 = "K1ABC", .frequencyHz = 1200},
+                      {.text = "W1XYZ K2ABC -10", .call1 = "W1XYZ", .call2 = "K2ABC", .frequencyHz = 800}};
+    model.append(batch, "20m");
+    QCOMPARE(model.viewModel()->rowCount(), 4);
+    model.setStationCall("aa5sh");
+    QCOMPARE(model.viewModel()->rowCount(), 5);
   }
   void ic705Calibration_data() {
     QTest::addColumn<int>("ending");

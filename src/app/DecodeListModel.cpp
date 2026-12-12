@@ -10,7 +10,7 @@
 
 DecodeListModel::DecodeListModel(QObject* parent) : QAbstractListModel(parent) {
   viewModel_.setSourceModel(this);
-  viewModel_.setFilterRole(AvailableRole);
+  viewModel_.setFilterRole(ListedWhenFilteredRole);
 }
 
 int DecodeListModel::rowCount(const QModelIndex& parent) const {
@@ -49,6 +49,9 @@ QVariant DecodeListModel::data(const QModelIndex& index, const int role) const {
       return !message.call2.empty() && message.call2.find("...") == std::string::npos && !row.band.isEmpty() && !row.worked.today &&
           (text.startsWith(QStringLiteral("CQ ")) || endings.match(text).hasMatch());
     }
+    case ListedWhenFilteredRole:
+      return row.transmitted || (!stationCall_.empty() && message.call1 == stationCall_) ||
+          data(index, AvailableRole).toBool();
     case NewGridRole: return row.worked.newGrid;
     case BandRole: return row.band;
     case ResolvedGridRole: return row.grid;
@@ -217,7 +220,7 @@ void DecodeListModel::setWorkedLookup(std::function<WorkedStatus(const QString&,
 
 void DecodeListModel::refreshWorked() {
   for (auto& row : rows_) row.worked = workedFor(row);
-  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {WorkedTodayRole, NewCallRole, NewDxccRole, NewGridRole, AvailableRole, SourceRowRole});
+  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {WorkedTodayRole, NewCallRole, NewDxccRole, NewGridRole, AvailableRole, ListedWhenFilteredRole, SourceRowRole});
 }
 
 void DecodeListModel::setGridResolver(std::function<QString(const QString&, const QString&)> resolver) {
@@ -242,6 +245,13 @@ void DecodeListModel::setHomeGrid(const QString& grid) {
   if (grid == homeGrid_) return;
   homeGrid_ = grid;
   if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {DistanceKmRole, BearingRole});
+}
+
+void DecodeListModel::setStationCall(const QString& call) {
+  const auto normalized = call.trimmed().toUpper().toStdString();
+  if (stationCall_ == normalized) return;
+  stationCall_ = normalized;
+  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {ListedWhenFilteredRole});
 }
 
 void DecodeListModel::setUnworkedOnly(bool enabled) {

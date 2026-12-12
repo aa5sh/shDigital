@@ -223,6 +223,8 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   });
   mainDecodes_.setHomeGrid(stationGrid_);
   subDecodes_.setHomeGrid(stationGrid_);
+  mainDecodes_.setStationCall(stationCallsign_);
+  subDecodes_.setStationCall(stationCallsign_);
   configurePskReporter();
   wsjtUdp_.configure(wsjtUdpEnabled_, wsjtUdpHost_,
                      static_cast<quint16>(wsjtUdpPort_));
@@ -2037,6 +2039,8 @@ void AppController::setStationIdentity(const QString& callsign,
   settings.setValue(QStringLiteral("station/grid"), stationGrid_);
   mainDecodes_.setHomeGrid(stationGrid_);
   subDecodes_.setHomeGrid(stationGrid_);
+  mainDecodes_.setStationCall(stationCallsign_);
+  subDecodes_.setStationCall(stationCallsign_);
   configurePskReporter();
   configureDxCluster();
   emit stationIdentityChanged();

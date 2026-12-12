@@ -2095,10 +2095,11 @@ static int test_noisy_waveform_through_crc(void) {
   passed &= expect(status == SHDIGI_DECODER_OK, "create live-window decoder defaults");
   passed &= expect(
       window_config.options ==
-          (SHDIGI_WINDOW_OPTION_WSJT_FT8_SUBTRACTION |
+          (SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE |
+           SHDIGI_WINDOW_OPTION_WSJT_FT8_SUBTRACTION |
            SHDIGI_WINDOW_OPTION_WSJT_FT8_RESIDUAL_PASSES |
            SHDIGI_WINDOW_OPTION_BP_CANDIDATE_FALLBACK),
-      "enable measured WSJT-X FT8 residual and BP fallback decoding by default");
+      "enable the WSJT-X style FT8 pipeline by default");
   window_config.minimum_frequency_hz = 1000.0f;
   window_config.maximum_frequency_hz = 1250.0f;
   window_config.maximum_start_sample = 12000u;

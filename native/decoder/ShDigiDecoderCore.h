@@ -172,7 +172,12 @@ typedef enum ShDigiWindowDecodeOptions {
   /* Re-runs sync8 with squared metrics on isolated subtractft8 residuals. */
   SHDIGI_WINDOW_OPTION_WSJT_FT8_RESIDUAL_PASSES = 1u << 2,
   /* Tries eight lower-ranked FT8 candidates using belief propagation only. */
-  SHDIGI_WINDOW_OPTION_BP_CANDIDATE_FALLBACK = 1u << 3
+  SHDIGI_WINDOW_OPTION_BP_CANDIDATE_FALLBACK = 1u << 3,
+  /* FT8 only: WSJT-X style decoding. sync8 candidates over the passband,
+     downsampled demodulation of each, and three subtraction passes. The
+     other options then apply only to a priori decoding near the expected
+     station. */
+  SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE = 1u << 4
 } ShDigiWindowDecodeOptions;
 
 /*

@@ -334,6 +334,7 @@ int main(int argc, char **argv) {
   float maximum_frequency_hz = 3000.0f;
   float minimum_sync_score = -1.0f;
   uint32_t maximum_candidates = 64u;
+  int wsjt_ft8_pipeline = -1;
   int list_candidates = 0;
   int list_soft_tones = 0;
   int diagnose_candidate_attempts = 0;
@@ -418,6 +419,10 @@ int main(int argc, char **argv) {
       disable_wsjt_ft8_residual_passes = 1;
     } else if (strcmp(argv[index], "--legacy-ft8-subtraction") == 0) {
       legacy_ft8_subtraction = 1;
+    } else if (strcmp(argv[index], "--wsjtx-ft8-pipeline") == 0) {
+      wsjt_ft8_pipeline = 1;
+    } else if (strcmp(argv[index], "--legacy-ft8-pipeline") == 0) {
+      wsjt_ft8_pipeline = 0;
     } else if (path == NULL) {
       path = argv[index];
     } else {
@@ -441,7 +446,8 @@ int main(int argc, char **argv) {
         "[--wsjtx-ft8-subtraction] "
         "[--wsjtx-ft8-residual-passes] "
         "[--no-wsjtx-ft8-residual-passes] "
-        "[--legacy-ft8-subtraction] file.wav\n",
+        "[--legacy-ft8-subtraction] "
+        "[--wsjtx-ft8-pipeline | --legacy-ft8-pipeline] file.wav\n",
         argv[0]);
     return 2;
   }
@@ -556,6 +562,11 @@ int main(int argc, char **argv) {
     }
     if (wsjt_ft8_residual_passes) {
       config.options |= SHDIGI_WINDOW_OPTION_WSJT_FT8_RESIDUAL_PASSES;
+    }
+    if (wsjt_ft8_pipeline == 1) {
+      config.options |= SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE;
+    } else if (wsjt_ft8_pipeline == 0) {
+      config.options &= ~SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE;
     }
     if (disable_wsjt_ft8_residual_passes) {
       config.options &= ~SHDIGI_WINDOW_OPTION_WSJT_FT8_RESIDUAL_PASSES;

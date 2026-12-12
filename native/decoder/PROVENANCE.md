@@ -378,3 +378,32 @@ about a fifth of the weakest genuine matches so that a repeated report cannot
 be taken for a closing message. At 44, FT8 RR73 decoded 19/20 at -21 dB,
 16/20 at -22 dB and 4/20 at -23 dB, against 2/20, 0/20 and 0/20 for regular
 decoding.
+
+## WSJT-X style FT8 window pipeline
+
+`SHDIGI_WINDOW_OPTION_WSJT_FT8_PIPELINE`, now on by default for FT8, follows
+the structure of WSJT-X `ft8_decode`: the existing `sync8` port supplies up to
+600 candidates over the whole passband, each goes through the existing
+ft8b-style downsampled demodulation, belief propagation and ordered
+statistics, and every decode is subtracted before the next of three passes
+searches the residual. The earlier path tried only its 16 strongest Goertzel
+candidates, plus a few fallbacks, so stations overlapping a stronger decoded
+signal were rarely reached. A priori decoding is applied to every failed
+first-pass candidate within a partner hypothesis's frequency range and to the
+32 strongest failed candidates for whole-passband hypotheses; the established
+path still adds its narrow-band peak search around the partner.
+
+Subtraction keeps subtractft8's reference waveform and 4001-sample cos^2
+low-pass, but builds the reference by complex rotation and applies the filter
+to 40-sample block means with linear interpolation back to the full rate,
+instead of a 180,000-point FFT round trip per signal. SNR is the energy the
+subtraction removes over the frame against a noise floor taken from the 10th
+percentile of the window's spectrum, in a 2500 Hz reference bandwidth, plus a
+2 dB calibration.
+
+Measured on two recorded K4 windows against WSJT-X 3.2 `jt9 -d 3`: 38 of 49
+and 28 of 30 jt9 messages (previously 29 and 22 in the app's configuration),
+plus one genuine overlapping station jt9 did not report; SNR within 1.8 dB RMS
+of jt9; decode time 0.8 to 1.5 s instead of 3.3 s on an Apple silicon Mac. 40
+white-noise windows and 20 time-reversed or shifted busy-band windows produced
+no decode from either pipeline.

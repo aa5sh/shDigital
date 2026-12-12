@@ -3,13 +3,14 @@
 // 12 kHz 16-bit mono) through the app's decoder in time order, with the
 // previous-period ("a7") history the live app keeps.
 //
-//   shdigi_ft8_replay [--no-a7] FILE.wav...
+//   shdigi_ft8_replay [--no-a7] [--ap-cq] FILE.wav...
 //
 // Prints one line per decode: period, SNR, DT, base Hz, message, and "a7"
 // for previous-period decodes.
 
 #include "shdigi/decoder/NativeDecoder.hpp"
 #include "shdigi/decoder/PreviousPeriodDecodes.hpp"
+#include "shdigi/ftx/MessageEncoder.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -59,13 +60,15 @@ std::int64_t slotNanoseconds(const std::string& stem) {
 
 int main(int argc, char** argv) {
   bool a7 = true;
+  bool cq = false;
   std::vector<std::string> files;
   for (int index = 1; index < argc; ++index) {
     if (std::strcmp(argv[index], "--no-a7") == 0) a7 = false;
+    else if (std::strcmp(argv[index], "--ap-cq") == 0) cq = true;
     else files.emplace_back(argv[index]);
   }
   if (files.empty()) {
-    std::fprintf(stderr, "usage: shdigi_ft8_replay [--no-a7] FILE.wav...\n");
+    std::fprintf(stderr, "usage: shdigi_ft8_replay [--no-a7] [--ap-cq] FILE.wav...\n");
     return 2;
   }
   std::sort(files.begin(), files.end(), [](const auto& left, const auto& right) {
@@ -80,6 +83,10 @@ int main(int argc, char** argv) {
                                   .slotStartEpochNanoseconds = slotNanoseconds(stem),
                                   .mode = shdigi::DigitalMode::ft8,
                                   .samples = readWav(path)};
+    if (cq)
+      request.apHypotheses.push_back(shdigi::makeApHypothesis(
+          shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8, "CQ K1ABC FN42").payload,
+          shdigi::ApFields::call1));
     if (a7)
       request.previousPeriod = history.stationsBefore(request.receiver, request.mode,
                                                       request.slotStartEpochNanoseconds);

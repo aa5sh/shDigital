@@ -40,6 +40,7 @@
    inside the search instead of on its edge, where WSJT-X's +62 leaves it
    half a symbol out of step. */
 #define SHDIGI_SYNC8_MAXIMUM_LAG 64
+#define SHDIGI_SYNC8_MINIMUM_SCORE 1.3f
 #define SHDIGI_SYNC8_REFINEMENT_CANDIDATES 32u
 #define SHDIGI_BP_FALLBACK_CANDIDATES 8u
 #define SHDIGI_ADAPTIVE_REFINEMENT_MIN_SYNC_SCORE 0.50f
@@ -705,7 +706,9 @@ static int32_t shdigi_ft8_sync8_candidates(
   const uint32_t hop_samples = 480u;
   const uint32_t maximum_frames = 372u;
   const float frequency_step_hz = 3.125f;
-  const float sync_minimum = 1.3f;
+  /* WSJT-X's 1.3.  MTft8's 1.1 found 0.6% more stations on busy 40 m
+     but let noise through (8 false decodes in 360 noise periods). */
+  const float sync_minimum = SHDIGI_SYNC8_MINIMUM_SCORE;
   ShDigiComplex *fft_input = NULL;
   ShDigiComplex *fft_output = NULL;
   ShDigiComplex *roots = NULL;
@@ -6588,7 +6591,14 @@ static int32_t shdigi_decode_window_internal(
   return SHDIGI_DECODER_OK;
 }
 
-#define SHDIGI_WSJT_FT8_PASSES 3u
+/* WSJT-X runs three passes; MTft8 nine.  On busy 40 m periods a fourth
+   and fifth pass decode stations uncovered by the third pass's
+   cancellations (+2.6%); a sixth adds almost nothing. */
+#define SHDIGI_WSJT_FT8_PASSES 5u
+#define SHDIGI_RETRY_SAME_CANDIDATE_HZ 1.6f
+#define SHDIGI_RETRY_SAME_CANDIDATE_SAMPLES 240
+#define SHDIGI_RETRY_OVERLAP_HZ 56.0f
+#define SHDIGI_MAX_CANCELLED_PER_PASS 256u
 /* Whole-passband AP is tried on failed candidates among this many of the
    strongest by sync. */
 #define SHDIGI_WSJT_FT8_AP_CANDIDATES 48u
@@ -7451,6 +7461,12 @@ static int32_t shdigi_decode_window_ft8_wsjt(
   int whole_band_ap = 0;
   uint32_t pass;
   int32_t status;
+  ShDigiSync8Candidate *failed = NULL;
+  ShDigiSync8Candidate *skipped = NULL;
+  uint32_t failed_count = 0u;
+  uint32_t skipped_count = 0u;
+  float cancelled[SHDIGI_MAX_CANCELLED_PER_PASS];
+  uint32_t cancelled_count = 0u;
 
   memset(&subtraction_context, 0, sizeof(subtraction_context));
   if (!shdigi_mode_definition(SHDIGI_DECODER_MODE_FT8, &definition)) {
@@ -7516,6 +7532,19 @@ static int32_t shdigi_decode_window_ft8_wsjt(
     return status;
   }
 
+  /* Candidates that failed in the previous pass, and the frequencies of
+     the signals cancelled since: a candidate is tried again only when a
+     cancelled signal overlapped it, since nothing else changed its audio. */
+  failed = (ShDigiSync8Candidate *)malloc(
+      2u * SHDIGI_WSJT_FT8_MAX_CANDIDATES * sizeof(*failed));
+  if (failed == NULL) {
+    shdigi_free_ft8_subtraction_context(&subtraction_context);
+    free(coarse);
+    free(outcomes);
+    free(working);
+    return SHDIGI_DECODER_OUT_OF_MEMORY;
+  }
+  skipped = failed + SHDIGI_WSJT_FT8_MAX_CANDIDATES;
   for (pass = 0u;
        pass < SHDIGI_WSJT_FT8_PASSES && *results_written < result_capacity;
        ++pass) {
@@ -7531,6 +7560,40 @@ static int32_t shdigi_decode_window_ft8_wsjt(
     }
     if (status != SHDIGI_DECODER_OK) {
       break;
+    }
+    if (pass > 0u) {
+      uint32_t kept = 0u;
+      uint32_t i;
+      uint32_t j;
+      for (i = 0u; i < coarse_count; ++i) {
+        int retry = 1;
+        for (j = 0u; j < failed_count && retry; ++j) {
+          if (fabsf(failed[j].base_frequency_hz -
+                    coarse[i].base_frequency_hz) <=
+                  SHDIGI_RETRY_SAME_CANDIDATE_HZ &&
+              abs(failed[j].signed_start_sample -
+                  coarse[i].signed_start_sample) <=
+                  SHDIGI_RETRY_SAME_CANDIDATE_SAMPLES) {
+            retry = 0;
+          }
+        }
+        for (j = 0u; j < cancelled_count && !retry; ++j) {
+          if (fabsf(cancelled[j] - coarse[i].base_frequency_hz) <
+              SHDIGI_RETRY_OVERLAP_HZ) {
+            retry = 1;
+          }
+        }
+        if (retry) {
+          coarse[kept++] = coarse[i];
+        } else {
+          skipped[skipped_count++] = coarse[i];
+        }
+      }
+      coarse_count = kept;
+      cancelled_count = 0u;
+      if (coarse_count == 0u) {
+        break;
+      }
     }
     *candidates_examined += coarse_count;
     memset(&ft8_context, 0, sizeof(ft8_context));
@@ -7635,6 +7698,9 @@ static int32_t shdigi_decode_window_ft8_wsjt(
             &subtraction_context, working, sample_count,
             attempt->start, attempt->base, attempt->codeword,
             noise_variance);
+        if (cancelled_count < SHDIGI_MAX_CANCELLED_PER_PASS) {
+          cancelled[cancelled_count++] = attempt->base;
+        }
         decoded.estimated_snr_db = shdigi_ft8_snr_from_subtraction(
             before -
                 shdigi_frame_energy(working, sample_count, attempt->start),
@@ -7647,11 +7713,26 @@ static int32_t shdigi_decode_window_ft8_wsjt(
       ++(*results_written);
       ++pass_decodes;
     }
+    {
+      uint32_t i;
+      failed_count = 0u;
+      for (i = 0u; i < coarse_count; ++i) {
+        if (!outcomes[i].decoded) {
+          failed[failed_count++] = coarse[i];
+        }
+      }
+      for (i = 0u; i < skipped_count &&
+                   failed_count < SHDIGI_WSJT_FT8_MAX_CANDIDATES; ++i) {
+        failed[failed_count++] = skipped[i];
+      }
+      skipped_count = 0u;
+    }
     shdigi_free_ft8_downsample_context(&ft8_context);
     if (pass_decodes == 0u) {
       break;
     }
   }
+  free(failed);
   shdigi_ft8_a7_pass(
       working, sample_count, config, &definition, &subtraction_context,
       noise_variance, a7_entries, a7_entry_count, a7_entry_stride_bytes,

@@ -19,7 +19,7 @@ endif()
 
 if(NOT IOS)
   add_executable(shdigi_ft8_replay tools/Ft8ReplayWavs.cpp)
-  target_link_libraries(shdigi_ft8_replay PRIVATE shdigi_decoder)
+  target_link_libraries(shdigi_ft8_replay PRIVATE shdigi_decoder shdigi_ftx)
 endif()
 
 if(TARGET shdigi_radio_k4_qt AND TARGET shdigi_radio_k4_audio AND NOT IOS)

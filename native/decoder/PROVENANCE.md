@@ -496,3 +496,31 @@ On the 133 periods, decodes went from 7229 to 7692 against jt9's 8096
 40 m periods take about 0.2 s longer (0.73 to 0.95 s on an 8-core Mac),
 mostly from decoding the stations the better subtraction uncovers. No
 decodes from 360 noise and scrambled-audio periods.
+
+### Five passes, a lower sync threshold, and skipping unchanged candidates
+
+Measured against the decodes of MTft8 (the JTDX-derived multithreaded FT8
+decoder in K4-WSJTX) logged live on the same 40 m periods. Ideas tried,
+reimplemented from their published behaviour rather than ported:
+
+- A fourth and fifth subtraction pass (WSJT-X runs three, MTft8 up to
+  nine): +2.6% on a 45-period subset; a sixth pass added almost nothing.
+- Sync threshold 1.1 instead of WSJT-X's 1.3 (MTft8 uses 1.1 on its last
+  pass): +0.6%, but 8 false decodes (junk calls, contest and free-text
+  forms) in 360 noise periods where 1.3 gives none; not kept.
+- MTft8's extra cycles on half-sample-averaged audio: +0.4% for twice the
+  time; not kept.
+- WSJT-X a1 ("CQ ??? ???" a priori) on every candidate: +0.25% for 17%
+  more time; not kept (available as `shdigi_ft8_replay --ap-cq`).
+
+To pay for the extra passes, a later pass skips a candidate that failed in
+the previous pass at the same time and frequency (within 1.6 Hz and 240
+samples) unless a signal cancelled since then lies within 56 Hz of it,
+since nothing else changed its audio. This lost one decode in 2,400.
+
+On all 133 saved periods (with a7): 7692 -> 7844 decodes, from 90.1% to
+91.9% of MTft8's 8536 and from 95.0% to 96.9% of jt9's 8096; 140 of the
+155 new decodes are also in MTft8's or jt9's output and the rest are
+ordinary exchanges between active stations. A busy period takes about 8%
+longer. No decodes from 360 noise periods or from 136 noise periods each
+following a real one.

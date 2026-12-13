@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#ifndef CP2105Driver_h
+#define CP2105Driver_h
+
+#include <Availability.h>
+#include <DriverKit/IOService.iig>
+#include <USBDriverKit/IOUSBHostPipe.iig>
+
+class IOUserClient;
+
+// Drives one interface of a Silicon Labs CP2105 dual UART bridge (AN571
+// vendor requests over the control pipe, data over the bulk pipes).
+class CP2105Driver : public IOService
+{
+public:
+    virtual bool init() override;
+    virtual void free() override;
+
+    virtual kern_return_t Start(IOService * provider) override;
+    virtual kern_return_t Stop(IOService * provider) override;
+    virtual kern_return_t NewUserClient(uint32_t type, IOUserClient ** userClient) override;
+
+    virtual void ReadComplete(OSAction * action,
+                              IOReturn status,
+                              uint32_t actualByteCount,
+                              uint64_t completionTimestamp) TYPE(IOUSBHostPipe::CompleteAsyncIO);
+
+    // Called by CP2105UserClient in the same driver process.
+    virtual kern_return_t Configure(uint32_t baud, uint32_t stopBits) LOCALONLY;
+    virtual kern_return_t WriteBytes(const uint8_t * bytes, uint32_t length, uint32_t * written) LOCALONLY;
+    virtual uint32_t ReadBytes(uint8_t * bytes, uint32_t capacity) LOCALONLY;
+    virtual void GetStatus(uint64_t * interfaceNumber, uint64_t * reading,
+                           uint64_t * lastError, uint64_t * dropped) LOCALONLY;
+};
+
+#endif

@@ -272,6 +272,11 @@ to change them. Do not include them in a source commit automatically.
   Adapt layouts/touch targets, audio permissions, lifecycle and TX cancellation.
   Start with K4/Icom network paths. Desktop USB serial availability does not imply
   iOS serial support; DriverKit/VOX remains a separate feasibility decision.
+  DriverKit spike: [spikes/ipad-cp2105](../spikes/ipad-cp2105/README.md) builds,
+  signs with the automatic development profile (USB transport granted) and
+  installs on the M4 iPad Air (iPadOS 27.2.1); verified 2026-12-13 with an FTX-1:
+  `FA;` round trip over USB works. Apple ships its own CP210x dext on iPadOS 27,
+  so the spike overrides it with IOProbeScore.
 - Hound on-air interoperability remains pending an available conventional Fox.
 
 ## Release packaging update

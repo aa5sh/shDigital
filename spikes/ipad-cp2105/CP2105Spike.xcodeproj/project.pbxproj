@@ -1,0 +1,371 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B10000000000000000000001 /* CP2105Driver.iig in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000001; };
+		B10000000000000000000002 /* CP2105Driver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002; };
+		B10000000000000000000003 /* CP2105UserClient.iig in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000003; };
+		B10000000000000000000004 /* CP2105UserClient.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004; };
+		B10000000000000000000005 /* DriverKit.framework */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005; };
+		B10000000000000000000006 /* USBDriverKit.framework */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006; };
+		B20000000000000000000001 /* CP2105SpikeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000001; };
+		B20000000000000000000002 /* CP2105Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002; };
+		B20000000000000000000003 /* IOKit.framework */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003; };
+		B20000000000000000000004 /* dext in Embed Driver Extensions */ = {isa = PBXBuildFile; fileRef = F10000000000000000000099; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C00000000000000000000001 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D00000000000000000000001;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000001;
+			remoteInfo = CP2105Driver;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		E20000000000000000000004 /* Embed Driver Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(SYSTEM_EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				B20000000000000000000004,
+			);
+			name = "Embed Driver Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		F10000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = CP2105Driver.iig; sourceTree = "<group>"; };
+		F10000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CP2105Driver.cpp; sourceTree = "<group>"; };
+		F10000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = CP2105UserClient.iig; sourceTree = "<group>"; };
+		F10000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CP2105UserClient.cpp; sourceTree = "<group>"; };
+		F10000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = DriverKit.framework; path = System/DriverKit/System/Library/Frameworks/DriverKit.framework; sourceTree = SDKROOT; };
+		F10000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = USBDriverKit.framework; path = System/DriverKit/System/Library/Frameworks/USBDriverKit.framework; sourceTree = SDKROOT; };
+		F10000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F10000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Driver.entitlements; sourceTree = "<group>"; };
+		F10000000000000000000099 = {isa = PBXFileReference; explicitFileType = "wrapper.driver-extension"; includeInIndex = 0; path = com.aa5sh.cp2105spike.driver.dext; sourceTree = BUILT_PRODUCTS_DIR; };
+		F20000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CP2105SpikeApp.swift; sourceTree = "<group>"; };
+		F20000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CP2105Connection.swift; sourceTree = "<group>"; };
+		F20000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
+		F20000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BridgingHeader.h; sourceTree = "<group>"; };
+		F20000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
+		F20000000000000000000099 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CP2105Spike.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F30000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CP2105Protocol.h; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E10000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000005,
+				B10000000000000000000006,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E20000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B20000000000000000000003,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000000000000000000001,
+				G20000000000000000000001,
+				G30000000000000000000001,
+				G00000000000000000000002,
+				G00000000000000000000003,
+			);
+			sourceTree = "<group>";
+		};
+		G00000000000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000099,
+				F20000000000000000000099,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		G00000000000000000000003 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000005,
+				F10000000000000000000006,
+				F20000000000000000000003,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		G10000000000000000000001 /* Driver */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000001,
+				F10000000000000000000002,
+				F10000000000000000000003,
+				F10000000000000000000004,
+				F10000000000000000000007,
+				F10000000000000000000008,
+			);
+			path = Driver;
+			sourceTree = "<group>";
+		};
+		G20000000000000000000001 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				F20000000000000000000001,
+				F20000000000000000000002,
+				F20000000000000000000004,
+				F20000000000000000000005,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		G30000000000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				F30000000000000000000001,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A10000000000000000000001 /* CP2105Driver */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L10000000000000000000001;
+			buildPhases = (
+				E10000000000000000000001,
+				E10000000000000000000002,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CP2105Driver;
+			productName = CP2105Driver;
+			productReference = F10000000000000000000099;
+			productType = "com.apple.product-type.driver-extension";
+		};
+		A20000000000000000000001 /* CP2105Spike */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L20000000000000000000001;
+			buildPhases = (
+				E20000000000000000000001,
+				E20000000000000000000002,
+				E20000000000000000000004,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				H00000000000000000000001,
+			);
+			name = CP2105Spike;
+			productName = CP2105Spike;
+			productReference = F20000000000000000000099;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D00000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2720;
+			};
+			buildConfigurationList = L00000000000000000000001;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G00000000000000000000001;
+			productRefGroup = G00000000000000000000002;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A20000000000000000000001,
+				A10000000000000000000001,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		E10000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000001,
+				B10000000000000000000003,
+				B10000000000000000000002,
+				B10000000000000000000004,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E20000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B20000000000000000000001,
+				B20000000000000000000002,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		H00000000000000000000001 = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000001;
+			targetProxy = C00000000000000000000001;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		K00000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = QMAS7T7E4L;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				MARKETING_VERSION = 0.1;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		K00000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = QMAS7T7E4L;
+				MARKETING_VERSION = 0.1;
+			};
+			name = Release;
+		};
+		K10000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Driver/Driver.entitlements;
+				DRIVERKIT_DEPLOYMENT_TARGET = 25.0;
+				INFOPLIST_FILE = Driver/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.cp2105spike.driver;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SDKROOT = driverkit;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		K10000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Driver/Driver.entitlements;
+				DRIVERKIT_DEPLOYMENT_TARGET = 25.0;
+				INFOPLIST_FILE = Driver/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.cp2105spike.driver;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SDKROOT = driverkit;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		K20000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "CP2105 Spike";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.cp2105spike;
+				PRODUCT_NAME = CP2105Spike;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = App/BridgingHeader.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 2;
+			};
+			name = Debug;
+		};
+		K20000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "CP2105 Spike";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.cp2105spike;
+				PRODUCT_NAME = CP2105Spike;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = App/BridgingHeader.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 2;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L00000000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K00000000000000000000001,
+				K00000000000000000000002,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		L10000000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K10000000000000000000001,
+				K10000000000000000000002,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		L20000000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K20000000000000000000001,
+				K20000000000000000000002,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = D00000000000000000000001;
+}

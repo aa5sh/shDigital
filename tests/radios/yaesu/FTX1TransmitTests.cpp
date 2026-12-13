@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/radios/yaesu/FTX1Session.hpp"
 #include <QTest>
-#include "shdigi/radios/yaesu/FTX1UsbAudio.hpp"
+#include "shdigi/radios/usb/UsbAudioPcm.hpp"
 #include <cstring>
 #include "FTX1TestEndpoints.hpp"
 #include <algorithm>
 #include <cmath>
 using namespace shdigi;
 using namespace shdigi::yaesu;
+using shdigi::usb::encodeUsbOutputPcm;
 namespace {
 using shdigi::yaesu::testing::FakeUsb;
 struct Rig {
@@ -61,6 +62,12 @@ class FTX1TransmitTests : public QObject {
     QCOMPARE(values[0],qint16(32767)); QCOMPARE(values[1],qint16(-32767)); QCOMPARE(values[2],qint16(16383));
     QVERIFY(encodeUsbOutputPcm(std::vector<float>{.5f},format,1,previous).isEmpty());
     format.setSampleRate(44100); QVERIFY(encodeUsbOutputPcm(std::vector<float>{.5f},format,0,previous).isEmpty());
+    // kAllChannels puts the same audio on both channels (IC-705 USB TX).
+    format.setSampleRate(12000); format.setChannelCount(2); previous=0;
+    const auto both=encodeUsbOutputPcm(std::vector<float>{.5f},format,shdigi::usb::kAllChannels,previous);
+    qint16 pair[2]{}; std::memcpy(pair,both.constData(),4);
+    QCOMPARE(pair[0],qint16(16383)); QCOMPARE(pair[1],qint16(16383));
+    QVERIFY(encodeUsbOutputPcm(std::vector<float>{.5f},format,-2,previous).isEmpty());
   }
   void scheduledAndRestore() {
     Rig r;

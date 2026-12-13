@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// iPadOS audio routing for the FTX-1. Qt lists a single output on iPadOS (the
+// iPadOS audio routing for USB radios. Qt lists a single output on iPadOS (the
 // system's current route), so the app must make sure that route is the radio's
 // codec before keying.
 //
-// iPadOS presents the FTX-1's class-compliant codec as a wired headset:
+// iPadOS presents a radio's class-compliant codec as a wired headset (FTX-1:
 // input "USB Audio Device" [MicrophoneWired], output "USB Audio Device"
-// [Headphones]. The radio is therefore the wired input in use, and its output
+// [Headphones]). The radio is therefore the wired input in use, and its output
 // is the output port with the same name.
 #pragma once
 #include <QString>
 
-namespace shdigi::yaesu::ios {
+namespace shdigi::usb::ios {
 
 struct AudioRoute {
   bool radioInput{};    // current input is a wired/USB port
@@ -27,9 +27,9 @@ AudioRoute currentAudioRoute();
 // it decides between several wired devices.
 bool preferRadioAudioRoute(const QString& nameHint, QString& error);
 
-// Asks iPadOS for short hardware audio blocks. The FTX-1 transmit path keeps
-// only ~40 ms queued, so a device that pulls larger blocks would underrun.
+// Asks iPadOS for short hardware audio blocks so a device that pulls large
+// blocks cannot drain the transmit queue between writes.
 void requestIoBufferDuration(double seconds);
 void requestSampleRate(double hz);
 
-} // namespace shdigi::yaesu::ios
+} // namespace shdigi::usb::ios

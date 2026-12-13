@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// iPadOS FTX-1 CAT through the bundled USBSerialDriver DriverKit extension
-// (ios/usb-serial-driver). iPadOS gives apps no serial ports, so the driver
-// owns the FTX-1's CP2105 and this client moves bytes through its user client.
-#include "shdigi/radios/yaesu/FTX1CatPort.hpp"
+// iPadOS radio serial ports through the bundled USBSerialDriver DriverKit
+// extension (ios/usb-serial-driver). iPadOS gives apps no serial ports, so the
+// driver owns the radio's USB serial interfaces (FTX-1 CP2105, IC-705 CDC-ACM)
+// and this client moves bytes through its user client.
+#include "shdigi/radios/usb/UsbSerialPort.hpp"
 #include "USBSerialProtocol.h"
 #include <IOKit/IOKitLib.h>
 #include <QElapsedTimer>
@@ -13,7 +14,7 @@
 #include <array>
 #include <utility>
 
-namespace shdigi::yaesu {
+namespace shdigi::usb {
 namespace {
 constexpr int kPollMs = 10;
 
@@ -30,7 +31,7 @@ io_service_t findService(const QString& name) {
   return IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(name.toLatin1().constData()));
 }
 
-class DriverKitCatPort final : public FTX1CatPort {
+class DriverKitCatPort final : public UsbSerialPort {
  public:
   DriverKitCatPort() {
     poll_.setInterval(kPollMs);
@@ -44,20 +45,20 @@ class DriverKitCatPort final : public FTX1CatPort {
     const auto name = QString::fromStdString(options.serialPort);
     const io_service_t service = findService(name);
     if (service == IO_OBJECT_NULL) {
-      error = QStringLiteral("FTX-1 USB driver port %1 not found. Connect the FTX-1 and turn on the "
+      error = QStringLiteral("USB driver port %1 not found. Connect the radio and turn on the "
                              "shDigital driver in Settings → Apps → shDigital.").arg(name);
       return false;
     }
     io_connect_t connection = IO_OBJECT_NULL;
     kern_return_t ret = IOServiceOpen(service, mach_task_self(), 0, &connection);
     IOObjectRelease(service);
-    if (ret != KERN_SUCCESS) { error = "FTX-1 CAT-1: cannot open USB driver, " + describe(ret); return false; }
+    if (ret != KERN_SUCCESS) { error = "USB serial: cannot open USB driver, " + describe(ret); return false; }
     // 8N1; the driver also drops DTR and RTS and purges the FIFOs.
     const std::array<uint64_t, 2> config{static_cast<uint64_t>(options.baudRate), 1};
     ret = IOConnectCallScalarMethod(connection, kUSBSerialSelectorConfigure, config.data(), 2, nullptr, nullptr);
     if (ret != KERN_SUCCESS) {
       IOServiceClose(connection);
-      error = "FTX-1 CAT-1: USB driver configure failed, " + describe(ret);
+      error = "USB serial: USB driver configure failed, " + describe(ret);
       return false;
     }
     connection_ = connection;
@@ -114,7 +115,7 @@ class DriverKitCatPort final : public FTX1CatPort {
     const kern_return_t ret = readBytes(bytes);
     if (ret != KERN_SUCCESS) {
       close();
-      if (onError) onError("FTX-1 USB: " + describe(ret));
+      if (onError) onError("USB serial: " + describe(ret));
       return;
     }
     if (bytes.isEmpty()) return;
@@ -129,11 +130,13 @@ class DriverKitCatPort final : public FTX1CatPort {
 };
 } // namespace
 
-QList<FTX1CatPortInfo> availableFTX1CatPorts() {
-  QList<FTX1CatPortInfo> result;
-  const std::array<std::pair<const char*, const char*>, 2> ports{{
+QList<UsbSerialPortInfo> availableUsbSerialPorts() {
+  QList<UsbSerialPortInfo> result;
+  const std::array<std::pair<const char*, const char*>, 4> ports{{
     {kFTX1ServiceEnhanced, "FTX-1 Enhanced CAT-1 (USB)"},
     {kFTX1ServiceStandard, "FTX-1 Standard (USB)"},
+    {kIC705ServicePort1, "IC-705 USB port 1, CI-V (USB)"},
+    {kIC705ServicePort2, "IC-705 USB port 2 (USB)"},
   }};
   for (const auto& [service, label] : ports) {
     const io_service_t found = findService(QString::fromLatin1(service));
@@ -145,5 +148,5 @@ QList<FTX1CatPortInfo> availableFTX1CatPorts() {
   return result;
 }
 
-std::unique_ptr<FTX1CatPort> createFTX1CatPort() { return std::make_unique<DriverKitCatPort>(); }
-} // namespace shdigi::yaesu
+std::unique_ptr<UsbSerialPort> createUsbSerialPort() { return std::make_unique<DriverKitCatPort>(); }
+} // namespace shdigi::usb

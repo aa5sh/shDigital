@@ -23,6 +23,23 @@ class K4NetworkSessionTests : public QObject {
     QVERIFY(registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
       return shdigi::icom::createIC705NetworkSession();
     }));
+    // A second path for the same radio is its own factory; the first stays the default.
+    QVERIFY(registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
+      return shdigi::k4::createNetworkSession();
+    }, "usb-audio-cat"));
+    QVERIFY(!registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
+      return shdigi::icom::createIC705NetworkSession();
+    }, "usb-audio-cat"));
+    QVERIFY(!registry.registerAdapter(shdigi::k4::adapterDescriptor(), [] {
+      return shdigi::k4::createNetworkSession();
+    }, "network"));
+    QVERIFY(registry.supportsPath("icom.ic705", "network"));
+    QVERIFY(registry.supportsPath("icom.ic705", "usb-audio-cat"));
+    QVERIFY(!registry.supportsPath("elecraft.k4", "usb-audio-cat"));
+    QVERIFY(registry.createSession("icom.ic705", "usb-audio-cat") != nullptr);
+    QVERIFY(registry.createSession("icom.ic705", "serial") == nullptr);
+    QVERIFY(dynamic_cast<shdigi::icom::IC705WaveformTransport*>(
+        registry.createSession("icom.ic705").get()) != nullptr);
     QCOMPARE(registry.adapterIds().size(), std::size_t{2});
     QVERIFY(registry.idForDisplayName("Elecraft K4") ==
             std::optional<std::string>{"elecraft.k4"});

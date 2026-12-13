@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/radios/icom/IC705Adapter.hpp"
+#include "shdigi/radios/icom/IC705CivTelemetry.hpp"
 #include "shdigi/radios/icom/IcomNetworkPacketCodec.hpp"
 #include "shdigi/radios/icom/IcomTxReadback.hpp"
 #include "shdigi/radios/icom/IcomTxAudioStream.hpp"
@@ -372,28 +373,10 @@ class IC705NetworkSession final : public RadioEventSource,
     le16(p, 6, c.sequence++);
     return write(c, p);
   }
-  // IC-705 CI-V Reference Guide: 14 09 CW pitch 0000-0255 = 300-900 Hz;
-  // 1A 05 0050 RTTY mark 1275/1615/2125 Hz; 1A 05 0051 shift 170/200/425 Hz.
   bool publishToneSetting(const CivFrame& frame) {
-    const auto bcd = [](std::uint8_t b) { return (b >> 4) * 10 + (b & 0x0f); };
     RadioTelemetryUpdate update;
-    const auto& d = frame.data;
-    if (frame.command == 0x14 && d.size() == 3 && d[0] == 0x09) {
-      const int level = bcd(d[1]) * 100 + bcd(d[2]);
-      if (level > 255) return true;
-      update.cwPitchHz = static_cast<int>(std::lround((300.0 + level * 600.0 / 255.0) / 5.0) * 5);
-    } else if (frame.command == 0x1a && d.size() == 4 && d[0] == 0x05 && d[1] == 0x00 && d[2] == 0x50) {
-      static constexpr int marks[] = {1275, 1615, 2125};
-      if (d[3] > 2) return true;
-      update.rttyMarkHz = marks[d[3]];
-    } else if (frame.command == 0x1a && d.size() == 4 && d[0] == 0x05 && d[1] == 0x00 && d[2] == 0x51) {
-      static constexpr int shifts[] = {170, 200, 425};
-      if (d[3] > 2) return true;
-      update.rttyShiftHz = shifts[d[3]];
-    } else {
-      return false;
-    }
-    emit telemetryUpdated(update);
+    if (!decodeIC705ToneSetting(frame, update)) return false;
+    if (update.cwPitchHz || update.rttyMarkHz || update.rttyShiftHz) emit telemetryUpdated(update);
     return true;
   }
   bool txBusy() const {
@@ -771,18 +754,7 @@ class IC705NetworkSession final : public RadioEventSource,
         // Map Icom modes onto the application's normalized K4 mode values.
         const auto mode = frame->data[0]; receivedMode_ = mode;
         if (mode == 1) pendingMode_ = false;
-        if (mode == 0) update.mainMode = 1;
-        else if (mode == 1) update.mainMode = receivedDataMode_ ? 6 : 2;
-        else if (mode == 2) update.mainMode = 5;
-        else if (mode == 3) update.mainMode = 3;
-        else if (mode == 4) update.mainMode = 6;
-        else if (mode == 5) update.mainMode = 4;
-        else if (mode == 7) update.mainMode = 7;  // CW-R
-        else if (mode == 8) update.mainMode = 6;  // RTTY-R
-        // RTTY mode works like LSB: space above mark in the audio; RTTY-R
-        // swaps them.
-        update.rttyRadioMode = mode == 4 || mode == 8;
-        if (mode == 4 || mode == 8) update.rttySpaceAboveMark = mode == 4;
+        (void)applyIC705Mode(mode, receivedDataMode_, update);
       } else if (frame->command == 0x1a && frame->data.size() >= 2 && frame->data[0] == 6) {
         receivedDataMode_ = frame->data[1] == 1;
         if (receivedDataMode_) pendingDataMode_ = false;

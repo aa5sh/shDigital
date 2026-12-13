@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "FTX1IosAudioRoute.hpp"
+#include "IosAudioRoute.hpp"
 #import <AVFoundation/AVFoundation.h>
 #include <QStringList>
 #include <cmath>
 
-namespace shdigi::yaesu::ios {
+namespace shdigi::usb::ios {
 namespace {
 QString str(NSString* s) { return s ? QString::fromNSString(s) : QString(); }
 
@@ -105,4 +105,4 @@ void requestSampleRate(double hz) {
   }
 }
 
-} // namespace shdigi::yaesu::ios
+} // namespace shdigi::usb::ios

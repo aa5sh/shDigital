@@ -1,7 +1,34 @@
 # IC-705 USB Audio/CI-V implementation
 
-Requested 2026-10-17. This is the next radio/path implementation task; USB is
-not installed yet. Preserve the validated IC-705 Network, K4 Network, FTX-1 USB,
+## Status (2026-12-13)
+
+Installed: `icom.ic705` path `usb-audio-cat` (`IC705UsbSession`, shared
+`src/radios/usb` serial/audio plumbing with the FTX-1, DriverKit on iPadOS).
+Fake-radio tests cover receive, telemetry, TX/HALT, emergency unkey and
+reconnect after an unconfirmed unkey.
+
+Hardware audit on the Mac, IC-705 on USB:
+
+- USB port 1 (`/dev/cu.usbmodem…01`) is CI-V at 115200; port 2 does not answer.
+  CI-V address A4. CI-V USB Echo Back was on (echoes are ignored).
+- USB audio "USB Audio CODEC" (Burr-Brown/TI): 2 in / 2 out channels, 48 kHz.
+- `1A 05 01 19` (DATA MOD) read 3 with the radio set up for WLAN.
+- Receive verified (`SHDIGI_IC705_USB_PORT=… shdigi_ic705_usb_tests hardwareReceive`):
+  dial, mode, S-meter, ~12 kHz audio with no gaps, and band scope data over USB.
+
+iPad (DriverKit, 2026-12-13): each CI-V write is its own USB transfer, and the
+IC-705 dropped most of an 11-query burst (it echoed every frame but answered
+few). The session now sends one CI-V frame at a time, waiting for the reply or
+60 ms; PTT set and readback go first. After that every readback stayed fresh.
+
+USB level test (stops on ALC, not on a power plateau): Mac 28% audio, 4.6 W of
+5 W; iPad 63%, 4.5 W of 5 W (iPad volume and headphone path), ALC 0.
+
+Not yet verified on the radio: a CQ/QSO, HALT, and unplugging while keyed.
+Which USB channel the IC-705 takes TX audio from is unknown; the session sends
+both.
+
+Requested 2026-10-17. Preserve the validated IC-705 Network, K4 Network, FTX-1 USB,
 normal FT8/FT4, Hound, and QLog UDP workflows.
 
 ## Reuse and boundaries

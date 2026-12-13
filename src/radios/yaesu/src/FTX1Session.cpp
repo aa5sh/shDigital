@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shdigi/radios/yaesu/FTX1Session.hpp"
 #include "shdigi/core/TxAudioLevel.hpp"
+#include "shdigi/radios/usb/UsbAudioPcm.hpp"
 #include <QDateTime>
 #include <QRegularExpression>
 #include <chrono>
@@ -16,20 +17,7 @@ qint64 monoNow() {
 bool active(RadioConnectionState s) {
   return s == RadioConnectionState::initializing || s == RadioConnectionState::ready;
 }
-// 63-tap windowed sinc: 5 kHz cutoff at 48 kHz, anti-alias before /4.
-const auto taps = [] {
-  std::array<double, 63> result{};
-  double sum = 0;
-  for (int i = 0; i < 63; ++i) {
-    const int n = i - 31;
-    result[i] = (n == 0 ? 10000.0 / 48000.0 :
-      std::sin(2 * std::numbers::pi * 5000 * n / 48000) / (std::numbers::pi * n)) *
-      (0.54 - 0.46 * std::cos(2 * std::numbers::pi * i / 62));
-    sum += result[i];
-  }
-  for (auto& v : result) v /= sum;
-  return result;
-}();
+const auto& taps = usb::decimationTaps48k();
 }
 const RadioCapabilities& FTX1Descriptor::capabilities() const noexcept {
   static const RadioCapabilities value{

@@ -215,6 +215,14 @@ if(TARGET shdigi_app)
     ENVIRONMENT "SHDIGI_SECRET_STORE=memory")
 endif()
 
+if(TARGET shdigi_radio_icom_usb)
+  add_executable(shdigi_ic705_usb_tests radios/icom/IC705UsbSessionTests.cpp)
+  target_link_libraries(shdigi_ic705_usb_tests PRIVATE shdigi_radio_icom_usb Qt6::Test)
+  add_test(NAME shdigi_ic705_usb_tests COMMAND shdigi_ic705_usb_tests)
+  # Real-time CI-V replies and transmit pacing.
+  set_tests_properties(shdigi_ic705_usb_tests PROPERTIES LABELS realtime)
+endif()
+
 if(TARGET shdigi_radio_yaesu AND TARGET shdigi_decoder)
   add_executable(shdigi_ftx1_session_tests radios/yaesu/FTX1SessionTests.cpp)
   target_link_libraries(shdigi_ftx1_session_tests PRIVATE shdigi_radio_yaesu shdigi_decoder shdigi_ftx Qt6::Test)

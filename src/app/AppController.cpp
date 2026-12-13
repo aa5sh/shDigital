@@ -8,12 +8,15 @@
 #include "shdigi/radios/k4/K4Adapter.hpp"
 #include "shdigi/radios/k4/K4SessionFactory.hpp"
 #include "shdigi/radios/icom/IC705Adapter.hpp"
+#ifdef SHDIGI_HAS_IC705_USB
+#include "shdigi/radios/icom/IC705UsbSession.hpp"
+#endif
 #include "shdigi/radios/icom/IcomTxReadback.hpp"
 #include "shdigi/ftx/MessageEncoder.hpp"
 #include "shdigi/ftx/WaveformGenerator.hpp"
 
 #include "shdigi/radios/yaesu/FTX1Session.hpp"
-#include "shdigi/radios/yaesu/FTX1CatPort.hpp"
+#include "shdigi/radios/usb/UsbSerialPort.hpp"
 #include <QMediaDevices>
 #include <QAudioDevice>
 #include <QDateTime>
@@ -59,6 +62,11 @@ shdigi::RadioAdapterRegistry builtInRadioRegistry() {
   registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
     return shdigi::icom::createIC705NetworkSession();
   });
+#ifdef SHDIGI_HAS_IC705_USB
+  registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
+    return shdigi::icom::createIC705UsbSession();
+  }, "usb-audio-cat");
+#endif
   registry.registerAdapter(shdigi::yaesu::ftx1Descriptor(), [] {
     return std::make_unique<shdigi::yaesu::FTX1Session>();
   }, "usb-audio-cat");
@@ -74,7 +82,10 @@ AppController::AppController(QObject* parent, const QString& databasePath,
       radioAdapter_(&radioRegistry_.descriptor(radioRegistry_.supportsPath(selectedAdapterId_, "network") ||
           radioRegistry_.supportsPath(selectedAdapterId_, "usb-audio-cat") ? selectedAdapterId_ : "elecraft.k4")),
       pipeline_(std::make_unique<shdigi::K4DualDecodePipeline>(decoder_, decodeReceiverId(true), decodeReceiverId(false))),
-      radioSession_(session ? std::move(session) : radioRegistry_.createSession(radioAdapter_->id())),
+      radioSession_(session ? std::move(session) : radioRegistry_.createSession(radioAdapter_->id(),
+          radioRegistry_.supportsPath(radioAdapter_->id(),
+              stationStore_.activeProfile().value("pathId").toString().toStdString())
+              ? stationStore_.activeProfile().value("pathId").toString().toStdString() : std::string{})),
       radioControl_(dynamic_cast<shdigi::IRadioControl*>(radioSession_.get())),
       radioAudioSink_(dynamic_cast<shdigi::IRadioAudioSink*>(radioSession_.get())),
       wsjtUdp_(this), mainDecodes_(this),
@@ -667,9 +678,17 @@ QString AppController::txWorkflowStatus() const {
   if (dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get()) && !waveformTxStatus_.isEmpty())
     return waveformTxStatus_;
   if (radioAdapter_->id() == "icom.ic705") {
+    // DATA MOD must be WLAN on the network path and USB on the USB path.
+    const bool usb = stationStore_.activeProfile().value("pathId").toString() == QStringLiteral("usb-audio-cat");
+    auto* transport = dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get());
+    if (usb && decodeSelected_ && transport && transmitSupported()) {
+      const auto reason = transport->transmitReadiness(txSafetySnapshot());
+      if (!reason.empty()) return QString::fromStdString(reason);
+    }
     const auto now = QDateTime::currentMSecsSinceEpoch();
+    const QString required = usb ? QStringLiteral("USB") : QStringLiteral("WLAN");
     const auto input = dataModeNetworkInput_ && now - dataInputAt_ <= 2500
-        ? (*dataModeNetworkInput_ ? QStringLiteral("WLAN") : QStringLiteral("not WLAN"))
+        ? (*dataModeNetworkInput_ ? required : QStringLiteral("not ") + required)
         : QStringLiteral("unknown");
     const auto power = configuredPowerLevel_ && now - powerLevelAt_ <= 2500
         ? QString::number(qRound(*configuredPowerLevel_ * 100.0 / 255.0)) + "%"
@@ -2569,7 +2588,9 @@ std::optional<QString> AppController::waveformPreflightFailure(
       QStringList reasons;
       if (calibration && exactPowerWatts_ <= 0) reasons << QStringLiteral("Set RF power above zero");
       for (auto failure : failures) reasons << QString::fromStdString(shdigi::txGuardFailureText(failure));
-      if (!actual.networkInputConfirmed) reasons << QStringLiteral("DATA input must be WLAN");
+      if (!actual.networkInputConfirmed)
+        reasons << (stationStore_.activeProfile().value("pathId").toString() == QStringLiteral("usb-audio-cat")
+            ? QStringLiteral("DATA MOD must be USB") : QStringLiteral("DATA input must be WLAN"));
       if (!actual.feedbackFresh) reasons << QStringLiteral("ALC/SWR/forward power stale");
       if (!std::isfinite(actual.swr) || actual.swr < 1 || actual.swr > 2) reasons << QStringLiteral("SWR must be at most 2:1");
       if (!std::isfinite(actual.alcFraction) || actual.alcFraction < 0 || actual.alcFraction > actual.maximumAlcFraction) reasons << QStringLiteral("ALC must be at most %1%").arg(ic705AlcLimitPercent_);
@@ -2746,6 +2767,11 @@ void AppController::updateWaveformTransmission() {
       pending.calibrationStepAt = std::max(ms, pending.plan.slotStartEpochNanoseconds / 1'000'000LL);
     // The FTX-1 polls power several times per ALC/SWR readback; pace on power.
     const bool ftx1 = radioAdapter_->id() == "yaesu.ftx1";
+    // IC-705 over USB: the USB codec is hot, so power reaches the RF setting
+    // in a few coarse steps and ALC climbs past the limit before power
+    // plateaus. Stop on ALC instead, as on the FTX-1.
+    const bool ic705Usb = radioAdapter_->id() == "icom.ic705" &&
+        stationStore_.activeProfile().value("pathId").toString() == QStringLiteral("usb-audio-cat");
     const auto feedbackAt = ftx1 ? std::min(ic705ForwardPowerAt_, ic705AlcAt_) : std::min({ic705AlcAt_, ic705SwrAt_, ic705ForwardPowerAt_});
     if (pending.autoFind && std::abs(exactPowerWatts_ - pending.calibrationTargetWatts) >= 0.05) {
       pending.calibrationResult = QStringLiteral("Level search stopped: RF power setting changed");
@@ -2766,7 +2792,52 @@ void AppController::updateWaveformTransmission() {
               .arg(pending.plateauChecking ? "check" : "step").arg(pending.calibrationLevel)
               .arg(power, 0, 'f', 1).arg(exactPowerWatts_, 0, 'f', 0).arg(liveAlc_).arg(pending.calibrationAlcBaseline));
         }
-        if (ftx1 && pending.plateauChecking) {
+        if (ic705Usb) {
+          logSequenceEvent(QStringLiteral("cal    %1 audio %2% · %3 W of %4 W · ALC %5 (limit %6)")
+              .arg(pending.plateauChecking ? "check" : "step").arg(pending.calibrationLevel)
+              .arg(power, 0, 'f', 1).arg(exactPowerWatts_, 0, 'f', 1).arg(*ic705Alc_, 0, 'f', 3)
+              .arg(ic705AlcLimitPercent_ / 100.0, 0, 'f', 2));
+        }
+        const double alcLimit = ic705AlcLimitPercent_ / 100.0;
+        if (ic705Usb && pending.plateauChecking) {
+          // Confirm: ALC back under half the limit. Step down 1% at a time.
+          if (*ic705Alc_ > alcLimit * 0.5 && pending.calibrationBackoffs >= 6)
+            pending.calibrationResult = QStringLiteral("ALC still active at %1%; lower MENU › SET › Connectors › USB MOD Level and run the test again").arg(pending.calibrationLevel);
+          else if (*ic705Alc_ > alcLimit * 0.5) {
+            ++pending.calibrationBackoffs;
+            pending.calibrationLevel = std::max(1, pending.calibrationLevel - 1);
+            pending.calibrationStepAt = ms;
+            if (!tx.setTransmitAudioGain(std::min(0.95, shdigi::txAudioGain(pending.calibrationLevel)) / 0.95))
+              pending.calibrationResult = QStringLiteral("Level test stopped: audio level update failed");
+          } else {
+            pending.calibrationReached = true;
+            pending.calibrationPowerWatts = power;
+            pending.calibrationResult = QStringLiteral("TX level saved · audio %1% · %2 W · ALC %3")
+                .arg(pending.calibrationLevel).arg(power, 0, 'f', 1).arg(*ic705Alc_, 0, 'f', 2);
+          }
+        } else if (ic705Usb) {
+          // 1% steps. At 90% of the RF setting with ALC still low, keep this
+          // level (one step lower loses ~1 dB). Once ALC reaches 40% of the
+          // limit, back off one step and confirm.
+          const bool full = exactPowerWatts_ > 0 && power >= exactPowerWatts_ * 0.9;
+          if (full && *ic705Alc_ < alcLimit * 0.4) {
+            pending.calibrationReached = true;
+            pending.calibrationPowerWatts = power;
+            pending.calibrationResult = QStringLiteral("TX level saved · audio %1% · %2 W · ALC %3")
+                .arg(pending.calibrationLevel).arg(power, 0, 'f', 1).arg(*ic705Alc_, 0, 'f', 2);
+          } else if (*ic705Alc_ >= alcLimit * 0.4) {
+            pending.plateauChecking = true;
+            pending.plateauReferencePower = power;
+            pending.calibrationLevel = std::max(1, pending.calibrationLevel - 1);
+          } else if (pending.calibrationLevel >= 100) {
+            pending.calibrationResult = QStringLiteral("Full power not reached at 100% audio; raise MENU › SET › Connectors › USB MOD Level and run the test again");
+          } else ++pending.calibrationLevel;
+          if (pending.calibrationResult.isEmpty()) {
+            pending.calibrationStepAt = ms;
+            if (!tx.setTransmitAudioGain(std::min(0.95, shdigi::txAudioGain(pending.calibrationLevel)) / 0.95))
+              pending.calibrationResult = QStringLiteral("Level test stopped: audio level update failed");
+          }
+        } else if (ftx1 && pending.plateauChecking) {
           // Confirm the chosen level: full power without ALC climbing.
           // The FTX-1's ALC acts as output reaches the power setting; step
           // down 1% at a time (meters settle 500 ms) until it is back near its
@@ -4306,7 +4377,7 @@ QVariantList AppController::usbAudioOutputs() const {
 }
 QVariantList AppController::catPorts() const {
   QVariantList result;
-  for (const auto& port : shdigi::yaesu::availableFTX1CatPorts())
+  for (const auto& port : shdigi::usb::availableUsbSerialPorts())
     result.append(QVariantMap{{"id", port.id}, {"name", port.name}});
   return result;
 }

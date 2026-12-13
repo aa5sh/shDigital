@@ -7,21 +7,21 @@
 #include <functional>
 #include <memory>
 
-namespace shdigi::yaesu {
+namespace shdigi::usb {
 
-// One selectable FTX-1 CAT port: a serial device path on desktop, or a
-// USBSerialDriver service name (e.g. "FTX1Serial0") on iPadOS.
-struct FTX1CatPortInfo {
+// One selectable radio serial port (CAT or CI-V): a serial device path on
+// desktop, or a USBSerialDriver service name (e.g. "FTX1Serial0") on iPadOS.
+struct UsbSerialPortInfo {
   QString id;
   QString name;
 };
-QList<FTX1CatPortInfo> availableFTX1CatPorts();
+QList<UsbSerialPortInfo> availableUsbSerialPorts();
 
-// The FTX-1's CAT byte stream. Desktop uses QSerialPort; iPadOS talks to the
+// A radio's serial byte stream. Desktop uses QSerialPort; iPadOS talks to the
 // bundled USBSerialDriver DriverKit extension. Callbacks run on the owning thread.
-class FTX1CatPort {
+class UsbSerialPort {
  public:
-  virtual ~FTX1CatPort() = default;
+  virtual ~UsbSerialPort() = default;
   // 8N1 at options.baudRate on options.serialPort, DTR and RTS low.
   virtual bool open(const RadioConnectionOptions& options, QString& error) = 0;
   virtual bool isOpen() const = 0;
@@ -40,6 +40,6 @@ class FTX1CatPort {
   std::function<void(const QByteArray&)> onBytes;
   std::function<void(const QString&)> onError;
 };
-std::unique_ptr<FTX1CatPort> createFTX1CatPort();
+std::unique_ptr<UsbSerialPort> createUsbSerialPort();
 
-} // namespace shdigi::yaesu
+} // namespace shdigi::usb

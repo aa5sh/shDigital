@@ -30,6 +30,10 @@ qt_add_qml_module(shdigi_app
 target_link_libraries(shdigi_app PRIVATE
   shdigi_core shdigi_cw shdigi_rtty shdigi_decoder shdigi_ftx shdigi_radio_k4_qt shdigi_wsjt_udp
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Quick Qt6::QuickControls2 Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
+if(TARGET shdigi_radio_icom_usb)
+  target_link_libraries(shdigi_app PRIVATE shdigi_radio_icom_usb)
+  target_compile_definitions(shdigi_app PRIVATE SHDIGI_HAS_IC705_USB=1)
+endif()
 if(TARGET shdigi_radio_yaesu)
   target_link_libraries(shdigi_app PRIVATE shdigi_radio_yaesu)
 endif()

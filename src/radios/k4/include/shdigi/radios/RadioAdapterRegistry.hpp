@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace shdigi {
@@ -19,10 +20,13 @@ class RadioAdapterRegistry {
   using SessionFactory =
       std::function<std::unique_ptr<RadioEventSource>()>;
 
+  // One radio can have several connection paths (IC-705 network and USB);
+  // each path has its own factory. Registering a path twice fails.
   bool registerAdapter(const IRadioAdapterDescriptor& descriptor,
                        SessionFactory factory, std::string pathId = "network");
   [[nodiscard]] const IRadioAdapterDescriptor& descriptor(
       std::string_view id) const;
+  // An empty pathId selects the radio's first registered path.
   [[nodiscard]] std::unique_ptr<RadioEventSource> createSession(
       std::string_view id, std::string_view pathId = {}) const;
   [[nodiscard]] bool supportsPath(std::string_view id, std::string_view pathId) const;
@@ -33,8 +37,7 @@ class RadioAdapterRegistry {
  private:
   struct Entry {
     const IRadioAdapterDescriptor* descriptor{};
-    SessionFactory factory;
-    std::string pathId;
+    std::vector<std::pair<std::string, SessionFactory>> paths;
   };
   std::unordered_map<std::string, Entry> entries_;
 };

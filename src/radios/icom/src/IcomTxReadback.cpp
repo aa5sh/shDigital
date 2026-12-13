@@ -30,7 +30,7 @@ bool TxReadback::accept(const CivFrame& f, const std::int64_t now,
     }
   } else if (f.command == 0x1a && d.size() == 4 && d[0] == 5 && d[1] == 1 &&
              d[2] == 0x19 && d[3] <= 3) {
-    input_.set(d[3] == 3, now); return true;
+    input_.set(d[3], now); return true;
   } else if (f.command == 0x15 && d.size() == 3) {
     if (const auto raw = CivCodec::decodeMeterValue(std::span(d).subspan(1))) {
       if (d[0] == 0x11) forwardPower_.set(*CivCodec::ic705ForwardPowerWatts(*raw), now);
@@ -47,6 +47,10 @@ std::optional<int> TxReadback::powerLevel(const std::int64_t now) const {
   return power_.fresh(now) ? power_.value : std::nullopt;
 }
 std::optional<bool> TxReadback::networkInput(const std::int64_t now) const {
+  if (!input_.fresh(now)) return std::nullopt;
+  return *input_.value == requiredInput_;
+}
+std::optional<int> TxReadback::dataInput(const std::int64_t now) const {
   return input_.fresh(now) ? input_.value : std::nullopt;
 }
 
@@ -91,7 +95,7 @@ TxSessionObservation TxReadback::observation(const TxSafetySnapshot& requirement
   o.dialFrequencyHz = frequency_.value.value_or(0);
   o.usbData = usb_.value.value_or(false) && data_.value.value_or(false);
   o.split = split_.value.value_or(true);
-  o.networkInputConfirmed = input_.fresh(now) && input_.value.value_or(false);
+  o.networkInputConfirmed = input_.fresh(now) && input_.value == requiredInput_;
   o.feedbackFresh = alc_.fresh(now) && swr_.fresh(now) && forwardPower_.fresh(now);
   o.alcFraction = alc_.value.value_or(0);
   o.swr = swr_.value.value_or(1);

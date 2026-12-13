@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Desktop FTX-1 CAT over the operating system's serial driver.
-#include "shdigi/radios/yaesu/FTX1CatPort.hpp"
+// Desktop radio serial ports (FTX-1 CAT, IC-705 CI-V) over the operating system's serial driver.
+#include "shdigi/radios/usb/UsbSerialPort.hpp"
 #include <QSerialPort>
 #include <QSerialPortInfo>
 
-namespace shdigi::yaesu {
+namespace shdigi::usb {
 namespace {
-class SerialCatPort final : public FTX1CatPort {
+class SerialCatPort final : public UsbSerialPort {
  public:
   SerialCatPort() {
     QObject::connect(&serial_, &QSerialPort::readyRead, &serial_, [this] {
@@ -14,7 +14,7 @@ class SerialCatPort final : public FTX1CatPort {
       if (onBytes) onBytes(bytes);
     });
     QObject::connect(&serial_, &QSerialPort::errorOccurred, &serial_, [this](QSerialPort::SerialPortError e) {
-      if (e != QSerialPort::NoError && serial_.isOpen() && onError) onError("FTX-1 serial: " + serial_.errorString());
+      if (e != QSerialPort::NoError && serial_.isOpen() && onError) onError("USB serial: " + serial_.errorString());
     });
   }
   bool open(const RadioConnectionOptions& options, QString& error) override {
@@ -22,8 +22,8 @@ class SerialCatPort final : public FTX1CatPort {
     serial_.setBaudRate(options.baudRate); serial_.setDataBits(QSerialPort::Data8);
     serial_.setParity(QSerialPort::NoParity); serial_.setStopBits(QSerialPort::OneStop);
     serial_.setFlowControl(QSerialPort::NoFlowControl);
-    if (!serial_.open(QIODevice::ReadWrite)) { error = "FTX-1 CAT-1: " + serial_.errorString(); return false; }
-    // Use Enhanced CAT-1. Disable hardware PTT/keying in the radio menus too.
+    if (!serial_.open(QIODevice::ReadWrite)) { error = "Serial port " + serial_.portName() + ": " + serial_.errorString(); return false; }
+    // DTR/RTS can key some radios; keep them low. Disable hardware PTT/keying in the radio menus too.
     serial_.setDataTerminalReady(false); serial_.setRequestToSend(false);
     return true;
   }
@@ -50,12 +50,12 @@ class SerialCatPort final : public FTX1CatPort {
 };
 } // namespace
 
-QList<FTX1CatPortInfo> availableFTX1CatPorts() {
-  QList<FTX1CatPortInfo> result;
+QList<UsbSerialPortInfo> availableUsbSerialPorts() {
+  QList<UsbSerialPortInfo> result;
   for (const auto& port : QSerialPortInfo::availablePorts())
     result.append({port.systemLocation(), port.portName() + " · " + port.description()});
   return result;
 }
 
-std::unique_ptr<FTX1CatPort> createFTX1CatPort() { return std::make_unique<SerialCatPort>(); }
-} // namespace shdigi::yaesu
+std::unique_ptr<UsbSerialPort> createUsbSerialPort() { return std::make_unique<SerialCatPort>(); }
+} // namespace shdigi::usb

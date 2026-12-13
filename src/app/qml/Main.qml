@@ -2012,6 +2012,8 @@ ApplicationWindow {
         id: profileDialog
         objectName: "profileDialog"
         title: "Radio profiles"
+        // FTX-1 is USB only; the IC-705 can be Network or USB.
+        readonly property bool usbPath: profileTransport.currentText !== "Network"
         modal: true
         anchors.centerIn: parent
         width: Math.min(600, window.width - 40)
@@ -2036,7 +2038,7 @@ ApplicationWindow {
             profilePassword.text = profile.password || ""
             profileUsername.text = profile.username || ""
             profileSerial.text = profile.serialPort || ""
-            profileBaud.value = profile.baudRate || 38400
+            profileBaud.value = profile.baudRate || (profile.radioType === "Icom IC-705" ? 115200 : 38400)
             profileAudioIn.text = profile.audioInput || ""
             profileAudioOut.text = profile.audioOutput || ""
             profileOutputLatency.value = profile.outputLatencyMs || 0
@@ -2065,7 +2067,16 @@ ApplicationWindow {
                             else if (currentText === "Elecraft K4" && profilePort.value === 50001) profilePort.value = 9205
                         }
                     }
-                    ComboBox { id: profileTransport; model: profileType.currentText === "Yaesu FTX-1" ? ["Serial CAT + USB audio"] : ["Network"]; Layout.fillWidth: true }
+                    ComboBox { id: profileTransport; Layout.fillWidth: true
+                        objectName: "profileTransport"
+                        model: profileType.currentText === "Yaesu FTX-1" ? ["Serial CAT + USB audio"]
+                             : profileType.currentText === "Icom IC-705" ? ["Network", "USB (CI-V + USB audio)"] : ["Network"]
+                        onActivated: {
+                            // The IC-705's USB CI-V port runs at 115200 by default.
+                            if (profileType.currentText === "Icom IC-705" && currentText !== "Network" && profileBaud.value === 38400)
+                                profileBaud.value = 115200
+                        }
+                    }
                 }
                 Label { text: "Host / port"; visible: profileTransport.currentText === "Network" }
                 RowLayout {
@@ -2077,8 +2088,13 @@ ApplicationWindow {
                 Label { text: "Password (saved in the system keychain)"; visible: profileTransport.currentText === "Network" }
                 TextField { id: profilePassword; visible: profileTransport.currentText === "Network"; echoMode: TextInput.Password; Layout.fillWidth: true }
                 Label { text: "FTX-1 USB Audio/CAT · Enhanced CAT-1 · firmware 1.08+"; visible: profileType.currentText === "Yaesu FTX-1" }
+                Label {
+                    text: "IC-705 USB · CI-V on USB port 1 · set DATA MOD to USB on the radio"
+                    visible: profileType.currentText === "Icom IC-705" && profileDialog.usbPath
+                    wrapMode: Text.Wrap; Layout.fillWidth: true
+                }
                 ComboBox {
-                    visible: profileType.currentText === "Yaesu FTX-1"
+                    visible: profileDialog.usbPath
                     Layout.fillWidth: true
                     id: profileSerialDevices
                     model: []; textRole: "name"
@@ -2091,33 +2107,33 @@ ApplicationWindow {
                     onActivated: function(index) { profileSerial.text = model[index].id }
                 }
                 RowLayout {
-                    visible: profileType.currentText === "Yaesu FTX-1"
+                    visible: profileDialog.usbPath
                     TextField { id: profileSerial; placeholderText: "/dev/… or COM port"; Layout.fillWidth: true }
                     SpinBox { id: profileBaud; from: 1200; to: 921600; stepSize: 1200; editable: true; value: 38400 }
                 }
                 ComboBox {
-                    visible: profileType.currentText === "Yaesu FTX-1"
+                    visible: profileDialog.usbPath
                     Layout.fillWidth: true
                     id: profileInputDevices
                     model: appController.usbAudioInputs(); textRole: "name"
                     onActivated: function(index) { profileAudioIn.text = model[index].id }
                 }
-                TextField { id: profileAudioIn; visible: profileType.currentText === "Yaesu FTX-1"; placeholderText: "Saved USB input device ID (select above)"; Layout.fillWidth: true }
-                Label { text: "USB transmit output (optional for receive)"; visible: profileType.currentText === "Yaesu FTX-1" }
+                TextField { id: profileAudioIn; visible: profileDialog.usbPath; placeholderText: "Saved USB input device ID (select above)"; Layout.fillWidth: true }
+                Label { text: "USB transmit output (optional for receive)"; visible: profileDialog.usbPath }
                 ComboBox {
-                    visible: profileType.currentText === "Yaesu FTX-1"
+                    visible: profileDialog.usbPath
                     Layout.fillWidth: true
                     id: profileOutputDevices
                     model: appController.usbAudioOutputs(); textRole: "name"
                     onActivated: function(index) { profileAudioOut.text = model[index].id }
                 }
-                TextField { id: profileAudioOut; visible: profileType.currentText === "Yaesu FTX-1"; placeholderText: "Saved USB output device ID"; Layout.fillWidth: true }
+                TextField { id: profileAudioOut; visible: profileDialog.usbPath; placeholderText: "Saved USB output device ID"; Layout.fillWidth: true }
                 RowLayout {
-                    visible: profileType.currentText === "Yaesu FTX-1"
+                    visible: profileDialog.usbPath
                     Label { text: "Output latency estimate (ms)" }
                     SpinBox { id: profileOutputLatency; from: 0; to: 500; editable: true }
                 }
-                Label { text: "K4 and IC-705 Network support RX/TX. FTX-1: Main RX channel 1, Sub RX channel 2; only one HF receiver. TX requires MODE DATA source USB and DATA SHIFT 1500 Hz; TX audio is sent on the left channel. Start with low TX audio; verify output latency on hardware. Disable RTS/DTR PTT and VOX on the radio. Profiles switch without restarting."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Label { text: "K4 and IC-705 Network support RX/TX. IC-705 USB: CI-V on USB port 1 (CI-V Address A4), TX needs USB-D and MENU › SET › Connectors › MOD Input › DATA MOD = USB; TX audio goes to both USB channels. FTX-1: Main RX channel 1, Sub RX channel 2; only one HF receiver. TX requires MODE DATA source USB and DATA SHIFT 1500 Hz; TX audio is sent on the left channel. Start with low TX audio; verify output latency on hardware. Disable RTS/DTR PTT and VOX on the radio. Profiles switch without restarting."; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 RowLayout {
                     Button { text: "New"; enabled: appController.profileEditable; onClicked: profileDialog.edit({}) }
                     Button {
@@ -2127,12 +2143,12 @@ ApplicationWindow {
                             const profile = Object.assign({}, profileDialog.editing, {
                                 name: profileName.text, radioType: profileType.currentText,
                                 adapterId: profileType.currentText === "Elecraft K4" ? "elecraft.k4" : profileType.currentText === "Icom IC-705" ? "icom.ic705" : "yaesu.ftx1",
-                                pathId: profileType.currentText === "Yaesu FTX-1" ? "usb-audio-cat" : "network",
+                                pathId: profileDialog.usbPath ? "usb-audio-cat" : "network",
                                 connectionMethod: profileTransport.currentText, host: profileHost.text,
                                 port: profilePort.value, password: profilePassword.text, username: profileUsername.text,
                                 serialPort: profileSerial.text, baudRate: profileBaud.value,
                                 audioInput: profileAudioIn.text, audioOutput: profileAudioOut.text,
-                                // FTX-1 TX audio is always the left channel.
+                                // FTX-1 TX audio is always the left channel; the IC-705 USB session sends both.
                                 outputChannel: 0, outputLatencyMs: profileOutputLatency.value })
                             if (appController.saveRadioProfile(profile).length) profileDialog.close()
                         }

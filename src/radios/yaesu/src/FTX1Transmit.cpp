@@ -54,6 +54,13 @@ bool FTX1Session::startTransmitWaveform(std::span<const float> samples, std::uin
   for (float sample:samples) if (!std::isfinite(sample) || std::abs(sample)>1) {
     txError_="Invalid FTX-1 PCM sample"; return false;
   }
+  const auto& route=requirements.route;
+  const auto waveformAudio=requirements.waveformAudioFrequencyHz ? requirements.waveformAudioFrequencyHz : route.audioFrequencyHz;
+  const auto shiftedDial=static_cast<std::int64_t>(route.dialFrequencyHz)+route.audioFrequencyHz-waveformAudio;
+  if (waveformAudio<200 || waveformAudio>3000 || shiftedDial<30000 || shiftedDial>470000000 ||
+      !amateurEmissionAllowed(static_cast<std::uint64_t>(shiftedDial),waveformAudio,route.mode)) {
+    txError_="Invalid FTX-1 fake-it audio frequency"; return false;
+  }
   if (!epoch) epoch=utc;
   const qint64 duration=static_cast<qint64>(samples.size())*1000000000LL/12000;
   if (epoch>utc+2000000000LL || (utc>epoch && utc-epoch>=(partial ? duration : 100000000LL))) {
@@ -63,6 +70,7 @@ bool FTX1Session::startTransmitWaveform(std::span<const float> samples, std::uin
   if (!endpoints_->beginOutput(error)) { txError_=error.toStdString(); return false; }
   txRequirements_=requirements; txReceiver_=requirements.route.receiver=="sub" ? 1 : 0;
   savedTxVfo_=txVfo_.value; savedMode_=modes_[txReceiver_];
+  txDialHz_=static_cast<std::uint64_t>(shiftedDial); fakeShift_=txDialHz_!=route.dialFrequencyHz;
   txSamples_.assign(samples.begin(),samples.end()); txCursor_=0; txGain_=gain;
   txEpoch_=epoch; txPartial_=partial; txClockOffset_=utc-mono; txClockHealthAt_=txLastTick_=mono;
   txClockHealthy_=true; txConfirmed_=txQueried_=0; rxRestored_=false;
@@ -70,6 +78,7 @@ bool FTX1Session::startTransmitWaveform(std::span<const float> samples, std::uin
   txState_=WaveformTransmitState::confirmingRoute; txDeadline_=mono+2000000000LL;
   commands_.clear();
   commands_.push_back(txReceiver_ ? "FT1;" : "FT0;");
+  if (fakeShift_) commands_.push_back(dialCommand(txDialHz_));
   commands_.push_back(txReceiver_ ? "MD1C;" : "MD0C;");
   poll(); txTimer_.start(); return true;
 }
@@ -85,8 +94,12 @@ void FTX1Session::resetTransmit() {
   txTimer_.stop(); endpoints_->stopOutput(); txSamples_.clear(); txCursor_=0;
   txState_=WaveformTransmitState::idle; txError_.clear();
   rxRestored_=true; keyMayBeActive_=false; restoringRoute_=awaitingRxAudio_=outputWritten_=false;
+  txDialHz_=0; fakeShift_=false;
   txVfo_=ptt_=usbInput_=dataShift_=alc_=swr_=powerHead_=forward_=Reading{};
   frequencyAt_={-1,-1}; modeAt_={-1,-1}; modes_={-1,-1}; frequencies_={}; powerAt_=-1;
+}
+QByteArray FTX1Session::dialCommand(std::uint64_t hz) const {
+  return QByteArray(txReceiver_ ? "FB" : "FA")+QByteArray::number(static_cast<qulonglong>(hz)).rightJustified(9,'0')+';';
 }
 void FTX1Session::txQueryWritten(const QByteArray& cmd) {
   if (!txBusy()) return;
@@ -113,7 +126,8 @@ bool FTX1Session::txWrite(const QByteArray& cmd) {
 bool FTX1Session::txRouteMatches() const {
   const auto now=clock_().second;
   return fresh(txVfo_.at,now) && txVfo_.value==(restoringRoute_ ? savedTxVfo_ : txReceiver_) &&
-    fresh(frequencyAt_[txReceiver_],now) && frequencies_[txReceiver_]==txRequirements_.route.dialFrequencyHz &&
+    fresh(frequencyAt_[txReceiver_],now) &&
+    frequencies_[txReceiver_]==(restoringRoute_ ? txRequirements_.route.dialFrequencyHz : txDialHz_) &&
     fresh(modeAt_[txReceiver_],now) && modes_[txReceiver_]==(restoringRoute_ ? savedMode_ : 12) &&
     fresh(usbInput_.at,now) && usbInput_.value==1 && fresh(dataShift_.at,now) && dataShift_.value==1500;
 }
@@ -142,6 +156,7 @@ void FTX1Session::serviceTransmit() {
     if (!restoringRoute_ && (txConfirmed_&pttBit) && !ptt_.value) {
       keyMayBeActive_=false; restoringRoute_=true; txConfirmed_=txQueried_=0;
       commands_.clear(); commands_.push_back(savedTxVfo_ ? "FT1;" : "FT0;");
+      if (fakeShift_) commands_.push_back(dialCommand(txRequirements_.route.dialFrequencyHz));
       const char mode=savedMode_<10 ? '0'+savedMode_ : 'A'+savedMode_-10;
       commands_.push_back(QByteArray(txReceiver_ ? "MD1" : "MD0")+mode+';');
       poll(); txDeadline_=now+3000000000LL;
@@ -204,12 +219,14 @@ void FTX1Session::serviceTransmit() {
     else if (now>=txDrainDeadline_) stopTransmit("FTX-1 USB output did not drain");
     return;
   }
-  // Keep no more than 40 ms ahead. A late event never sends a waveform backlog.
+  // Keep no more than the endpoint's lead ahead (40 ms on desktop). A late
+  // event never sends a waveform backlog.
+  const qint64 lead=std::max<qint64>(480,endpoints_->outputLeadFrames());
   const auto queued=endpoints_->outputQueuedFrames();
-  if (queued<0 || queued>720) { stopTransmit("FTX-1 USB queue depth invalid"); return; }
+  if (queued<0 || queued>lead*3/2) { stopTransmit("FTX-1 USB queue depth invalid"); return; }
   if (now>=txDrainDeadline_) { stopTransmit(outputWritten_ ? "FTX-1 USB output stalled" : "FTX-1 USB output accepted no audio"); return; }
-  const qint64 ahead=(now-txStreamStarted_)*12000/1000000000LL+480-static_cast<qint64>(txCursor_-txFirstCursor_);
-  const qint64 count=std::min<qint64>({240,480-queued,ahead,endpoints_->outputCapacityFrames(),
+  const qint64 ahead=(now-txStreamStarted_)*12000/1000000000LL+lead-static_cast<qint64>(txCursor_-txFirstCursor_);
+  const qint64 count=std::min<qint64>({lead/2,lead-queued,ahead,endpoints_->outputCapacityFrames(),
                                     static_cast<qint64>(txSamples_.size()-txCursor_)});
   if (count<=0) return;
   std::vector<float> chunk(count);

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "AppController.hpp"
+#ifdef Q_OS_IOS
+#include "IosIdleTimer.hpp"
+#endif
 
 #include <QGuiApplication>
 #include <QFontDatabase>
@@ -28,6 +31,11 @@ int main(int argc, char* argv[]) {
 
   QQmlApplicationEngine engine;
   AppController controller;
+#ifdef Q_OS_IOS
+  // Keep the screen on while a radio is connected; normal auto-lock otherwise.
+  QObject::connect(&controller, &AppController::connectionStateChanged, &controller,
+                   [&controller] { shdigi::ios::setIdleTimerDisabled(controller.connected()); });
+#endif
   controller.enableLogFiles();
   controller.startClockCheck();
   qInfo() << "Startup: controller ready in" << startup.elapsed() << "ms";

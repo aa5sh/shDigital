@@ -36,6 +36,10 @@ class FTX1Endpoints : public QObject {
   virtual qint64 outputCapacityFrames() const { return 0; }
   virtual qint64 outputQueuedFrames() const { return 0; }
   virtual bool outputUnderrun() const { return false; }
+  // How far ahead of real time (12 kHz frames) transmit audio is queued.
+  // Desktop: 480 (40 ms). iPadOS needs more: its main thread can stall ~30 ms.
+  // Halting discards the queue, so depth does not delay unkeying.
+  virtual qint64 outputLeadFrames() const { return 480; }
   virtual bool writeOutput(std::span<const float>) { return false; }
   virtual void stopOutput() {}
   // Bounded emergency unkey/readback before closing the CAT port.
@@ -74,6 +78,11 @@ class FTX1Session final : public RadioEventSource, public IRadioControl, public 
   std::string transmitError() const override { return txError_; }
   std::string transmitReadiness(const TxSafetySnapshot&) const override;
   std::int64_t preparationLeadNanoseconds() const override { return 1500000000LL; }
+  // Fake-it split: FT audio always goes to the radio at 1500 Hz (the DATA
+  // SHIFT centre). VFO A/B moves by (TX offset - 1500) for the transmission
+  // and is restored before receive is reported.
+  static constexpr std::uint32_t kFakeItAudioHz = 1500;
+  std::uint32_t fakeItAudioFrequencyHz() const override { return kFakeItAudioHz; }
   // CW through keyer memory 5 (the FTX-1 has no free-text keying command):
   // "KM5text;" writes up to 50 characters, "KY05;" plays them, "KY00;" stops.
   CwKeyerDialect cwDialect() const noexcept override { return CwKeyerDialect::yaesuMemory; }
@@ -99,6 +108,7 @@ class FTX1Session final : public RadioEventSource, public IRadioControl, public 
   void txQueryWritten(const QByteArray&);
   void txReadback(unsigned bit);
   bool txRouteMatches() const;
+  QByteArray dialCommand(std::uint64_t hz) const;
   bool feedbackFresh(qint64 now) const;
   bool txWrite(const QByteArray& command);
   void resetTransmit();
@@ -117,6 +127,8 @@ class FTX1Session final : public RadioEventSource, public IRadioControl, public 
   double txGain_{1};
   unsigned txQueried_{}, txConfirmed_{};
   int savedTxVfo_{}, savedMode_{}, txReceiver_{};
+  std::uint64_t txDialHz_{}; // dial while keyed; differs from the route dial under fake-it
+  bool fakeShift_{};
   qint64 txDeadline_{}, txEpoch_{}, txClockOffset_{}, txLastTick_{}, txClockHealthAt_{},
     txStreamStarted_{}, txDrainDeadline_{}, txRestoreAt_{}, txNextUnkey_{}, lastAudioMono_{};
   bool txPartial_{}, txClockHealthy_{true}, rxRestored_{true}, keyMayBeActive_{},

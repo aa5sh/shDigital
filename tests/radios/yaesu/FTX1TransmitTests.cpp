@@ -81,6 +81,52 @@ class FTX1TransmitTests : public QObject {
     QVERIFY(r.usb->keys==1 && r.usb->unkeys>=1);
     for (const auto& cmd:r.usb->commands) QVERIFY(!cmd.startsWith("PC") || cmd=="PC;");
   }
+  void fakeItShiftsDialAndRestores() {
+    Rig r;
+    r.requirements.route.audioFrequencyHz=1100; r.requirements.waveformAudioFrequencyHz=1500;
+    std::vector<std::uint64_t> reported;
+    QObject::connect(r.session.get(),&FTX1Session::telemetryUpdated,[&](const RadioTelemetryUpdate& u) {
+      if (u.mainFrequencyHz) reported.push_back(*u.mainFrequencyHz);
+    });
+    QVERIFY(r.start());
+    std::uint64_t keyedDial=0;
+    for (int i=0;i<900 && r.session->transmitState()!=WaveformTransmitState::complete;++i) {
+      r.step(); if (r.usb->ptt) keyedDial=r.usb->frequency[0];
+    }
+    QCOMPARE(r.session->transmitState(),WaveformTransmitState::complete);
+    // RF = 14,073,600 + 1500 = 14,074,000 + 1100.
+    QCOMPARE(keyedDial,std::uint64_t(14073600));
+    QCOMPARE(r.usb->frequencyChangesWhileKeyed,0);
+    QCOMPARE(r.usb->frequency[0],std::uint64_t(14074000));
+    QVERIFY(r.session->receiveRestored()); QVERIFY(!r.usb->ptt);
+    const auto shiftAt=r.usb->commands.indexOf("FA014073600;"), keyAt=r.usb->commands.indexOf("TX1;");
+    const auto restoreAt=r.usb->commands.indexOf("FA014074000;");
+    QVERIFY(shiftAt>=0 && keyAt>shiftAt && restoreAt>keyAt);
+    // The app never sees the shifted dial, so it does not treat TX as a retune.
+    QVERIFY(std::find(reported.begin(),reported.end(),std::uint64_t(14073600))==reported.end());
+  }
+  void fakeItHaltRestoresDial() {
+    Rig r;
+    r.requirements.route.audioFrequencyHz=2400; r.requirements.waveformAudioFrequencyHz=1500;
+    QVERIFY(r.start());
+    for (int i=0;i<400 && r.session->transmitState()!=WaveformTransmitState::streaming;++i) r.step();
+    QCOMPARE(r.usb->frequency[0],std::uint64_t(14074900));
+    r.session->haltTransmitWaveform(); r.step(1500);
+    QCOMPARE(r.session->transmitState(),WaveformTransmitState::complete);
+    QCOMPARE(r.usb->frequency[0],std::uint64_t(14074000));
+  }
+  void txAudioAlwaysLeftChannel() {
+    Rig r; QCOMPARE(r.usb->openedOutputChannel,0);
+    r.options.outputChannel=1;
+    r.session->disconnect(); QVERIFY(r.session->connectRadio(r.options));
+    QCOMPARE(r.usb->openedOutputChannel,0);
+  }
+  void fakeItRejectsBadAudio() {
+    Rig r;
+    r.requirements.waveformAudioFrequencyHz=100;
+    QVERIFY(!r.start()); QVERIFY(!r.session->transmitError().empty());
+    QVERIFY(r.usb->commands.indexOf("TX1;")<0);
+  }
   void partialSlotTrimsAndLatency() {
     Rig r; r.options.outputLatencyMilliseconds=40;
     r.session->disconnect(); QVERIFY(r.session->connectRadio(r.options));

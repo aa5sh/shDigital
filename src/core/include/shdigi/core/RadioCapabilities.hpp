@@ -37,6 +37,8 @@ struct RadioCapabilities {
   bool localTxAudio{false};
   int rawSignalMaximum{42};
   int alcReference{7};
+  // Raw ALC the radio reports with no ALC action (its own meter reads zero).
+  int alcIdle{0};
 
   [[nodiscard]] bool hasReceiver(const ReceiverId& id) const;
 };

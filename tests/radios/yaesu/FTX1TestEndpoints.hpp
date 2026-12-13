@@ -10,12 +10,14 @@ class FakeUsb final : public FTX1Endpoints {
     silentQueries{}, echoSetters{}, dropPtt{}, wrongMode{}, latePtt{};
   int mode[2]{2,12}, vfo{}, keys{}, unkeys{}, flushes{}, forceReceives{};
   std::uint64_t frequency[2]{14074000,144174000};
+  int frequencyChangesWhileKeyed{};
   int alc{}, swr{12};
   bool ptt{};
   qint64 firstWrite{-1}, sent{}, queueStart{-1};
   std::vector<float> received;
   QList<QByteArray> commands;
-  bool open(const RadioConnectionOptions&, QString&) override { opened=true; return true; }
+  int openedOutputChannel{-1};
+  bool open(const RadioConnectionOptions& o, QString&) override { opened=true; openedOutputChannel=o.outputChannel; return true; }
   void close() override { opened=false; }
   bool outputAvailable() const override { return available; }
   bool beginOutput(QString& error) override { error="fake output busy"; firstWrite=queueStart=-1; sent=0; received.clear(); return !rejectOutput; }
@@ -40,6 +42,10 @@ class FakeUsb final : public FTX1Endpoints {
     if (cmd=="TX1;") { ++keys; if (!refuseKey) ptt=true; setter=true; }
     if (cmd=="TX0;") { ++unkeys; if (!refuseUnkey) ptt=false; setter=true; }
     if (cmd=="FT0;" || cmd=="FT1;") { vfo=cmd[2]-'0'; setter=true; }
+    if (cmd.size()==12 && (cmd.startsWith("FA") || cmd.startsWith("FB"))) {
+      frequency[cmd[1]=='B']=cmd.mid(2,9).toULongLong(); setter=true;
+      if (ptt) ++frequencyChangesWhileKeyed;
+    }
     if (cmd.size()==5 && cmd.startsWith("MD")) {
       mode[cmd[2]-'0']=wrongMode ? 2 : cmd[3]<='9' ? cmd[3]-'0' : cmd[3]-'A'+10; setter=true;
     }

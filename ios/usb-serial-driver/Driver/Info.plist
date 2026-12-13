@@ -170,6 +170,6 @@
 		</dict>
 	</dict>
 	<key>OSBundleUsageDescription</key>
-	<string>Lets the app send CAT and CI-V commands to a Yaesu FTX-1 or Icom IC-705 over USB.</string>
+	<string>Lets shDigital send CAT and CI-V commands to a Yaesu FTX-1 or Icom IC-705 over USB.</string>
 </dict>
 </plist>

@@ -279,6 +279,19 @@ to change them. Do not include them in a source commit automatically.
   so the spike overrides it with IOProbeScore. The same driver now also
   covers the IC-705 CDC-ACM ports; verified 2026-12-13 with a CI-V
   read-frequency round trip on USB port 1.
+  The FTX-1 session now uses it on iPad: the driver moved to
+  [ios/usb-serial-driver](../ios/usb-serial-driver/README.md), the iPad build
+  embeds it, and CAT goes through `FTX1CatPort` (QSerialPort on desktop,
+  DriverKit on iPadOS). Verified on air 2026-12-13 from the iPad: CAT, RX/TX
+  USB audio and a completed FT4 contact. iPadOS presents the FTX-1 codec as a
+  wired headset (MicrophoneWired/Headphones); TX checks that route and the iPad
+  volume, keeps 150 ms of audio queued and requests 48 kHz / 10 ms I/O.
+  FTX-1 TX audio must be on the left USB channel (the right channel keys but
+  adds a -16 dB distortion skirt), so the channel is no longer a profile choice.
+  FTX-1 FT transmissions use fake-it split (audio at 1500 Hz, VFO shifted and
+  restored), and "Test TX level" now calibrates the FTX-1: it stops at 90% of
+  the RF power setting or when raw ALC rises 8 above its idle (~16), backs off
+  and confirms. FT2 still cannot finish FTX-1 route confirmation in time.
 - Hound on-air interoperability remains pending an available conventional Fox.
 
 ## Release packaging update

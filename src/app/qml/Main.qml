@@ -231,31 +231,38 @@ ApplicationWindow {
     Dialog {
         id: ic705CalibrationDialog
         objectName: "ic705CalibrationDialog"
-        title: "Test IC-705 transmit level"
+        title: appController.ic705LevelTestAvailable ? "Test IC-705 transmit level" : "Test transmit level"
         modal: true
         anchors.centerIn: parent
         width: Math.min(460, window.width - 40)
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: ic705AlcCeiling.currentIndex = Math.max(0, [10, 15, 20, 25].indexOf(appController.ic705AlcLimit))
-        onAccepted: appController.startIC705Calibration([10, 15, 20, 25][ic705AlcCeiling.currentIndex], ic705AutoFind.checked)
+        onAccepted: appController.ic705LevelTestAvailable
+                    ? appController.startIC705Calibration([10, 15, 20, 25][ic705AlcCeiling.currentIndex], ic705AutoFind.checked)
+                    : appController.startTxLevelTest(ic705AutoFind.checked)
         ColumnLayout {
             width: parent.width
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: "This transmits a test tone for up to 12 seconds on the current frequency. "
-                      + "Use a dummy load or a clear frequency. Choose RF power on the radio (50% = 5 W). "
-                      + "Automatic search uses 1% audio steps, then backs off and checks the lowest level where power stops rising. It saves the actual power reached. Manual testing holds a constant 1500 Hz tone and lets you adjust TX audio. HALT TX stops the test."
+                      + "Use a dummy load or a clear frequency. Choose RF power on the radio"
+                      + (appController.ic705LevelTestAvailable ? " (50% = 5 W). " : ". ")
+                      + "Automatic search raises the audio in " + (appController.ic705LevelTestAvailable ? "1%" : "3% (1% near full power)")
+                      + " steps, then backs off and checks the lowest level where power stops rising. It saves that level and the actual power reached. Manual testing holds a constant 1500 Hz tone and lets you adjust TX audio. HALT TX stops the test."
+                      + (appController.ic705LevelTestAvailable ? "" : " Leave the FTX-1 MOD gain fixed; if ALC trips first, lower MOD gain and run it again.")
             }
             CheckBox { id: ic705AutoFind; text: "Find power plateau automatically"; checked: true }
-            Label { text: "ALC ceiling (% of app meter reference)" }
+            Label { text: "ALC ceiling (% of app meter reference)"; visible: appController.ic705LevelTestAvailable }
             ComboBox {
+                visible: appController.ic705LevelTestAvailable
                 id: ic705AlcCeiling
                 objectName: "ic705AlcCeiling"
                 model: ["10%", "15%", "20%", "25%"]
                 Layout.fillWidth: true
             }
             Label {
+                visible: appController.ic705LevelTestAvailable
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: "These are app meter limits, not Icom recommendations or RF power percentages. "
@@ -1305,19 +1312,30 @@ ApplicationWindow {
                     objectName: mainReceiver ? "mainWaterfallMouse" : "subWaterfallMouse"
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.CrossCursor
-                    onClicked: function(mouse) {
-                        const hz = window.waterfallFrequency(mouse.x, width)
+                    // secondary = right-click, or press-and-hold on a touch screen.
+                    function pick(x, secondary) {
+                        const hz = window.waterfallFrequency(x, width)
                         if (receiverPane.rttyMode) {
-                            receiverPane.rtty.tune(hz, mouse.button !== Qt.RightButton)
+                            receiverPane.rtty.tune(hz, !secondary)
                             return
                         }
                         if (receiverPane.cwMode) {
-                            receiverPane.cw.setPitchCenter(mouse.button === Qt.RightButton ? 0 : hz)
+                            receiverPane.cw.setPitchCenter(secondary ? 0 : hz)
                             return
                         }
-                        appController.setWaterfallFrequency(mainReceiver, hz, mouse.button === Qt.RightButton)
+                        appController.setWaterfallFrequency(mainReceiver, hz, secondary)
                     }
-                    ToolTip.visible: containsMouse
+                    onClicked: function(mouse) { pick(mouse.x, mouse.button === Qt.RightButton) }
+                    // iPad: a finger has no right button. Holding counts as one;
+                    // MouseArea then skips the click on release.
+                    onPressAndHold: function(mouse) {
+                        if (!window.tabletWindow || mouse.button !== Qt.LeftButton) {
+                            mouse.accepted = false
+                            return
+                        }
+                        pick(mouse.x, true)
+                    }
+                    ToolTip.visible: containsMouse && !window.tabletWindow
                     ToolTip.text: receiverPane.rttyMode
                                   ? "Left-click a signal's centre: tune and snap to it. Right-click: tune exactly here."
                                   : receiverPane.cwMode
@@ -2021,7 +2039,6 @@ ApplicationWindow {
             profileBaud.value = profile.baudRate || 38400
             profileAudioIn.text = profile.audioInput || ""
             profileAudioOut.text = profile.audioOutput || ""
-            profileOutputChannel.value = (profile.outputChannel || 0) + 1
             profileOutputLatency.value = profile.outputLatencyMs || 0
             refreshDevices()
         }
@@ -2097,12 +2114,10 @@ ApplicationWindow {
                 TextField { id: profileAudioOut; visible: profileType.currentText === "Yaesu FTX-1"; placeholderText: "Saved USB output device ID"; Layout.fillWidth: true }
                 RowLayout {
                     visible: profileType.currentText === "Yaesu FTX-1"
-                    Label { text: "Output channel (1–2)" }
-                    SpinBox { id: profileOutputChannel; from: 1; to: 2; value: 1 }
                     Label { text: "Output latency estimate (ms)" }
                     SpinBox { id: profileOutputLatency; from: 0; to: 500; editable: true }
                 }
-                Label { text: "K4 and IC-705 Network support RX/TX. FTX-1: Main RX channel 1, Sub RX channel 2; only one HF receiver. TX requires MODE DATA source USB and DATA SHIFT 1500 Hz. Start with low TX audio; verify output latency on hardware. Disable RTS/DTR PTT and VOX on the radio. Profiles switch without restarting."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Label { text: "K4 and IC-705 Network support RX/TX. FTX-1: Main RX channel 1, Sub RX channel 2; only one HF receiver. TX requires MODE DATA source USB and DATA SHIFT 1500 Hz; TX audio is sent on the left channel. Start with low TX audio; verify output latency on hardware. Disable RTS/DTR PTT and VOX on the radio. Profiles switch without restarting."; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 RowLayout {
                     Button { text: "New"; enabled: appController.profileEditable; onClicked: profileDialog.edit({}) }
                     Button {
@@ -2117,7 +2132,8 @@ ApplicationWindow {
                                 port: profilePort.value, password: profilePassword.text, username: profileUsername.text,
                                 serialPort: profileSerial.text, baudRate: profileBaud.value,
                                 audioInput: profileAudioIn.text, audioOutput: profileAudioOut.text,
-                                outputChannel: profileOutputChannel.value - 1, outputLatencyMs: profileOutputLatency.value })
+                                // FTX-1 TX audio is always the left channel.
+                                outputChannel: 0, outputLatencyMs: profileOutputLatency.value })
                             if (appController.saveRadioProfile(profile).length) profileDialog.close()
                         }
                     }
@@ -2181,7 +2197,11 @@ ApplicationWindow {
             RowLayout {
                 TextField { id: logFilter; placeholderText: "Filter callsign / name / country / mode"; Layout.fillWidth: true }
                 Button { text: "New QSO"; onClicked: logEditor.openEntry({stationCall: appController.stationCallsign, stationGrid: appController.stationGrid, mode: "FT8"}) }
-                Button { text: "Export ADIF…"; onClicked: adifExport.open() }
+                Button {
+                    text: window.tabletWindow ? "Share ADIF…" : "Export ADIF…"
+                    // iPadOS cannot save through the file dialog; use the share sheet.
+                    onClicked: window.tabletWindow ? appController.stationStore.shareAdif() : adifExport.open()
+                }
             }
             CheckBox { text: "Automatically log completed QSOs"; checked: appController.stationStore.autoLog; onToggled: appController.stationStore.autoLog = checked }
             Label { text: appController.stationStore.status; Layout.fillWidth: true; wrapMode: Text.Wrap }
@@ -2624,7 +2644,8 @@ ApplicationWindow {
                     Label {
                         text: appController.decodeSelected
                               ? appController.selectedMessage + " | TX " + appController.selectedAudioFrequency
-                              : "Right-click the waterfall to set held TX audio"
+                              : (window.tabletWindow ? "Press and hold the waterfall to set held TX audio"
+                                                     : "Right-click the waterfall to set held TX audio")
                         color: "#aeb9c6"
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -2657,7 +2678,7 @@ ApplicationWindow {
                     ToolTip.text: appController.txWorkflowStatus
                 }
                 Button {
-                    visible: appController.ic705LevelTestAvailable && appController.transmitSupported
+                    visible: appController.txLevelTestAvailable && appController.transmitSupported
                     text: "Test TX level"
                     enabled: !appController.txPreviewRunning && !appController.automaticQso
                     onClicked: ic705CalibrationDialog.open()

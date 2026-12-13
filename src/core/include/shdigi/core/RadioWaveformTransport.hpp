@@ -23,6 +23,9 @@ class IRadioWaveformTransport {
   virtual WaveformTransmitState transmitState() const = 0;
   virtual std::string transmitError() const = 0;
   virtual std::int64_t preparationLeadNanoseconds() const { return 750000000; }
+  // Nonzero: generate FT waveforms at this audio frequency and set
+  // TxSafetySnapshot::waveformAudioFrequencyHz; the radio shifts its dial.
+  virtual std::uint32_t fakeItAudioFrequencyHz() const { return 0; }
   // Native preflight; an empty result means ready for route preparation.
   virtual std::string transmitReadiness(const TxSafetySnapshot&) const { return {}; }
 };

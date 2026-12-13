@@ -35,7 +35,10 @@ const RadioCapabilities& FTX1Descriptor::capabilities() const noexcept {
   static const RadioCapabilities value{
     .receivers = {{"main", "Main", ReceiverRole::main}, {"sub", "Sub", ReceiverRole::sub}},
     .independentReceiverTuning = true, .serialCat = true, .meters = true,
-    .localRxAudio = true, .localTxAudio = true, .rawSignalMaximum = 255, .alcReference = 64};
+    .localRxAudio = true, .localTxAudio = true, .rawSignalMaximum = 255, .alcReference = 64,
+    // Measured 2026-12-13: raw 15-16 while transmitting with the radio's ALC
+    // meter at zero; ~21 still reads almost zero.
+    .alcIdle = 16};
   return value;
 }
 RadioRoutePlan FTX1Descriptor::buildRoutePlan(const RadioRouteSnapshot& saved, const TxRouteIntent& intent) const {
@@ -120,11 +123,15 @@ bool FTX1Session::connectRadio(const RadioConnectionOptions& options) {
     emit failure("Select FTX-1 Enhanced CAT-1 port, supported baud and stereo USB input device"); return false;
   }
   disconnect(); options_ = options;
+  // The FTX-1 takes TX audio from the left USB channel. Audio on the right
+  // still keys power but arrives distorted (measured 2026-12-13: -16 dB
+  // skirt vs -42 dB on the left), so the channel is not a choice.
+  options_.outputChannel = 0;
   const auto [utc, mono] = clock_(); clockOffset_ = utc - mono;
   lastCat_ = lastAudio_ = mono;
   state(RadioConnectionState::connecting);
   QString error;
-  if (!endpoints_->open(options, error)) {
+  if (!endpoints_->open(options_, error)) {
     if (state_ == RadioConnectionState::connecting) fail(error);
     return false;
   }
@@ -137,6 +144,8 @@ void FTX1Session::disconnect() {
   endpoints_->stopOutput();
   const bool wasTransmitting=txBusy() || keyMayBeActive_;
   const bool unkeyConfirmed=!wasTransmitting || endpoints_->forceReceive();
+  // Best effort: put a fake-it dial back before the port closes.
+  if (wasTransmitting && fakeShift_) endpoints_->writeCat(dialCommand(txRequirements_.route.dialFrequencyHz));
   shutdownUnconfirmed_=!unkeyConfirmed;
   endpoints_->close(); resetTransmit();
   if (!unkeyConfirmed && !disconnecting_) emit failure("FTX-1 disconnected with PTT unconfirmed; check the radio");
@@ -152,7 +161,14 @@ void FTX1Session::serviceCat() {
 }
 void FTX1Session::poll() {
   if (!active(state_)) return;
-  if (txBusy()) {
+  if (txBusy() && txState_==WaveformTransmitState::streaming) {
+    // Forward power and ALC every fourth command (~220 ms) so level
+    // calibration sees ALC climb as soon as power does; every route readback
+    // still refreshes well inside 2.5 s (16 commands, ~880 ms).
+    for (auto cmd : {"TX;","RM5;","RM4;","FT;","RM5;","RM4;",txReceiver_ ? "FB;" : "FA;","RM6;",
+                    "RM5;","RM4;",txReceiver_ ? "MD1;" : "MD0;","PC;","RM5;","RM4;","EX010413;","EX010418;"})
+      commands_.emplace_back(cmd);
+  } else if (txBusy()) {
     for (auto cmd : {"FT;",txReceiver_ ? "FB;" : "FA;",txReceiver_ ? "MD1;" : "MD0;",
                     "EX010413;","EX010418;","TX;","RM4;","RM6;","PC;","RM5;"}) commands_.emplace_back(cmd);
   } else {
@@ -226,8 +242,11 @@ void FTX1Session::receiveCat(const QByteArray& bytes) {
         const int rx=f[1]=='A' ? 0 : 1;
         frequencies_[rx]=hz; frequencyAt_[rx]=clock_().second;
         if (rx==txReceiver_) txReadback(frequencyBit);
-        if (rx==0) { update.mainFrequencyHz = hz; readbacks_ |= 1; }
-        else { update.subFrequencyHz = hz; readbacks_ |= 2; }
+        // A fake-it dial is internal to the transmission: the app keeps the
+        // route dial, so it sees no retune and does not revalidate TX.
+        const bool shifted=txBusy() && fakeShift_ && rx==txReceiver_;
+        if (!shifted && rx==0) { update.mainFrequencyHz = hz; readbacks_ |= 1; }
+        else if (!shifted) { update.subFrequencyHz = hz; readbacks_ |= 2; }
         valid = true;
       }
     } else if (f.size() == 4 && f.startsWith("MD") && (f[2] == '0' || f[2] == '1') && QByteArray("123456789ABCDEFHI").contains(f[3])) {

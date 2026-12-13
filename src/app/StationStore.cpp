@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "StationStore.hpp"
 #include "SecretStore.hpp"
+#ifdef Q_OS_IOS
+#include "IosShare.hpp"
+#endif
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -361,14 +364,40 @@ QByteArray StationStore::qsoAdif(const QVariantMap& entry) {
   return adifHeader + adifRecord(entry);
 }
 
-bool StationStore::exportAdif(const QUrl& url) {
+std::optional<QByteArray> StationStore::adifExportData() {
   QByteArray output(adifHeader);
   QSqlQuery query(db_);
-  if (!query.exec("SELECT data FROM qsos ORDER BY started,id")) return fail("Cannot read logbook for export");
+  if (!query.exec("SELECT data FROM qsos ORDER BY started,id")) { fail("Cannot read logbook for export"); return std::nullopt; }
   while (query.next()) {
     const auto row = QJsonDocument::fromJson(query.value(0).toByteArray()).object().toVariantMap();
     output += adifRecord(row);
   }
+  return output;
+}
+
+bool StationStore::shareAdif() {
+#ifdef Q_OS_IOS
+  const auto output = adifExportData();
+  if (!output) return false;
+  const auto dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+  const auto path = dir + QStringLiteral("/shDigital-log-%1.adi")
+      .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmm")));
+  QFile file(path);
+  if (!QDir().mkpath(dir) || !file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+      file.write(*output) != output->size()) return fail("Cannot write ADIF file");
+  file.close();
+  QString error;
+  if (!shdigi::ios::shareFile(path, error)) return fail(QStringLiteral("Cannot share ADIF file: ") + error);
+  status_ = "ADIF ready to share"; emit statusChanged(); return true;
+#else
+  return fail("Sharing the log is only available on iPad");
+#endif
+}
+
+bool StationStore::exportAdif(const QUrl& url) {
+  const auto data = adifExportData();
+  if (!data) return false;
+  const QByteArray& output = *data;
   QSaveFile file(url.toLocalFile());
   if (!file.open(QIODevice::WriteOnly) || file.write(output) != output.size() || !file.commit()) return fail("Cannot write ADIF file");
   status_ = "ADIF exported"; emit statusChanged(); return true;

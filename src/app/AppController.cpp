@@ -12,10 +12,8 @@
 #include "shdigi/ftx/MessageEncoder.hpp"
 #include "shdigi/ftx/WaveformGenerator.hpp"
 
-#ifndef Q_OS_IOS
 #include "shdigi/radios/yaesu/FTX1Session.hpp"
-#include <QSerialPortInfo>
-#endif
+#include "shdigi/radios/yaesu/FTX1CatPort.hpp"
 #include <QMediaDevices>
 #include <QAudioDevice>
 #include <QDateTime>
@@ -25,7 +23,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_IOS)
 #include <QCoreApplication>
 #include <QPermission>
 #endif
@@ -47,6 +45,12 @@
 #include <utility>
 
 namespace {
+#ifdef Q_OS_IOS
+constexpr auto kMicrophoneSettingsHint = "Allow microphone access for USB radio capture in Settings → Privacy & Security → Microphone.";
+#else
+constexpr auto kMicrophoneSettingsHint = "Allow microphone access for USB radio capture in macOS Privacy settings.";
+#endif
+
 shdigi::RadioAdapterRegistry builtInRadioRegistry() {
   shdigi::RadioAdapterRegistry registry;
   registry.registerAdapter(shdigi::k4::adapterDescriptor(), [] {
@@ -55,11 +59,9 @@ shdigi::RadioAdapterRegistry builtInRadioRegistry() {
   registry.registerAdapter(shdigi::icom::ic705AdapterDescriptor(), [] {
     return shdigi::icom::createIC705NetworkSession();
   });
-#ifndef Q_OS_IOS
   registry.registerAdapter(shdigi::yaesu::ftx1Descriptor(), [] {
     return std::make_unique<shdigi::yaesu::FTX1Session>();
   }, "usb-audio-cat");
-#endif
   return registry;
 }
 }  // namespace
@@ -2546,6 +2548,13 @@ void AppController::startIC705Calibration(int alcLimitPercent, bool autoFind) {
   startWaveformTransmission(true, autoFind);
 }
 
+void AppController::startTxLevelTest(bool autoFind) {
+  if (radioAdapter_->id() == "icom.ic705") { startIC705Calibration(0, autoFind); return; }
+  if (radioAdapter_->id() != "yaesu.ftx1" || txPreviewRunning()) return;
+  haltTx();
+  startWaveformTransmission(true, autoFind);
+}
+
 std::optional<QString> AppController::waveformPreflightFailure(
     const shdigi::TxSafetySnapshot& safety, const bool calibration) {
   if (radioAdapter_->id() == "icom.ic705") {
@@ -2571,7 +2580,9 @@ std::optional<QString> AppController::waveformPreflightFailure(
       return QStringLiteral("Radio TX blocked: ") + reasons.join(QStringLiteral(" · "));
     }
   } else {
-    if (calibration) return QString();
+    if (calibration && radioAdapter_->id() != "yaesu.ftx1") return QString();
+    if (calibration && exactPowerWatts_ <= 0)
+      return QStringLiteral("Radio TX blocked: Set RF power above zero");
     auto* transport = dynamic_cast<shdigi::IRadioWaveformTransport*>(radioSession_.get());
     if (!transport) return QString();
     const auto reason = transport->transmitReadiness(safety);
@@ -2612,7 +2623,8 @@ void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
   const auto message = calibration ? std::string("Calibration tone") : selectedQsoMessage().toStdString();
   std::vector<float> samples;
   if (calibration) {
-    samples.resize(12 * 12000);
+    // 14 s on the FTX-1 (limit 15 s): its search ends with settle-and-check steps.
+    samples.resize((radioAdapter_->id() == "yaesu.ftx1" ? 14 : 12) * 12000);
     for (std::size_t i = 0; i < samples.size(); ++i) {
       const double fade = std::min({1.0, i / 60.0, (samples.size() - 1 - i) / 60.0});
       samples[i] = static_cast<float>(0.95 * fade * std::sin(2 * std::numbers::pi * 1500 * i / 12000.0));
@@ -2620,8 +2632,13 @@ void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
   } else {
     const auto encoded = shdigi::ftx::encodeMessage(safety.route.mode, message);
     if (!encoded.succeeded()) { errorText_ = QString::fromStdString(encoded.error); emit errorTextChanged(); return; }
+    // Fake-it split: the radio shifts its dial; the audio stays mid-passband.
+    const auto* transport = dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get());
+    if (const auto fakeIt = transport ? transport->fakeItAudioFrequencyHz() : 0U)
+      safety.waveformAudioFrequencyHz = fakeIt;
+    const auto waveformAudioHz = safety.waveformAudioFrequencyHz ? safety.waveformAudioFrequencyHz : safety.route.audioFrequencyHz;
     auto waveform = shdigi::ftx::generateWaveform(safety.route.mode, encoded.tones,
-        safety.route.audioFrequencyHz, std::min(0.95, shdigi::txAudioGain(txAudioLevelPercent_)));
+        waveformAudioHz, std::min(0.95, shdigi::txAudioGain(txAudioLevelPercent_)));
     if (waveform.samples.empty()) {
       errorText_ = QStringLiteral("Radio waveform rejected: %1, %2 Hz, audio %3%, %4 tones.")
           .arg(modeName(safety.route.mode))
@@ -2636,8 +2653,11 @@ void AppController::startWaveformTransmission(bool calibration, bool autoFind) {
   const auto parity = houndMode_ ? 1 : 1 - (selectedRxSlotEpochNanoseconds_ / duration) % 2;
   WaveformTransmission transmission;
   if (calibration) {
+    // Give the radio its full preparation lead (FTX-1: 1.5 s) before the tone.
+    const auto* transport = dynamic_cast<const shdigi::IRadioWaveformTransport*>(radioSession_.get());
+    const qint64 lead = std::max<qint64>(800'000'000, transport ? transport->preparationLeadNanoseconds() + 200'000'000 : 0);
     transmission.plan = {.route = safety.route, .message = message,
-        .slotStartEpochNanoseconds = now + 800'000'000,
+        .slotStartEpochNanoseconds = now + lead,
         .transmitDurationNanoseconds = static_cast<qint64>(samples.size()) * 1'000'000'000LL / 12000};
   } else {
     // Share K4 timing: resume the current matching slot while its waveform
@@ -2724,10 +2744,12 @@ void AppController::updateWaveformTransmission() {
     const auto ms = QDateTime::currentMSecsSinceEpoch();
     if (!pending.calibrationStepAt)
       pending.calibrationStepAt = std::max(ms, pending.plan.slotStartEpochNanoseconds / 1'000'000LL);
-    const auto feedbackAt = std::min({ic705AlcAt_, ic705SwrAt_, ic705ForwardPowerAt_});
+    // The FTX-1 polls power several times per ALC/SWR readback; pace on power.
+    const bool ftx1 = radioAdapter_->id() == "yaesu.ftx1";
+    const auto feedbackAt = ftx1 ? std::min(ic705ForwardPowerAt_, ic705AlcAt_) : std::min({ic705AlcAt_, ic705SwrAt_, ic705ForwardPowerAt_});
     if (pending.autoFind && std::abs(exactPowerWatts_ - pending.calibrationTargetWatts) >= 0.05) {
       pending.calibrationResult = QStringLiteral("Level search stopped: RF power setting changed");
-    } else if (pending.autoFind && ms - pending.calibrationStepAt >= 200 &&
+    } else if (pending.autoFind && ms - pending.calibrationStepAt >= (ftx1 && pending.plateauChecking ? 500 : 200) &&
                feedbackAt > pending.calibrationFeedbackAt && feedbackAt > pending.calibrationStepAt + 100 &&
                ms - feedbackAt < 500 && ic705ForwardPower_ && ic705Alc_ && ic705Swr_) {
       pending.calibrationFeedbackAt = feedbackAt;
@@ -2736,7 +2758,55 @@ void AppController::updateWaveformTransmission() {
       if (pending.calibrationStepPower.size() >= 2) {
         const double power = (pending.calibrationStepPower[0] + pending.calibrationStepPower[1]) / 2;
         pending.calibrationStepPower.clear();
-        if (pending.plateauChecking) {
+        if (ftx1) {
+          // Raw ALC relative to this test's own baseline; the radio's meter
+          // reads zero while the raw value sits near 20.
+          pending.calibrationAlcBaseline = std::min(pending.calibrationAlcBaseline, liveAlc_);
+          logSequenceEvent(QStringLiteral("cal    %1 audio %2% · %3 W of %4 W · ALC raw %5 (baseline %6)")
+              .arg(pending.plateauChecking ? "check" : "step").arg(pending.calibrationLevel)
+              .arg(power, 0, 'f', 1).arg(exactPowerWatts_, 0, 'f', 0).arg(liveAlc_).arg(pending.calibrationAlcBaseline));
+        }
+        if (ftx1 && pending.plateauChecking) {
+          // Confirm the chosen level: full power without ALC climbing.
+          // The FTX-1's ALC acts as output reaches the power setting; step
+          // down 1% at a time (meters settle 500 ms) until it is back near its
+          // baseline.
+          const int alcRise = liveAlc_ - pending.calibrationAlcBaseline;
+          if (alcRise >= 8 && pending.calibrationBackoffs >= 6)
+            pending.calibrationResult = QStringLiteral("ALC still active at %1%; lower the FTX-1 MOD gain and run the test again").arg(pending.calibrationLevel);
+          else if (alcRise >= 8) {
+            ++pending.calibrationBackoffs;
+            pending.calibrationLevel = std::max(1, pending.calibrationLevel - 1);
+            pending.calibrationStepAt = ms;
+            if (!tx.setTransmitAudioGain(std::min(0.95, shdigi::txAudioGain(pending.calibrationLevel)) / 0.95))
+              pending.calibrationResult = QStringLiteral("Level test stopped: audio level update failed");
+          } else {
+            pending.calibrationReached = true;
+            pending.calibrationPowerWatts = power;
+            pending.calibrationResult = QStringLiteral("TX level saved · audio %1% · %2 W · ALC raw %3 (baseline %4)")
+                .arg(pending.calibrationLevel).arg(power, 0, 'f', 1).arg(liveAlc_).arg(pending.calibrationAlcBaseline);
+          }
+        } else if (ftx1) {
+          // FTX-1: 3% steps until 60% of the RF power setting, then 1%. At
+          // 90% of the setting, or when ALC starts to climb, back off one step
+          // and confirm: on the FTX-1, ALC jumps right at full power.
+          const int alcRise = liveAlc_ - pending.calibrationAlcBaseline;
+          const bool fine = exactPowerWatts_ > 0 && power >= exactPowerWatts_ * 0.6;
+          const bool idle = power < std::max(0.5, exactPowerWatts_ * 0.1);
+          const bool full = exactPowerWatts_ > 0 && power >= exactPowerWatts_ * 0.9;
+          if (full || alcRise >= 8) {
+            pending.plateauChecking = true;
+            pending.plateauReferencePower = power;
+            pending.calibrationLevel = std::max(1, pending.calibrationLevel - (fine ? 1 : 3));
+          } else if (pending.calibrationLevel >= 100) {
+            pending.calibrationResult = QStringLiteral("Full power not reached at 100% audio; raise the FTX-1 MOD gain and run the test again");
+          } else pending.calibrationLevel = std::min(100, pending.calibrationLevel + (fine ? 1 : idle ? 5 : 3));
+          if (pending.calibrationResult.isEmpty()) {
+            pending.calibrationStepAt = ms;
+            if (!tx.setTransmitAudioGain(std::min(0.95, shdigi::txAudioGain(pending.calibrationLevel)) / 0.95))
+              pending.calibrationResult = QStringLiteral("Level test stopped: audio level update failed");
+          }
+        } else if (pending.plateauChecking) {
           if (power >= pending.plateauReferencePower * 0.9 && power <= pending.plateauReferencePower * 1.1) {
             pending.calibrationReached = true;
             pending.calibrationPowerWatts = power;
@@ -3244,18 +3314,22 @@ void AppController::handleTelemetry(
     subSignalDbAboveS9_ = update.subSignalDbAboveS9;
     subMeterAt_ = now; emit displayChanged();
   }
-  if (radioAdapter_->id() == "icom.ic705") {
+  if (radioAdapter_->id() == "icom.ic705" || radioAdapter_->id() == "yaesu.ftx1") {
     auto store = [now](std::optional<double> value, std::optional<double>& target, qint64& at) {
       if (value && std::isfinite(*value)) { target = value; at = now; }
     };
-    store(update.alcFraction, ic705Alc_, ic705AlcAt_);
+    // FTX-1 reports raw ALC 0-255; its TX guard stops at 64 (alcReference).
+    const auto alcFraction = update.alcFraction ? update.alcFraction
+        : update.alcLevel && radioAdapter_->id() == "yaesu.ftx1" ? std::optional<double>(*update.alcLevel / 255.0)
+                                                                  : std::nullopt;
+    store(alcFraction, ic705Alc_, ic705AlcAt_);
     store(update.swr, ic705Swr_, ic705SwrAt_);
     store(update.forwardPowerWatts, ic705ForwardPower_, ic705ForwardPowerAt_);
     if (waveformTransmission_ && waveformTransmission_->calibration && waveformTransmission_->started) {
       // Capture brief peaks as replies arrive, even if RX is restored before
       // the next 50 ms workflow update.
-      if (update.alcFraction && std::isfinite(*update.alcFraction))
-        waveformTransmission_->calibrationPeakAlc = std::max(waveformTransmission_->calibrationPeakAlc, *update.alcFraction);
+      if (alcFraction && std::isfinite(*alcFraction))
+        waveformTransmission_->calibrationPeakAlc = std::max(waveformTransmission_->calibrationPeakAlc, *alcFraction);
       if (update.forwardPowerWatts && std::isfinite(*update.forwardPowerWatts))
         waveformTransmission_->calibrationPeakPowerWatts = std::max(waveformTransmission_->calibrationPeakPowerWatts, *update.forwardPowerWatts);
     }
@@ -3887,6 +3961,13 @@ void AppController::updateSpectrum(bool main, const std::vector<float>& samples)
   emit spectrumReady(main, bins);
 }
 
+// Bar from the radio's idle reading (empty) to its TX guard (full).
+double AppController::alcBarFraction(int raw) const {
+  const auto& caps = radioAdapter_->capabilities();
+  const int span = std::max(1, caps.alcReference - caps.alcIdle);
+  return std::max(0, raw - caps.alcIdle) / static_cast<double>(span);
+}
+
 QVariantList AppController::meterBars(bool main) const {
   const auto now = QDateTime::currentMSecsSinceEpoch();
   auto bar = [](QString label, double fraction) {
@@ -3902,7 +3983,7 @@ QVariantList AppController::meterBars(bool main) const {
     if (radioAdapter_->capabilities().localTxAudio) {
       auto fresh=[now](qint64 at) { return at>0 && now>=at && now-at<=2500; };
       return {bar(fresh(localForwardAt_) ? QStringLiteral("P %1 W").arg(livePower_,0,'f',1) : "P —",0),
-        bar(fresh(localAlcAt_) ? QStringLiteral("ALC %1").arg(liveAlc_) : "ALC —",fresh(localAlcAt_) ? liveAlc_/static_cast<double>(radioAdapter_->capabilities().alcReference) : 0),
+        bar(fresh(localAlcAt_) ? QStringLiteral("ALC %1").arg(liveAlc_) : "ALC —",fresh(localAlcAt_) ? alcBarFraction(liveAlc_) : 0),
         bar(fresh(localSwrAt_) ? QStringLiteral("SWR %1").arg(liveSwr_,0,'f',1) : "SWR —",fresh(localSwrAt_) ? (liveSwr_-1)/2 : 0)};
     }
     const bool fresh = txMeterAt_ > 0 && now - txMeterAt_ <= 2500;
@@ -4222,10 +4303,8 @@ QVariantList AppController::usbAudioOutputs() const {
 }
 QVariantList AppController::catPorts() const {
   QVariantList result;
-#ifndef Q_OS_IOS
-  for (const auto& port : QSerialPortInfo::availablePorts())
-    result.append(QVariantMap{{"id", port.systemLocation()}, {"name", port.portName() + " · " + port.description()}});
-#endif
+  for (const auto& port : shdigi::yaesu::availableFTX1CatPorts())
+    result.append(QVariantMap{{"id", port.id}, {"name", port.name}});
   return result;
 }
 void AppController::connectRadio() {
@@ -4237,7 +4316,7 @@ void AppController::connectRadio() {
   if (path == "usb-audio-cat") {
     if (radioControl_->connectionState() != shdigi::RadioConnectionState::disconnected &&
         radioControl_->connectionState() != shdigi::RadioConnectionState::error) return;
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_IOS)
     QMicrophonePermission capturePermission;
     const auto permission = qApp->checkPermission(capturePermission);
     if (permission == Qt::PermissionStatus::Undetermined) {
@@ -4248,12 +4327,12 @@ void AppController::connectRadio() {
           if (generation_ != requestedGeneration ||
               stationStore_.activeProfile().value("id") != requestedProfile) return;
           if (result.status() == Qt::PermissionStatus::Granted) connectRadio();
-          else { errorText_ = "Allow microphone access for USB radio capture in macOS Privacy settings."; emit errorTextChanged(); }
+          else { errorText_ = kMicrophoneSettingsHint; emit errorTextChanged(); }
         });
       return;
     }
     if (permission != Qt::PermissionStatus::Granted) {
-      errorText_ = "Allow microphone access for USB radio capture in macOS Privacy settings.";
+      errorText_ = kMicrophoneSettingsHint;
       emit errorTextChanged(); return;
     }
 #endif

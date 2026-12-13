@@ -63,6 +63,7 @@ set_target_properties(shdigi_app PROPERTIES
   WIN32_EXECUTABLE TRUE)
 
 if(IOS)
+  target_sources(shdigi_app PRIVATE IosIdleTimer.hpp IosIdleTimer.mm IosShare.hpp IosShare.mm)
   set_source_files_properties(resources/Assets.xcassets PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources")
   target_sources(shdigi_app PRIVATE resources/Assets.xcassets)
@@ -79,4 +80,16 @@ if(IOS)
     XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2"
     XCODE_ATTRIBUTE_SUPPORTED_PLATFORMS "iphoneos iphonesimulator")
+  # FTX-1 USB CAT: iPadOS has no serial ports for apps, so the app bundles the
+  # USBSerialDriver DriverKit extension (ios/usb-serial-driver). The script
+  # builds it with the app's signing team and embeds it before signing.
+  option(SHDIGI_IOS_USB_DRIVER "Bundle the USB radio DriverKit extension" ON)
+  if(SHDIGI_IOS_USB_DRIVER)
+    set_target_properties(shdigi_app PROPERTIES
+      XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/shDigital-ios.entitlements")
+    add_custom_command(TARGET shdigi_app POST_BUILD
+      COMMAND "${PROJECT_SOURCE_DIR}/scripts/embed-ios-usb-driver.sh" "${PROJECT_SOURCE_DIR}"
+      COMMENT "Embedding the USB radio driver"
+      VERBATIM)
+  endif()
 endif()

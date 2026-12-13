@@ -33,6 +33,10 @@ struct TxSafetySnapshot {
   bool powerFresh{};
   std::uint32_t powerWatts{};
   TxRouteIntent route;
+  // Audio frequency the waveform samples are generated at, when it differs
+  // from route.audioFrequencyHz (fake-it split: the radio shifts its dial so
+  // the RF lands at route dial + route audio). 0: samples are at route audio.
+  std::uint32_t waveformAudioFrequencyHz{};
 };
 
 [[nodiscard]] std::vector<TxGuardFailure> evaluateTxGuards(

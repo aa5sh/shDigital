@@ -167,6 +167,7 @@ class AppController final : public QObject {
   Q_PROPERTY(bool subEnabled READ subEnabled WRITE setSubEnabled NOTIFY displayChanged)
   Q_PROPERTY(bool supportsSubReceiver READ supportsSubReceiver NOTIFY profileChanged)
   Q_PROPERTY(bool ic705LevelTestAvailable READ ic705LevelTestAvailable NOTIFY profileChanged)
+  Q_PROPERTY(bool txLevelTestAvailable READ txLevelTestAvailable NOTIFY profileChanged)
   Q_PROPERTY(bool transmitSupported READ transmitSupported NOTIFY connectionStateChanged)
   Q_PROPERTY(QVariantList mainMeterBars READ mainMeterBars NOTIFY displayChanged)
   Q_PROPERTY(QVariantList subMeterBars READ subMeterBars NOTIFY displayChanged)
@@ -252,6 +253,9 @@ class AppController final : public QObject {
     return radioAdapter_->capabilities().hasReceiver("sub");
   }
   bool ic705LevelTestAvailable() const { return radioAdapter_->id() == "icom.ic705"; }
+  bool txLevelTestAvailable() const {
+    return radioAdapter_->id() == "icom.ic705" || radioAdapter_->id() == "yaesu.ftx1";
+  }
   bool transmitSupported() const;
   void setSubEnabled(bool enabled);
   QString mainMeter() const { return meterText(true); }
@@ -343,6 +347,7 @@ class AppController final : public QObject {
   }
   [[nodiscard]] QString txFeedbackStatus() const;
   [[nodiscard]] QString txAlcStatus() const;
+  [[nodiscard]] double alcBarFraction(int raw) const;
   [[nodiscard]] QString onAirSafetyStatus() const;
   [[nodiscard]] bool onAirCanConfirm() const;
   [[nodiscard]] bool onAirConfirmed() const;
@@ -420,6 +425,8 @@ class AppController final : public QObject {
   Q_INVOKABLE void prepareCq();
   Q_INVOKABLE void startTxWorkflow();
   Q_INVOKABLE void startIC705Calibration(int alcLimitPercent = 0, bool autoFind = true);
+  // FTX-1: the same power-plateau search; the radio's own ALC guard applies.
+  Q_INVOKABLE void startTxLevelTest(bool autoFind = true);
   Q_INVOKABLE void clearDecodes();
   Q_INVOKABLE void setOperatingAids(int callerPolicy, int txWatchdogMinutes,
                                     bool lotwEnabled, bool pskReporterEnabled);
@@ -772,6 +779,9 @@ class AppController final : public QObject {
     std::vector<double> calibrationStepPower;
     std::vector<std::pair<int, double>> calibrationMeasurements;
     double plateauReferencePower{};
+    // FTX-1: lowest raw ALC seen in this test (the radio reports ~20 with no ALC action).
+    int calibrationAlcBaseline{1000};
+    int calibrationBackoffs{};
     double calibrationTargetWatts{}, calibrationPowerWatts{}, calibrationPeakPowerWatts{}, calibrationPeakAlc{};
     QString calibrationResult;
   };

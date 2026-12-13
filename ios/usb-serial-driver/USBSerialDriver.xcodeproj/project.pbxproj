@@ -1,0 +1,229 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B10000000000000000000001 /* USBSerialDriver.iig in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000001; };
+		B10000000000000000000002 /* USBSerialDriver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002; };
+		B10000000000000000000003 /* USBSerialUserClient.iig in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000003; };
+		B10000000000000000000004 /* USBSerialUserClient.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004; };
+		B10000000000000000000005 /* DriverKit.framework */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005; };
+		B10000000000000000000006 /* USBDriverKit.framework */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		F10000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = USBSerialDriver.iig; sourceTree = "<group>"; };
+		F10000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = USBSerialDriver.cpp; sourceTree = "<group>"; };
+		F10000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = USBSerialUserClient.iig; sourceTree = "<group>"; };
+		F10000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = USBSerialUserClient.cpp; sourceTree = "<group>"; };
+		F10000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = DriverKit.framework; path = System/DriverKit/System/Library/Frameworks/DriverKit.framework; sourceTree = SDKROOT; };
+		F10000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = USBDriverKit.framework; path = System/DriverKit/System/Library/Frameworks/USBDriverKit.framework; sourceTree = SDKROOT; };
+		F10000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F10000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Driver.entitlements; sourceTree = "<group>"; };
+		F10000000000000000000099 = {isa = PBXFileReference; explicitFileType = "wrapper.driver-extension"; includeInIndex = 0; path = "$(PRODUCT_BUNDLE_IDENTIFIER).dext"; sourceTree = BUILT_PRODUCTS_DIR; };
+		F30000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = USBSerialProtocol.h; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E10000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000005,
+				B10000000000000000000006,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000000000000000000001,
+				G30000000000000000000001,
+				G00000000000000000000002,
+				G00000000000000000000003,
+			);
+			sourceTree = "<group>";
+		};
+		G00000000000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000099,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		G00000000000000000000003 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000005,
+				F10000000000000000000006,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		G10000000000000000000001 /* Driver */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000001,
+				F10000000000000000000002,
+				F10000000000000000000003,
+				F10000000000000000000004,
+				F10000000000000000000007,
+				F10000000000000000000008,
+			);
+			path = Driver;
+			sourceTree = "<group>";
+		};
+		G30000000000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				F30000000000000000000001,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A10000000000000000000001 /* USBSerialDriver */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L10000000000000000000001;
+			buildPhases = (
+				E10000000000000000000001,
+				E10000000000000000000002,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = USBSerialDriver;
+			productName = USBSerialDriver;
+			productReference = F10000000000000000000099;
+			productType = "com.apple.product-type.driver-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D00000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2720;
+			};
+			buildConfigurationList = L00000000000000000000001;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G00000000000000000000001;
+			productRefGroup = G00000000000000000000002;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000000000000000000001,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		E10000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000001,
+				B10000000000000000000003,
+				B10000000000000000000002,
+				B10000000000000000000004,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		K00000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				MARKETING_VERSION = 1.0;
+				ONLY_ACTIVE_ARCH = YES;
+			};
+			name = Debug;
+		};
+		K00000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				MARKETING_VERSION = 1.0;
+			};
+			name = Release;
+		};
+		K10000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Driver/Driver.entitlements;
+				DRIVERKIT_DEPLOYMENT_TARGET = 25.0;
+				INFOPLIST_FILE = Driver/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.shdigital.driver;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SDKROOT = driverkit;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		K10000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Driver/Driver.entitlements;
+				DRIVERKIT_DEPLOYMENT_TARGET = 25.0;
+				INFOPLIST_FILE = Driver/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.shdigital.driver;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SDKROOT = driverkit;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L00000000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K00000000000000000000001,
+				K00000000000000000000002,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		L10000000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K10000000000000000000001,
+				K10000000000000000000002,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = D00000000000000000000001;
+}

@@ -123,7 +123,8 @@
 				F10000000000000000000007,
 				F10000000000000000000008,
 			);
-			path = Driver;
+			name = Driver;
+			path = ../../ios/usb-serial-driver/Driver;
 			sourceTree = "<group>";
 		};
 		G20000000000000000000001 /* App */ = {
@@ -142,7 +143,8 @@
 			children = (
 				F30000000000000000000001,
 			);
-			path = Shared;
+			name = Shared;
+			path = ../../ios/usb-serial-driver/Shared;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -274,9 +276,9 @@
 		K10000000000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Driver/Driver.entitlements;
+				CODE_SIGN_ENTITLEMENTS = ../../ios/usb-serial-driver/Driver/Driver.entitlements;
 				DRIVERKIT_DEPLOYMENT_TARGET = 25.0;
-				INFOPLIST_FILE = Driver/Info.plist;
+				INFOPLIST_FILE = ../../ios/usb-serial-driver/Driver/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.cp2105spike.driver;
 				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
 				SDKROOT = driverkit;
@@ -287,9 +289,9 @@
 		K10000000000000000000002 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Driver/Driver.entitlements;
+				CODE_SIGN_ENTITLEMENTS = ../../ios/usb-serial-driver/Driver/Driver.entitlements;
 				DRIVERKIT_DEPLOYMENT_TARGET = 25.0;
-				INFOPLIST_FILE = Driver/Info.plist;
+				INFOPLIST_FILE = ../../ios/usb-serial-driver/Driver/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.cp2105spike.driver;
 				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
 				SDKROOT = driverkit;

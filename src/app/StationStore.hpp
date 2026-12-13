@@ -10,6 +10,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QUrl>
+#include <optional>
 
 class StationStore final : public QObject {
   Q_OBJECT
@@ -43,6 +44,8 @@ class StationStore final : public QObject {
   Q_INVOKABLE bool saveQso(QVariantMap entry);
   Q_INVOKABLE bool deleteQso(qint64 id);
   Q_INVOKABLE bool exportAdif(const QUrl& file);
+  // iPad: writes the logbook to a temporary .adi file and opens the share sheet.
+  Q_INVOKABLE bool shareAdif();
   static QByteArray qsoAdif(const QVariantMap& entry);
   Q_INVOKABLE bool worked(const QString& call, const QString& band, const QString& mode) const;
   bool workedDxcc(int dxcc, const QString& band, const QString& mode) const;
@@ -62,6 +65,7 @@ class StationStore final : public QObject {
  private:
   struct QrzJob { QString key; QString call; };
   bool fail(const QString& message);
+  std::optional<QByteArray> adifExportData();
   bool writeProfiles(QVariantList profiles);
   static QString passwordKey(const QString& profileId);
   void queueQrz(const QVariantMap& entry);

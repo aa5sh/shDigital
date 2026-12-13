@@ -3,8 +3,10 @@
 Standalone proof of concept for the DriverKit gate in
 [MIGRATION_PLAN.md](../../docs/MIGRATION_PLAN.md). It is not part of the CMake build.
 
-- `Driver/`: one USBDriverKit extension, `USBSerialDriver`, that publishes a
-  service per radio serial port. Each personality in `Driver/Info.plist` sets
+- The driver now lives in [ios/usb-serial-driver](../../ios/usb-serial-driver/README.md),
+  shared with the shDigital iPad app. It is one USBDriverKit extension,
+  `USBSerialDriver`, that publishes a service per radio serial port. Each
+  personality in its `Driver/Info.plist` sets
   `SerialKind`, `ServiceName` and, for CDC-ACM, `CommInterface`.
   The driver keeps a bulk-in read loop feeding a 16 KB ring buffer and writes
   over bulk-out.
@@ -56,6 +58,9 @@ approve the USB transport entitlement for vendors 0x10C4 and 0x0C26.
    A reply like `← FE FE E0 A4 03 00 40 07 14 00 FD   frequency 14,074,000 Hz`
    means CI-V works. The radio must use CI-V address A4 (the default).
 6. "Driver status" shows whether the read loop is running and the last USB error.
+
+If shDigital's iPad build is also installed, both apps' drivers match the same
+radio. Delete one app, or turn its driver off in Settings, before testing.
 
 Driver logs: Console.app on the Mac with the iPad selected, filter `USBSerialDriver`.
 

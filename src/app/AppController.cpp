@@ -835,6 +835,7 @@ void AppController::setOperatingMode(OperatingMode mode) {
 }
 
 void AppController::stopAutomaticOperation() {
+  txRetrySkipPartialSlot_ = false;
   if (hound_.active()) stopHound("Stopped; click Fox to call again");
   clearExchangeTimers();
   autoReplyAttemptedCalls_.clear();
@@ -2883,9 +2884,13 @@ void AppController::startTxPreview() {
   const auto slotDuration = shdigi::slotNanoseconds(route.mode);
   const auto rxSlotIndex = selectedRxSlotEpochNanoseconds_ / slotDuration;
   const int oppositeParity = static_cast<int>(1 - ((rxSlotIndex % 2 + 2) % 2));
+  // A retry after a late-packet abort waits for our next full period rather
+  // than starting late (and stalling) again in the current one.
+  const bool allowPartialStart = !txRetrySkipPartialSlot_;
+  txRetrySkipPartialSlot_ = false;
   if (!txPreview_.arm(QDateTime::currentMSecsSinceEpoch() * 1'000'000LL,
                       route, selectedQsoMessage().toStdString(),
-                      houndMode_ ? 1 : oppositeParity)) {
+                      houndMode_ ? 1 : oppositeParity, allowPartialStart)) {
     errorText_ = QStringLiteral("The TX timing preview could not be armed.");
     emit errorTextChanged();
     return;
@@ -3524,6 +3529,48 @@ void AppController::pollDecodes() {
   }
 }
 
+void AppController::handleLateTxPacket(const std::int64_t lateNanoseconds,
+                                       const std::int64_t tickGapNanoseconds) {
+  const auto packetCount = txPreviewPackets_.size();
+  const auto packetIndex = txPreviewPacketsConsumed_;
+  const auto slotOffsetMs = txPreview_.plan()
+      ? (lastTxPreviewUpdateNanoseconds_ - txPreview_.plan()->slotStartEpochNanoseconds) / 1'000'000LL
+      : 0;
+  logSequenceEvent(QStringLiteral("late   K4 TX packet %1/%2 late by %3 ms · %4 ms since previous TX tick · "
+                                  "%5 ms into slot · late abort %6/%7")
+                       .arg(packetIndex + 1).arg(packetCount)
+                       .arg(lateNanoseconds / 1'000'000LL)
+                       .arg(tickGapNanoseconds / 1'000'000LL)
+                       .arg(slotOffsetMs)
+                       .arg(consecutiveLateTxAborts_ + 1).arg(maximumLateTxAborts));
+  // Bench (TEST) calibration keeps the strict stop; only on-air TX retries.
+  const bool retry = txOnAirPhysical_ && !houndMode_ &&
+                     ++consecutiveLateTxAborts_ < maximumLateTxAborts;
+  if (!retry) {
+    const bool repeated = consecutiveLateTxAborts_ >= maximumLateTxAborts;
+    consecutiveLateTxAborts_ = 0;
+    errorText_ = repeated
+        ? QStringLiteral("K4 transmission stopped: packet scheduler late in %1 periods in a row.")
+              .arg(maximumLateTxAborts)
+        : QStringLiteral("K4 transmission stopped: packet scheduler late.");
+    emit errorTextChanged();
+    cancelTxPreview();
+    return;
+  }
+  // Stop this transmission only; keep Auto Reply/CQ and send the same message
+  // again in our next period. The aborted attempt is not counted.
+  abortTxPreview();
+  errorText_ = QStringLiteral("K4 TX packet late (%1 ms); retrying next period (%2/%3).")
+                   .arg(lateNanoseconds / 1'000'000LL)
+                   .arg(consecutiveLateTxAborts_).arg(maximumLateTxAborts);
+  emit errorTextChanged();
+  txRetrySkipPartialSlot_ = true;
+  // Re-request outside the TX pump; stopping automation meanwhile clears the flag.
+  QTimer::singleShot(0, this, [this] {
+    if (txRetrySkipPartialSlot_ && !txPreviewRunning()) requestSelectedTransmission();
+  });
+}
+
 void AppController::updateTxPreview() {
   if (!houndMode_ && txPreviewRunning() && (txOnAirPhysical_ || (waveformTransmission_ && !waveformTransmission_->calibration)) &&
       qsoMessageIndex_ != shdigi::QsoSequencer::cqMessageIndex &&
@@ -3544,6 +3591,8 @@ void AppController::updateTxPreview() {
   const bool wasOnAir = txOnAirPhysical_;
   const int transmittedMessageIndex = qsoMessageIndex_;
   const auto now = QDateTime::currentMSecsSinceEpoch() * 1'000'000LL;
+  const auto previousUpdate = lastTxPreviewUpdateNanoseconds_;
+  lastTxPreviewUpdateNanoseconds_ = now;
   txPreview_.update(now);
   if (txPreview_.state() == shdigi::TxSequenceState::active &&
       now >= txPreviewPacketEpochNanoseconds_) {
@@ -3587,9 +3636,7 @@ void AppController::updateTxPreview() {
                               packet.deadlineOffsetNanoseconds;
         if ((txBenchPhysical_ || txOnAirPhysical_) &&
             now - deadline > 150'000'000LL) {
-          errorText_ = QStringLiteral("K4 transmission stopped: packet scheduler late.");
-          emit errorTextChanged();
-          cancelTxPreview();
+          handleLateTxPacket(now - deadline, previousUpdate ? now - previousUpdate : 0);
           return;
         }
         if (!txSafety_.authorizePacket(txSafetySnapshot())) {
@@ -3634,6 +3681,7 @@ void AppController::updateTxPreview() {
   }
   if (!txPreviewRunning()) {
     if (wasOnAir && txPreview_.state() == shdigi::TxSequenceState::complete) {
+      consecutiveLateTxAborts_ = 0;
       completeQsoTransmission(transmittedMessageIndex, txPreview_.plan()->slotStartEpochNanoseconds);
     }
     if (radioAudioSink_) radioAudioSink_->endTransmitAudio();

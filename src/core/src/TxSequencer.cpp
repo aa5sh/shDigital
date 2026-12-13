@@ -33,7 +33,8 @@ std::int64_t floorToSlot(const std::int64_t now,
 bool DryRunTxSequencer::arm(const std::int64_t now,
                             const TxRouteIntent& route,
                             std::string message,
-                            const std::optional<int> requiredSlotParity) {
+                            const std::optional<int> requiredSlotParity,
+                            const bool allowPartialStart) {
   if (state_ == TxSequenceState::waiting ||
       state_ == TxSequenceState::active || message.empty() ||
       (requiredSlotParity && *requiredSlotParity != 0 &&
@@ -46,7 +47,8 @@ bool DryRunTxSequencer::arm(const std::int64_t now,
   const bool currentParityMatches = requiredSlotParity &&
       ((currentIndex % 2) + 2) % 2 == *requiredSlotParity;
   const bool waveformStillActive = now < currentSlot + duration;
-  const bool startPartial = currentParityMatches && waveformStillActive;
+  const bool startPartial =
+      allowPartialStart && currentParityMatches && waveformStillActive;
   const auto slotStart = startPartial
       ? currentSlot : nextSlot(now, slot, requiredSlotParity);
   plan_ = TxSequencePlan{route, std::move(message),

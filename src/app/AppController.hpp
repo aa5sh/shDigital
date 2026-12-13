@@ -562,6 +562,7 @@ class AppController final : public QObject {
   void stopTransmitting();
   // cancelTxPreview() without ending automatic operation.
   void abortTxPreview();
+  void handleLateTxPacket(std::int64_t lateNanoseconds, std::int64_t tickGapNanoseconds);
   void clearExchangeTimers();
   // Ends the current contact but keeps CQ / Auto Reply mode, so it can
   // move straight on to another station.
@@ -788,6 +789,11 @@ class AppController final : public QObject {
   std::vector<shdigi::k4::TxAudioPacket> txPreviewPackets_;
   std::size_t txPreviewPacketsConsumed_{};
   std::int64_t txPreviewPacketEpochNanoseconds_{};
+  // Late K4 packet aborts: retry in our next period, stop after three in a row.
+  static constexpr int maximumLateTxAborts{3};
+  int consecutiveLateTxAborts_{};
+  bool txRetrySkipPartialSlot_{};
+  std::int64_t lastTxPreviewUpdateNanoseconds_{};
   bool txPreviewGuarded_{};
   bool txBenchPhysical_{};
   bool txOnAirPhysical_{};

@@ -23,7 +23,8 @@ class DryRunTxSequencer {
  public:
   [[nodiscard]] bool arm(std::int64_t nowEpochNanoseconds,
                          const TxRouteIntent& route, std::string message,
-                         std::optional<int> requiredSlotParity = std::nullopt);
+                         std::optional<int> requiredSlotParity = std::nullopt,
+                         bool allowPartialStart = true);
   void update(std::int64_t nowEpochNanoseconds);
   void cancel();
   void reset();

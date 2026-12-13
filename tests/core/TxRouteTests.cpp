@@ -59,6 +59,19 @@ int main() {
           "FT8 dry run must end after its bounded waveform duration");
   require(!sequencer.arm(43'000'000'000LL, previewRoute, ""),
           "an empty message must never arm");
+  // Slot 4 (60 s) is even: 4.2 s in, a late start is allowed by default but a
+  // late-packet retry waits for the next even slot instead.
+  sequencer.reset();
+  require(sequencer.arm(64'200'000'000LL, previewRoute, "K1ABC AA5SH RR73", 0) &&
+              sequencer.state() == shdigi::TxSequenceState::active &&
+              sequencer.plan()->waveformOffsetNanoseconds == 4'200'000'000LL,
+          "a matching slot still running starts partially by default");
+  sequencer.reset();
+  require(sequencer.arm(64'200'000'000LL, previewRoute, "K1ABC AA5SH RR73", 0, false) &&
+              sequencer.state() == shdigi::TxSequenceState::waiting &&
+              sequencer.plan()->slotStartEpochNanoseconds == 90'000'000'000LL &&
+              sequencer.plan()->waveformOffsetNanoseconds == 0,
+          "a retry without partial start waits for the next slot of its parity");
   auto ft4Route = previewRoute;
   ft4Route.mode = shdigi::DigitalMode::ft4;
   sequencer.reset();

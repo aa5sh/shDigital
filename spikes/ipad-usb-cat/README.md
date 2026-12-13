@@ -63,7 +63,8 @@ Driver logs: Console.app on the Mac with the iPad selected, filter `USBSerialDri
 
 - FTX-1: verified 2026-12-13 on an M4 iPad Air (iPadOS 27.2.1). Interface 0 at
   38400 8N1, `FA;` returns the VFO A frequency.
-- IC-705: builds and installs; not yet tested on the radio.
+- IC-705: verified 2026-12-13 on the same iPad. USB port 1, CI-V read
+  frequency (03) returns the VFO frequency.
 
 ## What this does not cover yet
 

@@ -277,7 +277,8 @@ to change them. Do not include them in a source commit automatically.
   installs on the M4 iPad Air (iPadOS 27.2.1); verified 2026-12-13 with an FTX-1:
   `FA;` round trip over USB works. Apple ships its own CP210x dext on iPadOS 27,
   so the spike overrides it with IOProbeScore. The same driver now also
-  covers the IC-705 CDC-ACM ports; IC-705 on-radio test pending.
+  covers the IC-705 CDC-ACM ports; verified 2026-12-13 with a CI-V
+  read-frequency round trip on USB port 1.
 - Hound on-air interoperability remains pending an available conventional Fox.
 
 ## Release packaging update

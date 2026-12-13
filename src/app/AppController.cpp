@@ -3982,7 +3982,10 @@ QVariantList AppController::meterBars(bool main) const {
     }
     if (radioAdapter_->capabilities().localTxAudio) {
       auto fresh=[now](qint64 at) { return at>0 && now>=at && now-at<=2500; };
-      return {bar(fresh(localForwardAt_) ? QStringLiteral("P %1 W").arg(livePower_,0,'f',1) : "P —",0),
+      // Full scale is the radio's RF power setting (100 W until it is read).
+      const double fullScale = exactPowerWatts_ > 0 ? exactPowerWatts_ : 100.0;
+      return {bar(fresh(localForwardAt_) ? QStringLiteral("P %1 W").arg(livePower_,0,'f',1) : "P —",
+                  fresh(localForwardAt_) ? livePower_ / fullScale : 0),
         bar(fresh(localAlcAt_) ? QStringLiteral("ALC %1").arg(liveAlc_) : "ALC —",fresh(localAlcAt_) ? alcBarFraction(liveAlc_) : 0),
         bar(fresh(localSwrAt_) ? QStringLiteral("SWR %1").arg(liveSwr_,0,'f',1) : "SWR —",fresh(localSwrAt_) ? (liveSwr_-1)/2 : 0)};
     }

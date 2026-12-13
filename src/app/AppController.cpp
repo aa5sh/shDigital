@@ -3332,8 +3332,17 @@ QString AppController::targetCall(
   if (!call2.isEmpty()) return call2;
   const auto words = QString::fromStdString(message.text)
                          .trimmed().split(' ', Qt::SkipEmptyParts);
-  if (words.size() >= 3 && words.front() == QStringLiteral("CQ"))
-    return words.size() >= 4 ? words[2] : words[1];
+  // Free text: "CQ K1ABC", "CQ K1ABC FN42", "CQ DX K1ABC FN42" and
+  // "CQ WV W1AW/8" (a directed CQ from a compound call, which no
+  // structured message can carry).
+  if (words.size() >= 2 && words.front() == QStringLiteral("CQ")) {
+    static const QRegularExpression grid(QStringLiteral("^[A-R]{2}[0-9]{2}$"));
+    static const QRegularExpression modifier(QStringLiteral("^([A-Z]{1,4}|[0-9]{3})$"));
+    auto rest = words.mid(1);
+    if (rest.size() >= 2 && grid.match(rest.back()).hasMatch()) rest.removeLast();
+    if (rest.size() >= 2 && modifier.match(rest.front()).hasMatch()) rest.removeFirst();
+    return rest.front();
+  }
   if (words.size() >= 3) return words[1];
   return call1;
 }

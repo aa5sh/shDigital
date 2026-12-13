@@ -106,9 +106,9 @@ std::optional<std::string> QsoSequencer::targetActivity(
   const auto dx = normalized(target);
   if (dx.empty() || words.size() < 3) return std::nullopt;
   if (words[0] == "CQ") {
-    // Both CQ CALL GRID and qualified CQ DX/CQ POTA CALL GRID.
-    if (sameCall(words[1], dx) ||
-        (words.size() >= 4 && sameCall(words[2], dx))) return std::string{};
+    // CQ CALL GRID, qualified CQ DX/CQ POTA CALL GRID and free-text
+    // CQ WV W1AW/8 (a grid never matches a call).
+    if (sameCall(words[1], dx) || sameCall(words[2], dx)) return std::string{};
     return std::nullopt;
   }
   if (!sameCall(words[1], dx)) return std::nullopt;

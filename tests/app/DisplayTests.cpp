@@ -436,6 +436,20 @@ class DisplayTests : public QObject {
     QCOMPARE(controller.targetCall(message), QString("5H1LM"));
   }
 
+  void freeTextCqTargetsCaller() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("cq.sqlite"));
+    shdigi::DecodedMessage message{.text = "CQ WV W1AW/8", .messageType = 0, .subtype = 0};
+    QCOMPARE(controller.targetCall(message), QString("W1AW/8"));
+    for (const auto& [text, call] : {std::pair{"CQ W1AW/8", "W1AW/8"}, {"CQ W1AW/8 FN31", "W1AW/8"},
+                                     {"CQ POTA W1AW/8 FN31", "W1AW/8"}, {"CQ 145 W1AW/8", "W1AW/8"}}) {
+      message.text = text;
+      QCOMPARE(controller.targetCall(message), QString(call));
+    }
+  }
+
   void loggedQsoUdp() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);

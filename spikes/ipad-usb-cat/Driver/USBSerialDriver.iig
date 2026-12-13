@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#ifndef CP2105Driver_h
-#define CP2105Driver_h
+#ifndef USBSerialDriver_h
+#define USBSerialDriver_h
 
 #include <Availability.h>
 #include <DriverKit/IOService.iig>
@@ -8,9 +8,13 @@
 
 class IOUserClient;
 
-// Drives one interface of a Silicon Labs CP2105 dual UART bridge (AN571
-// vendor requests over the control pipe, data over the bulk pipes).
-class CP2105Driver : public IOService
+// Drives one serial port of a radio's USB interface. The personality's
+// "SerialKind" picks the line setup:
+//   CP2105  - Silicon Labs AN571 vendor requests on this interface (FTX-1)
+//   CDCACM  - USB CDC-ACM class requests on the paired communications
+//             interface, "CommInterface" in the personality (IC-705)
+// Data moves over this interface's bulk pipes in both cases.
+class USBSerialDriver : public IOService
 {
 public:
     virtual bool init() override;
@@ -25,7 +29,7 @@ public:
                               uint32_t actualByteCount,
                               uint64_t completionTimestamp) TYPE(IOUSBHostPipe::CompleteAsyncIO);
 
-    // Called by CP2105UserClient in the same driver process.
+    // Called by USBSerialUserClient in the same driver process.
     virtual kern_return_t Configure(uint32_t baud, uint32_t stopBits) LOCALONLY;
     virtual kern_return_t WriteBytes(const uint8_t * bytes, uint32_t length, uint32_t * written) LOCALONLY;
     virtual uint32_t ReadBytes(uint8_t * bytes, uint32_t capacity) LOCALONLY;

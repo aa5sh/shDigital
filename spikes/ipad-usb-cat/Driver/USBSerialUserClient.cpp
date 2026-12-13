@@ -3,60 +3,60 @@
 #include <DriverKit/IOLib.h>
 #include <DriverKit/OSData.h>
 
-#include "CP2105UserClient.h"
-#include "CP2105Driver.h"
-#include "../Shared/CP2105Protocol.h"
+#include "USBSerialUserClient.h"
+#include "USBSerialDriver.h"
+#include "../Shared/USBSerialProtocol.h"
 
-struct CP2105UserClient_IVars {
-    CP2105Driver *driver;
+struct USBSerialUserClient_IVars {
+    USBSerialDriver *driver;
 };
 
-bool CP2105UserClient::init()
+bool USBSerialUserClient::init()
 {
     if (!super::init()) return false;
-    ivars = IONewZero(CP2105UserClient_IVars, 1);
+    ivars = IONewZero(USBSerialUserClient_IVars, 1);
     return ivars != nullptr;
 }
 
-void CP2105UserClient::free()
+void USBSerialUserClient::free()
 {
     if (ivars) OSSafeReleaseNULL(ivars->driver);
-    IOSafeDeleteNULL(ivars, CP2105UserClient_IVars, 1);
+    IOSafeDeleteNULL(ivars, USBSerialUserClient_IVars, 1);
     super::free();
 }
 
-kern_return_t IMPL(CP2105UserClient, Start)
+kern_return_t IMPL(USBSerialUserClient, Start)
 {
     kern_return_t ret = Start(provider, SUPERDISPATCH);
     if (ret != kIOReturnSuccess) return ret;
-    ivars->driver = OSDynamicCast(CP2105Driver, provider);
+    ivars->driver = OSDynamicCast(USBSerialDriver, provider);
     if (!ivars->driver) { Stop(provider, SUPERDISPATCH); return kIOReturnNoDevice; }
     ivars->driver->retain();
     return kIOReturnSuccess;
 }
 
-kern_return_t IMPL(CP2105UserClient, Stop)
+kern_return_t IMPL(USBSerialUserClient, Stop)
 {
     return Stop(provider, SUPERDISPATCH);
 }
 
-kern_return_t CP2105UserClient::ExternalMethod(uint64_t selector,
+kern_return_t USBSerialUserClient::ExternalMethod(uint64_t selector,
                                                IOUserClientMethodArguments *args,
                                                const IOUserClientMethodDispatch *,
                                                OSObject *, void *)
 {
-    CP2105Driver *driver = ivars->driver;
+    USBSerialDriver *driver = ivars->driver;
     if (!driver) return kIOReturnNoDevice;
 
     switch (selector) {
-    case kCP2105SelectorConfigure:
+    case kUSBSerialSelectorConfigure:
         if (args->scalarInputCount != 2) return kIOReturnBadArgument;
         return driver->Configure(uint32_t(args->scalarInput[0]), uint32_t(args->scalarInput[1]));
 
-    case kCP2105SelectorWrite: {
+    case kUSBSerialSelectorWrite: {
         if (!args->structureInput || args->scalarOutputCount < 1) return kIOReturnBadArgument;
         const size_t length = args->structureInput->getLength();
-        if (!length || length > kCP2105MaxTransfer) return kIOReturnBadArgument;
+        if (!length || length > kUSBSerialMaxTransfer) return kIOReturnBadArgument;
         uint32_t written = 0;
         kern_return_t ret = driver->WriteBytes(static_cast<const uint8_t *>(args->structureInput->getBytesNoCopy()),
                                                uint32_t(length), &written);
@@ -65,16 +65,16 @@ kern_return_t CP2105UserClient::ExternalMethod(uint64_t selector,
         return ret;
     }
 
-    case kCP2105SelectorRead: {
+    case kUSBSerialSelectorRead: {
         uint64_t capacity = args->structureOutputMaximumSize;
-        if (capacity > kCP2105MaxTransfer) capacity = kCP2105MaxTransfer;
-        uint8_t bytes[kCP2105MaxTransfer];
+        if (capacity > kUSBSerialMaxTransfer) capacity = kUSBSerialMaxTransfer;
+        uint8_t bytes[kUSBSerialMaxTransfer];
         const uint32_t count = driver->ReadBytes(bytes, uint32_t(capacity));
         args->structureOutput = OSData::withBytes(bytes, count);
         return args->structureOutput ? kIOReturnSuccess : kIOReturnNoMemory;
     }
 
-    case kCP2105SelectorStatus:
+    case kUSBSerialSelectorStatus:
         if (args->scalarOutputCount < 4) return kIOReturnBadArgument;
         driver->GetStatus(&args->scalarOutput[0], &args->scalarOutput[1],
                           &args->scalarOutput[2], &args->scalarOutput[3]);

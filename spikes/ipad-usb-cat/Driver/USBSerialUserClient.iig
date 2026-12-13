@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#ifndef CP2105UserClient_h
-#define CP2105UserClient_h
+#ifndef USBSerialUserClient_h
+#define USBSerialUserClient_h
 
 #include <Availability.h>
 #include <DriverKit/IOUserClient.iig>
 
-// The connection the iPad app opens with IOServiceOpen.
-class CP2105UserClient : public IOUserClient
+// The connection the iPad app opens with IOServiceOpen on a USBSerialDriver.
+class USBSerialUserClient : public IOUserClient
 {
 public:
     virtual bool init() override;

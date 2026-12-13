@@ -10,6 +10,10 @@
 			<key>idVendor</key>
 			<integer>4292</integer>
 		</dict>
+		<dict>
+			<key>idVendor</key>
+			<integer>3110</integer>
+		</dict>
 	</array>
 </dict>
 </plist>

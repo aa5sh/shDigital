@@ -7,14 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		B10000000000000000000001 /* CP2105Driver.iig in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000001; };
-		B10000000000000000000002 /* CP2105Driver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002; };
-		B10000000000000000000003 /* CP2105UserClient.iig in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000003; };
-		B10000000000000000000004 /* CP2105UserClient.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004; };
+		B10000000000000000000001 /* USBSerialDriver.iig in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000001; };
+		B10000000000000000000002 /* USBSerialDriver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002; };
+		B10000000000000000000003 /* USBSerialUserClient.iig in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000003; };
+		B10000000000000000000004 /* USBSerialUserClient.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004; };
 		B10000000000000000000005 /* DriverKit.framework */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005; };
 		B10000000000000000000006 /* USBDriverKit.framework */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006; };
-		B20000000000000000000001 /* CP2105SpikeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000001; };
-		B20000000000000000000002 /* CP2105Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002; };
+		B20000000000000000000001 /* USBCATSpikeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000001; };
+		B20000000000000000000002 /* SerialConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002; };
 		B20000000000000000000003 /* IOKit.framework */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003; };
 		B20000000000000000000004 /* dext in Embed Driver Extensions */ = {isa = PBXBuildFile; fileRef = F10000000000000000000099; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -25,7 +25,7 @@
 			containerPortal = D00000000000000000000001;
 			proxyType = 1;
 			remoteGlobalIDString = A10000000000000000000001;
-			remoteInfo = CP2105Driver;
+			remoteInfo = USBSerialDriver;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -44,22 +44,22 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		F10000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = CP2105Driver.iig; sourceTree = "<group>"; };
-		F10000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CP2105Driver.cpp; sourceTree = "<group>"; };
-		F10000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = CP2105UserClient.iig; sourceTree = "<group>"; };
-		F10000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CP2105UserClient.cpp; sourceTree = "<group>"; };
+		F10000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = USBSerialDriver.iig; sourceTree = "<group>"; };
+		F10000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = USBSerialDriver.cpp; sourceTree = "<group>"; };
+		F10000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = USBSerialUserClient.iig; sourceTree = "<group>"; };
+		F10000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = USBSerialUserClient.cpp; sourceTree = "<group>"; };
 		F10000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = DriverKit.framework; path = System/DriverKit/System/Library/Frameworks/DriverKit.framework; sourceTree = SDKROOT; };
 		F10000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = USBDriverKit.framework; path = System/DriverKit/System/Library/Frameworks/USBDriverKit.framework; sourceTree = SDKROOT; };
 		F10000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F10000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Driver.entitlements; sourceTree = "<group>"; };
 		F10000000000000000000099 = {isa = PBXFileReference; explicitFileType = "wrapper.driver-extension"; includeInIndex = 0; path = com.aa5sh.cp2105spike.driver.dext; sourceTree = BUILT_PRODUCTS_DIR; };
-		F20000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CP2105SpikeApp.swift; sourceTree = "<group>"; };
-		F20000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CP2105Connection.swift; sourceTree = "<group>"; };
+		F20000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = USBCATSpikeApp.swift; sourceTree = "<group>"; };
+		F20000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SerialConnection.swift; sourceTree = "<group>"; };
 		F20000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
 		F20000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BridgingHeader.h; sourceTree = "<group>"; };
 		F20000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
-		F20000000000000000000099 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CP2105Spike.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		F30000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CP2105Protocol.h; sourceTree = "<group>"; };
+		F20000000000000000000099 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = USBCATSpike.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F30000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = USBSerialProtocol.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -148,7 +148,7 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A10000000000000000000001 /* CP2105Driver */ = {
+		A10000000000000000000001 /* USBSerialDriver */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = L10000000000000000000001;
 			buildPhases = (
@@ -159,12 +159,12 @@
 			);
 			dependencies = (
 			);
-			name = CP2105Driver;
-			productName = CP2105Driver;
+			name = USBSerialDriver;
+			productName = USBSerialDriver;
 			productReference = F10000000000000000000099;
 			productType = "com.apple.product-type.driver-extension";
 		};
-		A20000000000000000000001 /* CP2105Spike */ = {
+		A20000000000000000000001 /* USBCATSpike */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = L20000000000000000000001;
 			buildPhases = (
@@ -177,8 +177,8 @@
 			dependencies = (
 				H00000000000000000000001,
 			);
-			name = CP2105Spike;
-			productName = CP2105Spike;
+			name = USBCATSpike;
+			productName = USBCATSpike;
 			productReference = F20000000000000000000099;
 			productType = "com.apple.product-type.application";
 		};
@@ -302,13 +302,13 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "CP2105 Spike";
+				INFOPLIST_KEY_CFBundleDisplayName = "USB CAT Spike";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.cp2105spike;
-				PRODUCT_NAME = CP2105Spike;
+				PRODUCT_NAME = USBCATSpike;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = App/BridgingHeader.h;
 				SWIFT_VERSION = 5.0;
@@ -321,13 +321,13 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "CP2105 Spike";
+				INFOPLIST_KEY_CFBundleDisplayName = "USB CAT Spike";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aa5sh.cp2105spike;
-				PRODUCT_NAME = CP2105Spike;
+				PRODUCT_NAME = USBCATSpike;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = App/BridgingHeader.h;
 				SWIFT_VERSION = 5.0;

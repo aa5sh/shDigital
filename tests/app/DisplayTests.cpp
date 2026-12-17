@@ -14,6 +14,7 @@
 #include "shdigi/rtty/Baudot.hpp"
 #include <QDataStream>
 #include <QDateTime>
+#include <QEventLoop>
 #include <QTimeZone>
 #include <algorithm>
 #include <cmath>
@@ -31,10 +32,25 @@
 #include "shdigi/core/HoundProtocol.hpp"
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <functional>
 #include <future>
 #include <QUuid>
 #include <qqml.h>
+
+namespace {
+// Wait in a normal event loop, as the app runs. QTest::qWait and the QTRY macros
+// sleep 10 ms between event passes, which uses up half of the IC-705 network
+// transmitter's 20 ms packet deadline; use this while transmit audio is streaming.
+bool runEventLoopUntil(const std::function<bool()>& done, int timeoutMilliseconds) {
+  QEventLoop loop;
+  QTimer poll;
+  QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (done()) loop.quit(); });
+  QTimer::singleShot(timeoutMilliseconds, &loop, &QEventLoop::quit);
+  if (!done()) { poll.start(10); loop.exec(); }
+  return done();
+}
+}  // namespace
 
 class DisplayTests : public QObject {
   Q_OBJECT
@@ -726,7 +742,7 @@ class DisplayTests : public QObject {
       QCOMPARE(controller.waveformTransmission_->calibrationLevel, 28);
       controller.haltTx();
     }
-    QTRY_VERIFY_WITH_TIMEOUT(!controller.txPreviewRunning(), 16000);
+    QVERIFY(runEventLoopUntil([&] { return !controller.txPreviewRunning(); }, 16000));
     QTRY_VERIFY(!radio.transmitting);
     QVERIFY(tx->receiveRestored());
     QCOMPARE(radio.keyRequests, 1);
@@ -772,7 +788,7 @@ class DisplayTests : public QObject {
     controller.setTxAudioLevel(45);
     controller.startIC705Calibration(10, false);
     QVERIFY2(controller.waveformTransmission_.has_value(), qPrintable(controller.errorText_));
-    QTRY_VERIFY_WITH_TIMEOUT(!controller.txPreviewRunning(), 16000);
+    QVERIFY(runEventLoopUntil([&] { return !controller.txPreviewRunning(); }, 16000));
     QTRY_VERIFY(!radio.transmitting);
     QVERIFY2(controller.txWorkflowStatus().contains("Manual level test complete"),
              qPrintable(controller.txWorkflowStatus()));
@@ -970,8 +986,9 @@ class DisplayTests : public QObject {
     controller.waveformTransmission_->plan.slotStartEpochNanoseconds =
         QDateTime::currentMSecsSinceEpoch() * 1'000'000LL + 500'000'000;
     const auto actualTxSlot = controller.waveformTransmission_->plan.slotStartEpochNanoseconds;
-    QTRY_COMPARE(tx->transmitState(), shdigi::icom::TxSessionState::streaming);
-    QTRY_VERIFY(!radio.transmitAudio.empty());
+    QVERIFY(runEventLoopUntil([&] {
+      return tx->transmitState() == shdigi::icom::TxSessionState::streaming && !radio.transmitAudio.empty();
+    }, 5000));
     QVERIFY(controller.txPreviewRunning());
     QVERIFY(controller.automaticQso());
     if (ending == 2 || ending == 12) { controller.haltTx(); QVERIFY(controller.txPreviewRunning()); }
@@ -982,7 +999,7 @@ class DisplayTests : public QObject {
       auto closed = radio.packet(80, 0, radio.controlId); closed[64] = 1;
       radio.send(radio.control, closed, radio.controlPort);
     }
-    QTRY_VERIFY_WITH_TIMEOUT(!controller.txPreviewRunning(), 16000);
+    QVERIFY(runEventLoopUntil([&] { return !controller.txPreviewRunning(); }, 16000));
     QTRY_VERIFY(!radio.transmitting);
     if (ending == 0 || ending == 6 || ending == 11) {
       QVERIFY2(controller.txPreviewStatus().contains("complete"),

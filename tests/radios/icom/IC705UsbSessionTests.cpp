@@ -167,6 +167,12 @@ struct Harness {
   bool start(std::size_t samples, std::int64_t epoch = 0) {
     return tx->startTransmitWaveform(std::vector<float>(samples, 0.25F), 12000, 0.5, requirements, epoch);
   }
+  // A slot 400 ms ahead. PTT comes up about 150 ms after start, so a slot due
+  // now has already expired (100 ms limit) and is unkeyed within milliseconds,
+  // which a 50 ms QTRY poll can miss.
+  bool startNextSlot(std::size_t samples) {
+    return start(samples, QDateTime::currentMSecsSinceEpoch() * 1'000'000 + 400'000'000);
+  }
 };
 }  // namespace
 
@@ -281,7 +287,7 @@ class IC705UsbSessionTests : public QObject {
     Harness h;
     QVERIFY(h.connect());
     QTRY_VERIFY_WITH_TIMEOUT(h.control->connectionState() == RadioConnectionState::ready && h.txReady(), 3000);
-    QVERIFY(h.start(60'000));
+    QVERIFY(h.startNextSlot(60'000));
     QTRY_VERIFY_WITH_TIMEOUT(h.radio->transmitting, 2000);
     h.control->disconnect();
     QCOMPARE(h.radio->forceReceiveCount, 1);
@@ -300,7 +306,7 @@ class IC705UsbSessionTests : public QObject {
     Harness h;
     QVERIFY(h.connect());
     QTRY_VERIFY_WITH_TIMEOUT(h.control->connectionState() == RadioConnectionState::ready && h.txReady(), 3000);
-    QVERIFY(h.start(60'000));
+    QVERIFY(h.startNextSlot(60'000));
     QTRY_VERIFY_WITH_TIMEOUT(h.radio->transmitting, 2000);
     h.radio->forceReceiveResult = false;
     h.control->disconnect();

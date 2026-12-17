@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "CountryDatabase.hpp"
+#include "HeardMe.hpp"
 #include "StationStore.hpp"
 #include <QBuffer>
 #include <QDateTime>
@@ -14,6 +15,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QTimeZone>
+#include <QUrlQuery>
 #include <zlib.h>
 
 namespace {
@@ -40,8 +42,9 @@ QByteArray gzip(const QByteArray& source) {
 
 class QrzReply final : public QNetworkReply {
  public:
-  QrzReply(const QNetworkRequest& request, QByteArray body, QObject* parent)
+  QrzReply(const QNetworkRequest& request, QByteArray body, QObject* parent, bool offline = false)
       : QNetworkReply(parent) {
+    if (offline) setError(HostNotFoundError, "Offline");
     buffer_.setData(body);
     buffer_.open(QIODevice::ReadOnly);
     setRequest(request);
@@ -68,10 +71,14 @@ class QrzReply final : public QNetworkReply {
 class QrzNetwork final : public QNetworkAccessManager {
  public:
   QList<QByteArray> requests;
+  QList<QNetworkRequest> headers;
   QQueue<QByteArray> responses;
+  bool offline = false;
  protected:
   QNetworkReply* createRequest(Operation, const QNetworkRequest& request, QIODevice* data) override {
-    requests << data->readAll();
+    requests << (data ? data->readAll() : QByteArray{});
+    headers << request;
+    if (offline) return new QrzReply(request, {}, this, true);
     return new QrzReply(request, responses.isEmpty() ? QByteArray{} : responses.dequeue(), this);
   }
 };
@@ -538,6 +545,264 @@ class StationServicesTests : public QObject {
     QCOMPARE(elsewhere.value("grid").toString(), QString("FN20"));
     QVERIFY(!elsewhere.contains("qth"));
     QVERIFY(!StationStore::qsoAdif(elsewhere).contains("<QTH:"));
+  }
+
+  void heardMeReports() {
+    constexpr qint64 minute = 60'000;
+    const qint64 now = utc("2026-10-16T12:00:00Z");
+    const auto row = [&](const char* receiver, const char* sender, qint64 hz, qint64 at, const QByteArray& snr) {
+      return QByteArray("<receptionReport receiverCallsign=\"") + receiver + "\" senderCallsign=\"" + sender +
+          "\" frequency=\"" + QByteArray::number(hz) + "\" flowStartSeconds=\"" + QByteArray::number(at / 1000) + "\" mode=\"FT8\"" +
+          (snr.isEmpty() ? QByteArray{} : " sNR=\"" + snr + "\"") + " />";
+    };
+    const QByteArray answer = "<?xml version=\"1.0\"?><receptionReports ><lastSequenceNumber value=\"1\"/>" +
+        row("K1ABC", "W1AW", 14'075'000, now - minute, "-12") + row("K1ABC", "W1AW", 14'075'000, now - 9 * minute, "3") +
+        row("K1ABC", "W1AW", 7'075'000, now - minute, "5") + row("K2ABC", "W1AW", 14'075'000, now - minute, "") +
+        row("K3ABC", "W9XYZ", 14'075'000, now - minute, "1") + "</receptionReports>";
+    QrzNetwork network;
+    HeardMe heard(nullptr, &network);
+    // Off, or before transmitting, nothing is asked.
+    heard.noteTransmission(now);
+    heard.tick(now + 10 * minute);
+    heard.configure(true, "w1aw");
+    heard.tick(now);
+    QVERIFY(network.requests.isEmpty());
+
+    heard.noteTransmission(now - 2 * minute);
+    heard.tick(now - minute);
+    QVERIFY(network.requests.isEmpty());
+    network.responses << answer;
+    QSignalSpy changed(&heard, &HeardMe::changed);
+    heard.tick(now);
+    QCOMPARE(network.requests.size(), 1);
+    const QUrlQuery query(network.headers.last().url());
+    QCOMPARE(network.headers.last().url().host(), QString("retrieve.pskreporter.info"));
+    QCOMPARE(query.queryItemValue("senderCallsign"), QString("W1AW"));
+    QTRY_COMPARE(changed.size(), 1);
+    // The latest report on the same band; not another station's signal.
+    const auto found = heard.report("<k1abc>", "20m", now);
+    QVERIFY(found && found->snrDb == -12);
+    QCOMPARE(heard.report("K1ABC", "40m", now)->snrDb, std::optional<int>(5));
+    QVERIFY(heard.report("K2ABC", "20m", now) && !heard.report("K2ABC", "20m", now)->snrDb);
+    QVERIFY(!heard.report("K3ABC", "20m", now) && !heard.report("K1ABC", "15m", now));
+
+    // Never more than every five minutes, even when the setting is toggled.
+    heard.noteTransmission(now + minute);
+    heard.tick(now + 4 * minute);
+    QCOMPARE(network.requests.size(), 1);
+    heard.configure(false, "W1AW");
+    QVERIFY(!heard.report("K1ABC", "20m", now));
+    heard.configure(true, "W1AW");
+    heard.noteTransmission(now + minute);
+    heard.tick(now + 4 * minute);
+    QCOMPARE(network.requests.size(), 1);
+    // A failed query waits longer and keeps what is known.
+    network.offline = true;
+    QVERIFY(heard.load(answer));
+    heard.tick(now + 5 * minute);
+    QCOMPARE(network.requests.size(), 2);
+    QTest::qWait(20);
+    QVERIFY(heard.report("K1ABC", "20m", now + 5 * minute));
+    heard.noteTransmission(now + 10 * minute);
+    heard.tick(now + 11 * minute);
+    QCOMPARE(network.requests.size(), 2);
+    heard.tick(now + 15 * minute);
+    QCOMPARE(network.requests.size(), 3);
+    QTest::qWait(20);
+    // Quiet again some minutes after the last transmission, and reports age out.
+    heard.tick(now + 60 * minute);
+    QCOMPARE(network.requests.size(), 3);
+    QVERIFY(!heard.report("K1ABC", "20m", now + 60 * minute));
+    QVERIFY(!heard.load("<html>busy</html>"));
+    QVERIFY(!heard.load("<receptionReports><receptionReport"));
+  }
+
+  void qrzLogbookResponses() {
+    auto r = QrzLogbook::parse("RESULT=FAIL&REASON=Unable+to add%20QSO: duplicate&COUNT=0");
+    QCOMPARE(r.result(), QString("FAIL"));
+    QCOMPARE(r.reason(), QString("Unable to add QSO: duplicate"));
+    // However the ADIF is escaped, and wherever it stands.
+    for (const QByteArray body : {QByteArray("RESULT=OK&COUNT=1&ADIF=<call:5>K1ABC<comment:5>A&B=C<eor>\n&LOGIDS=7"),
+             QByteArray("ADIF=&lt;call:5&gt;K1ABC&lt;comment:5&gt;A&amp;B=C&lt;eor&gt;&RESULT=OK&COUNT=1&LOGIDS=7"),
+             QByteArray("COUNT=1&ADIF=%3Ccall%3A5%3EK1ABC%3Ccomment:5%3EA%26B%3DC%3Ceor%3E&LOGIDS=7&RESULT=OK")}) {
+      r = QrzLogbook::parse(body);
+      QCOMPARE(r.adif, QByteArray("<call:5>K1ABC<comment:5>A&B=C<eor>"));
+      QCOMPARE(r.result(), QString("OK"));
+      QCOMPARE(r.fields.value("LOGIDS"), QString("7"));
+      QCOMPARE(r.fields.value("COUNT"), QString("1"));
+    }
+    QVERIFY(!QrzLogbook::parse("<html>Service unavailable</html>").valid());
+  }
+
+  void qrzLogbookUpload() {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("logbook.sqlite");
+    QrzNetwork network;
+    QVariantMap qso{{"eventKey", "a"}, {"call", "K1ABC"}, {"mode", "FT4"}, {"frequencyHz", 14'080'000},
+                    {"started", utc("2026-10-16T12:00:00Z")}, {"stationCall", "W1AW"}};
+    const auto decode = [](const QByteArray& form) { return QByteArray::fromPercentEncoding(form); };
+    {
+      StationStore store(nullptr, path, &network);
+      auto* book = store.qrzLogbook();
+      // Nothing leaves the computer before it is set up.
+      QVERIFY(store.saveQso(qso));
+      QVERIFY(!book->configure(true, "  "));
+      QCOMPARE(book->waiting(), 0);
+      QVERIFY(network.requests.isEmpty());
+
+      network.responses << "RESULT=OK&DATA=COUNT" << "RESULT=OK&LOGID=1&COUNT=1";
+      QVERIFY(book->configure(true, " ABCD-0A0B "));
+      QTRY_VERIFY(book->status().contains("accepted the key"));
+      QCOMPARE(network.requests.last(), QByteArray("KEY=ABCD-0A0B&ACTION=STATUS"));
+      QVERIFY(network.headers.last().header(QNetworkRequest::UserAgentHeader).toString().startsWith("shDigital/"));
+      QCOMPARE(network.requests.size(), 1);
+
+      qso["eventKey"] = "b"; qso["call"] = "K2ABC";
+      QVERIFY(store.saveQso(qso));
+      QTRY_COMPARE(network.requests.size(), 2);
+      const auto sent = decode(network.requests.last());
+      QVERIFY(sent.startsWith("KEY=ABCD-0A0B&ACTION=INSERT&ADIF=<CALL:5>K2ABC "));
+      QVERIFY(sent.contains("<SUBMODE:3>FT4") && sent.contains("<STATION_CALLSIGN:4>W1AW") && sent.endsWith("<EOR>"));
+      QVERIFY(!sent.contains("REPLACE") && !sent.contains("EOH"));
+      QTRY_COMPARE(book->waiting(), 0);
+      // Editing a sent QSO does not send it again.
+      auto edit = store.logEntries().first().toMap();
+      edit["notes"] = "later";
+      QVERIFY(store.saveQso(edit));
+      QTest::qWait(20);
+      QCOMPARE(network.requests.size(), 2);
+
+      // Offline: the QSO waits, also across a restart.
+      network.offline = true;
+      qso["eventKey"] = "c"; qso["call"] = "K3ABC";
+      QVERIFY(store.saveQso(qso));
+      QTRY_VERIFY(book->status().contains("not reachable"));
+      QCOMPARE(book->waiting(), 1);
+    }
+    network.offline = false;
+    StationStore store(nullptr, path, &network);
+    auto* book = store.qrzLogbook();
+    QVERIFY(book->autoUpload());
+    QCOMPARE(book->waiting(), 1);
+    // The first try arrived after all: a duplicate counts as sent.
+    network.responses << "RESULT=FAIL&REASON=Unable to add QSO to database: duplicate&COUNT=0";
+    book->sendNext();
+    QTRY_COMPARE(book->waiting(), 0);
+    QCOMPARE(book->refused(), 0);
+
+    // A refused QSO is kept aside, the next one still goes, and an edit sends it again.
+    network.responses << "RESULT=FAIL&REASON=wrong station_callsign&COUNT=0" << "RESULT=OK&LOGID=3";
+    qso["eventKey"] = "d"; qso["call"] = "K4ABC";
+    QVERIFY(store.saveQso(qso));
+    qso["eventKey"] = "e"; qso["call"] = "K5ABC";
+    QVERIFY(store.saveQso(qso));
+    QTRY_VERIFY(book->refused() == 1 && book->waiting() == 0);
+    QCOMPARE(book->refusedText(), QString("K4ABC: wrong station_callsign"));
+    network.responses << "RESULT=OK&LOGID=4";
+    qso["eventKey"] = "d"; qso["call"] = "K4ABC"; qso["stationCall"] = "W1AW/7";
+    QVERIFY(store.saveQso(qso));
+    QTRY_VERIFY(book->refused() == 0 && book->waiting() == 0);
+
+    // A refused key stops everything until the user acts; deleted QSOs are dropped.
+    network.responses << "RESULT=AUTH&REASON=no subscription";
+    auto requests = network.requests.size();
+    qso["eventKey"] = "f"; qso["call"] = "K6ABC";
+    QVERIFY(store.saveQso(qso));
+    QTRY_VERIFY(book->status().contains("refused the logbook key"));
+    qso["eventKey"] = "g"; qso["call"] = "K7ABC"; qso["started"] = utc("2026-10-16T13:00:00Z");
+    QVERIFY(store.saveQso(qso));
+    QTest::qWait(20);
+    QCOMPARE(network.requests.size(), requests + 1);
+    QCOMPARE(book->waiting(), 2);
+    QVERIFY(store.deleteQso(store.logEntries().first().toMap().value("id").toLongLong()));
+    QCOMPARE(book->waiting(), 1);
+    network.responses << "RESULT=OK" << "RESULT=OK";
+    // The whole log: what waits, and the QSO logged before uploads were on.
+    requests = network.requests.size();
+    book->uploadAll();
+    QTRY_COMPARE(book->waiting(), 0);
+    QCOMPARE(network.requests.size(), requests + 2);
+    QVERIFY(decode(network.requests.last()).contains("K1ABC"));
+    book->uploadAll();
+    QVERIFY(book->status().contains("already been uploaded"));
+    QVERIFY(!book->status().contains("ABCD"));
+    book->removeKey();
+    QVERIFY(!book->hasKey());
+    StationStore reopened(nullptr, path, &network);
+    QVERIFY(!reopened.qrzLogbook()->hasKey());
+  }
+
+  void qrzLogbookUploadWaitsForLookup() {
+    QrzNetwork network;
+    StationStore store(nullptr, ":memory:", &network);
+    network.responses << "RESULT=OK";
+    QVERIFY(store.qrzLogbook()->configure(true, "KEY1"));
+    QTRY_VERIFY(store.qrzLogbook()->status().contains("accepted"));
+    QVERIFY(store.configureQrz(true, "user", "pass"));
+    network.responses << "<QRZDatabase><Session><Key>k</Key></Session></QRZDatabase>"
+                      << "<QRZDatabase><Callsign><call>K1ABC</call><fname>Jane</fname></Callsign><Session><Key>k</Key></Session></QRZDatabase>"
+                      << "RESULT=OK&LOGID=1";
+    QVERIFY(store.saveQso({{"eventKey", "a"}, {"call", "K1ABC"}, {"mode", "FT8"}, {"frequencyHz", 14'074'000}, {"started", utc("2026-10-16T12:00:00Z")}}));
+    store.qrzLogbook()->sendNext();
+    QCOMPARE(network.requests.size(), 2);
+    QTRY_COMPARE(store.qrzLogbook()->waiting(), 0);
+    QVERIFY(QByteArray::fromPercentEncoding(network.requests.last()).contains("<NAME:4>Jane"));
+    store.qrzLogbook()->removeKey();
+    QVERIFY(store.configureQrz(false, "user", {}));
+  }
+
+  void qrzLogbookDownload() {
+    QTemporaryDir dir;
+    QrzNetwork network;
+    StationStore store(nullptr, ":memory:", &network);
+    auto* book = store.qrzLogbook();
+    const auto target = dir.filePath("qrz.adi");
+    const auto url = QUrl::fromLocalFile(target);
+    QVERIFY(!book->download(url));
+    network.responses << "RESULT=OK";
+    QVERIFY(book->configure(false, "KEY2"));
+    QTRY_VERIFY(book->status().contains("accepted"));
+    const auto page = [](int first, int count, int total) {
+      QByteArray adif;
+      for (int i = first; i < first + count; ++i) {
+        const auto id = QByteArray::number(i);
+        adif += "&lt;call:5&gt;K1ABC&lt;app_qrzlog_logid:" + QByteArray::number(id.size()) + "&gt;" + id +
+                "&lt;qsl_rcvd:1&gt;Y&lt;eor&gt;\n";
+      }
+      return QByteArray("RESULT=OK&COUNT=" + QByteArray::number(total) + "&ADIF=" + adif);
+    };
+    network.responses << page(1000, 250, 260) << page(1250, 10, 260);
+    QVERIFY(book->download(url));
+    QVERIFY(book->downloading());
+    QTRY_VERIFY(!book->downloading());
+    QVERIFY2(book->status().contains("260 QSOs"), qPrintable(book->status()));
+    const auto requests = network.requests.last(2);
+    QVERIFY(QByteArray::fromPercentEncoding(requests[0]).endsWith("ACTION=FETCH&OPTION=MAX:250,AFTERLOGID:0"));
+    QVERIFY(QByteArray::fromPercentEncoding(requests[1]).endsWith("AFTERLOGID:1250"));
+    QFile file(target);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto records = StationStore::parseAdif(file.readAll());
+    QCOMPARE(records.size(), 260);
+    // Fields shDigital does not use are kept.
+    QCOMPARE(records.last().value("QSL_RCVD"), QString("Y"));
+    file.close();
+
+    // A failed, short or cancelled download leaves the earlier file alone.
+    const auto size = QFileInfo(target).size();
+    for (const auto& second : {QByteArray{}, QByteArray("RESULT=FAIL&REASON=server busy"), page(1250, 3, 260)}) {
+      network.responses << page(1000, 250, 260) << second;
+      QVERIFY(book->download(url));
+      QTRY_VERIFY(!book->downloading());
+      QVERIFY2(book->status().contains("No file was saved"), qPrintable(book->status()));
+      QCOMPARE(QFileInfo(target).size(), size);
+    }
+    network.responses << page(1000, 250, 260);
+    QVERIFY(book->download(url));
+    book->cancelDownload();
+    QVERIFY(!book->downloading());
+    QCOMPARE(QFileInfo(target).size(), size);
+    QCOMPARE(QDir(dir.path()).entryList(QDir::Files).size(), 1);
+    book->removeKey();
   }
 };
 int main(int argc, char** argv) {

@@ -3623,6 +3623,36 @@ class DisplayTests : public QObject {
     controller.mainDecodes()->append(batch);
     QCOMPARE(controller.mainDecodes()->data(controller.mainDecodes()->index(0), DecodeListModel::UtcRole).toString(),
              QString("00:05:07.5"));
+    // Dots for stations that heard us: green 0 and up, yellow -10 to -1, orange below.
+    controller.setHeardMeEnabled(true);
+    controller.setStationIdentity("AA5SH", "EM13");
+    {
+      const auto seconds = QDateTime::currentSecsSinceEpoch() - 125;
+      QByteArray reports = "<receptionReports>";
+      shdigi::DecodeBatch heardBatch;
+      heardBatch.slotStartEpochNanoseconds = 307'500'000'000LL;
+      const QList<QPair<QByteArray, QString>> cases{{"0", "strong"}, {"-1", "medium"}, {"-10", "medium"}, {"-11", "weak"}, {"", "unknown"}};
+      for (int i = 0; i < cases.size(); ++i) {
+        const auto call = "K" + QByteArray::number(i) + "HRD";
+        reports += "<receptionReport receiverCallsign=\"" + call + "\" senderCallsign=\"AA5SH\" frequency=\"14075000\" flowStartSeconds=\"" +
+            QByteArray::number(seconds) + "\"" + (cases[i].first.isEmpty() ? QByteArray{} : " sNR=\"" + cases[i].first + "\"") + "/>";
+        heardBatch.messages.push_back({.text = ("CQ " + call + " EM13").toStdString(), .call1 = "CQ", .call2 = call.toStdString(), .grid = "EM13"});
+      }
+      auto* model = controller.mainDecodes();
+      const int first = model->rowCount();
+      model->append(heardBatch, "20m");
+      QVERIFY(model->data(model->index(first), DecodeListModel::HeardRole).toString().isEmpty());
+      QSignalSpy repaint(model, &QAbstractItemModel::dataChanged);
+      QVERIFY(controller.heardMe().load(reports + "</receptionReports>"));
+      QVERIFY(!repaint.isEmpty());
+      for (int i = 0; i < cases.size(); ++i)
+        QCOMPARE(model->data(model->index(first + i), DecodeListModel::HeardRole).toString(), cases[i].second);
+      QCOMPARE(model->data(model->index(first + 3), DecodeListModel::HeardTextRole).toString(), QString("Heard you at -11 dB, 2 min ago"));
+      QVERIFY(model->data(model->index(0), DecodeListModel::HeardRole).toString().isEmpty());
+      QTest::qWait(50);
+      if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT"))
+        qobject_cast<QQuickWindow*>(root)->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + ".heard.png");
+    }
     auto* rules = root->findChild<QObject*>("highlightRules");
     QVERIFY(rules);
     rules->setProperty("watchCalls", "W1AW");
@@ -3678,7 +3708,7 @@ class DisplayTests : public QObject {
     if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT"))
       window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT"));
     QCOMPARE(window->height(), 760);
-    for (const auto* name : {"countryDialog", "profileDialog", "logbookDialog", "qrzDialog"}) {
+    for (const auto* name : {"countryDialog", "profileDialog", "logbookDialog", "qrzDialog", "qrzLogbookDialog"}) {
       auto* dialog = root->findChild<QObject*>(name);
       QVERIFY(dialog);
       QVERIFY(QMetaObject::invokeMethod(dialog, "open"));

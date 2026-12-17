@@ -45,7 +45,9 @@ class DecodeListModel final : public QAbstractListModel {
     LotwRole,
     BandRole,
     TransmittedRole,
-    ApDecodedRole
+    ApDecodedRole,
+    HeardRole,
+    HeardTextRole
   };
 
   struct Selection {
@@ -73,6 +75,10 @@ class DecodeListModel final : public QAbstractListModel {
   void setHomeGrid(const QString& grid);
   void setStationCall(const QString& call);
   void refreshLotw();
+  // How a station received this one, from PSK Reporter.
+  struct Heard { std::optional<int> snrDb; int minutesAgo{}; };
+  void setHeardLookup(std::function<std::optional<Heard>(const QString& call, const QString& band)> lookup);
+  void refreshHeard();
   void refreshWorked();
   QAbstractItemModel* viewModel() { return &viewModel_; }
   bool unworkedOnly() const { return unworkedOnly_; }
@@ -118,6 +124,7 @@ class DecodeListModel final : public QAbstractListModel {
   std::function<QString(const QString&, const QString&)> gridResolver_;
   std::function<bool(const QString&, const QString&, shdigi::DigitalMode)> newGridLookup_;
   std::function<bool(const QString&)> lotwLookup_;
+  std::function<std::optional<Heard>(const QString&, const QString&)> heardLookup_;
   QString homeGrid_;
   std::string stationCall_;
 };

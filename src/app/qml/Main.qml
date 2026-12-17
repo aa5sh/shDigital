@@ -1491,6 +1491,8 @@ ApplicationWindow {
                     required property bool lotwUser
                     required property bool transmitted
                     required property bool apDecoded
+                    required property string heardMe
+                    required property string heardMeText
                     width: decodeList.width
                     height: 23
                     property string ruleColor: transmitted ? "" : window.highlightColor(messageText)
@@ -1515,6 +1517,20 @@ ApplicationWindow {
                         Label { text: transmitted ? "TX" : snr.toFixed(0); Layout.preferredWidth: 30; font.family: fixedFontFamily; font.pixelSize: 11; font.bold: transmitted; color: textColor }
                         Label { text: transmitted ? "" : deltaTime.toFixed(2); Layout.preferredWidth: 42; font.family: fixedFontFamily; font.pixelSize: 11; color: textColor }
                         Label { text: frequency.toFixed(0); Layout.preferredWidth: 50; font.family: fixedFontFamily; font.pixelSize: 11; color: textColor }
+                        Item {
+                            visible: appController.heardMeEnabled
+                            Layout.preferredWidth: 10
+                            Layout.preferredHeight: 10
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: heardMe.length > 0
+                                radius: 5
+                                color: heardMe === "strong" ? "#35d04f" : heardMe === "medium" ? "#ffe03a"
+                                       : heardMe === "weak" ? "#ff8a1f" : "#a9b4c0"
+                                border.width: 1
+                                border.color: "#10161d"
+                            }
+                        }
                         Label {
                             text: messageText
                             Layout.fillWidth: true
@@ -1557,10 +1573,11 @@ ApplicationWindow {
                             elide: Text.ElideRight
                         }
                     }
-                    ToolTip.visible: decodeHover.hovered && (transmitted || countryName.length > 0)
+                    ToolTip.visible: decodeHover.hovered && (transmitted || countryName.length > 0 || heardMeText.length > 0)
                     ToolTip.delay: transmitted ? 500 : 0
                     ToolTip.text: transmitted ? "Sent by this station" : countryName + (resolvedGrid.length ? " · " + resolvedGrid : "")
                                   + (distanceKm >= 0 ? " · " + window.formatDistance(distanceKm) + " at " + bearing + "°" : "")
+                                  + (heardMeText.length ? " · " + heardMeText : "")
                                   + (lotwUser ? " · LoTW user" : "")
                                   + (apDecoded ? " · Decoded with QSO context (AP)" : "")
                                   + (workedToday ? " · Worked today (UTC), same band/mode" : "")
@@ -1700,6 +1717,7 @@ ApplicationWindow {
             roundupExchange.text = appController.roundupExchange
             lotwUsers.checked = appController.lotwEnabled
             pskReporter.checked = appController.pskReporterEnabled
+            heardMeCheck.checked = appController.heardMeEnabled
             clusterEnabled.checked = appController.dxClusterEnabled
             clusterHost.text = appController.dxClusterHost
             clusterPort.value = appController.dxClusterPort
@@ -1724,6 +1742,7 @@ ApplicationWindow {
             appController.setContest(contestCombo.currentIndex, fieldDayExchange.text, roundupExchange.text)
             appController.setOperatingAids(callerPolicy.currentIndex, txWatchdog.value,
                                            lotwUsers.checked, pskReporter.checked)
+            appController.heardMeEnabled = heardMeCheck.checked
             appController.setDxCluster(clusterEnabled.checked, clusterHost.text, clusterPort.value)
             aidSettings.miles = distanceMiles.checked
             aidSettings.alertNewDxcc = alertNewDxcc.checked
@@ -1962,6 +1981,15 @@ ApplicationWindow {
             CheckBox { id: alertNewGrid; text: "New grid on band/mode" }
             CheckBox { id: alertWatched; text: "Watched callsigns (Decode highlights)" }
             CheckBox { id: pskReporter; text: "Report decodes to PSK Reporter" }
+            CheckBox {
+                id: heardMeCheck
+                objectName: "heardMeCheck"
+                text: "Mark stations that heard me (PSK Reporter)"
+                ToolTip.visible: hovered
+                ToolTip.text: "After you transmit, looks up your callsign on PSK Reporter every five minutes. "
+                              + "Dot: green 0 dB or better, yellow -10 to -1, orange below -10, grey no strength given. "
+                              + "Many stations send no reports, so no dot does not mean you were not heard."
+            }
             Label {
                 text: "Alerts play on the computer's default output, never on the radio's USB audio and never while transmitting. "
                       + "PSK Reporter receives your callsign, grid and decoded stations every five minutes."
@@ -2200,6 +2228,93 @@ ApplicationWindow {
         }
     }
     Dialog {
+        id: qrzLogbookDialog
+        objectName: "qrzLogbookDialog"
+        title: "QRZ Logbook"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(460, window.width - 40)
+        standardButtons: Dialog.Close
+        readonly property var book: appController.stationStore.qrzLogbook
+        onOpened: { qrzBookAuto.checked = book.hasKey ? book.autoUpload : true; qrzBookKey.clear() }
+        onClosed: qrzBookKey.clear()
+        ColumnLayout {
+            width: parent.width
+            TextField {
+                id: qrzBookKey
+                placeholderText: qrzLogbookDialog.book.hasKey ? "Key saved; enter to replace it" : "QRZ logbook API key"
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                Layout.fillWidth: true
+            }
+            CheckBox { id: qrzBookAuto; text: "Upload new QSOs automatically" }
+            Label {
+                text: "Copy the key from your logbook's settings on QRZ.com. It needs a QRZ subscription and is stored in the system keychain. Each QRZ logbook takes one callsign."
+                wrapMode: Text.WordWrap
+                color: "#8f9cac"
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Button { text: "Save"; onClicked: if (qrzLogbookDialog.book.configure(qrzBookAuto.checked, qrzBookKey.text)) qrzBookKey.clear() }
+                Button { text: "Remove key"; visible: qrzLogbookDialog.book.hasKey; onClicked: qrzLogbookDialog.book.removeKey() }
+            }
+            Label { text: qrzLogbookDialog.book.status; visible: text.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Label {
+                text: qrzLogbookDialog.book.waiting + " waiting to upload · " + qrzLogbookDialog.book.refused + " not accepted"
+                visible: qrzLogbookDialog.book.waiting + qrzLogbookDialog.book.refused > 0
+                Layout.fillWidth: true
+            }
+            Label {
+                text: qrzLogbookDialog.book.refusedText
+                textFormat: Text.PlainText
+                visible: text.length > 0
+                color: "#f0b35a"
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Flow {
+                visible: qrzLogbookDialog.book.hasKey
+                spacing: 6
+                Layout.fillWidth: true
+                Button {
+                    text: qrzLogbookDialog.book.downloading ? "Cancel download" : "Download QRZ log…"
+                    onClicked: {
+                        if (qrzLogbookDialog.book.downloading) qrzLogbookDialog.book.cancelDownload()
+                        else if (window.tabletWindow) qrzLogbookDialog.book.download()
+                        else qrzDownload.open()
+                    }
+                }
+                Button { text: "Upload whole log…"; onClicked: qrzUploadAllConfirm.open() }
+                Button {
+                    text: "Retry uploads"
+                    visible: qrzLogbookDialog.book.waiting + qrzLogbookDialog.book.refused > 0
+                    onClicked: qrzLogbookDialog.book.retry()
+                }
+            }
+        }
+    }
+    Dialog {
+        id: qrzUploadAllConfirm
+        title: "Upload the whole log to QRZ?"
+        width: Math.min(400, window.width - 40)
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Yes | Dialog.No
+        contentItem: Label {
+            text: "Every QSO not uploaded yet is sent, including imported ones. Contacts QRZ already has are left as they are. A large log takes a while; uploading continues in the background."
+            wrapMode: Text.WordWrap
+        }
+        onAccepted: appController.stationStore.qrzLogbook.uploadAll()
+    }
+    FileDialog {
+        id: qrzDownload
+        title: "Save QRZ logbook"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "adi"
+        nameFilters: ["ADIF log (*.adi *.adif)"]
+        onAccepted: appController.stationStore.qrzLogbook.download(selectedFile)
+    }
+    Dialog {
         id: logbookDialog
         objectName: "logbookDialog"
         title: "QSO logbook"
@@ -2214,6 +2329,7 @@ ApplicationWindow {
                 TextField { id: logFilter; placeholderText: "Filter callsign / name / country / mode"; Layout.fillWidth: true }
                 Button { text: "New QSO"; onClicked: logEditor.openEntry({stationCall: appController.stationCallsign, stationGrid: appController.stationGrid, mode: "FT8"}) }
                 Button { text: "Import ADIF…"; onClicked: adifImport.open() }
+                Button { text: "QRZ…"; onClicked: qrzLogbookDialog.open() }
                 Button {
                     text: window.tabletWindow ? "Share ADIF…" : "Export ADIF…"
                     // iPadOS cannot save through the file dialog; use the share sheet.
@@ -2224,6 +2340,12 @@ ApplicationWindow {
             Label { text: appController.stationStore.status; Layout.fillWidth: true; wrapMode: Text.Wrap }
             Label {
                 text: appController.stationStore.qrzStatus
+                visible: text.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            Label {
+                text: appController.stationStore.qrzLogbook.status
                 visible: text.length > 0
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
@@ -2512,6 +2634,7 @@ ApplicationWindow {
                         MenuItem { text: "Log QSO…"; onTriggered: logEditor.openEntry(appController.qsoLogDraft) }
                         MenuItem { text: "Logbook…"; onTriggered: logbookDialog.open() }
                         MenuItem { text: "QRZ XML lookup…"; onTriggered: qrzDialog.open() }
+                        MenuItem { text: "QRZ Logbook…"; onTriggered: qrzLogbookDialog.open() }
                         MenuItem { text: "Radio profiles…"; onTriggered: { window.saveCurrentLayout(); profileDialog.open() } }
                         MenuItem { text: "Countries / Club Log…"; onTriggered: countryDialog.open() }
                         MenuItem {

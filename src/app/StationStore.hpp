@@ -11,7 +11,10 @@
 #include <QVariantMap>
 #include <QUrl>
 #include <functional>
+#include <memory>
 #include <optional>
+
+#include "QrzLogbook.hpp"
 
 class StationStore final : public QObject {
   Q_OBJECT
@@ -23,6 +26,7 @@ class StationStore final : public QObject {
   Q_PROPERTY(bool qrzEnabled READ qrzEnabled NOTIFY qrzSettingsChanged)
   Q_PROPERTY(QString qrzUsername READ qrzUsername NOTIFY qrzSettingsChanged)
   Q_PROPERTY(QString qrzStatus READ qrzStatus NOTIFY qrzStatusChanged)
+  Q_PROPERTY(QrzLogbook* qrzLogbook READ qrzLogbook CONSTANT)
  public:
   explicit StationStore(QObject* parent = nullptr, const QString& databasePath = {},
                         QNetworkAccessManager* qrzNetwork = nullptr);
@@ -37,6 +41,7 @@ class StationStore final : public QObject {
   bool qrzEnabled() const { return !qrzPassword_.isEmpty(); }
   QString qrzUsername() const { return qrzUsername_; }
   QString qrzStatus() const { return qrzStatus_; }
+  QrzLogbook* qrzLogbook() const { return qrzLogbook_.get(); }
   static QString qrzPasswordKey() { return QStringLiteral("qrz/password"); }
   Q_INVOKABLE bool configureQrz(bool enabled, const QString& username, const QString& password);
   Q_INVOKABLE QString saveProfile(QVariantMap profile);
@@ -56,6 +61,9 @@ class StationStore final : public QObject {
   bool backupDaily();
   static bool validCallsign(const QString& call);
   static QByteArray qsoAdif(const QVariantMap& entry);
+  // The same without the file header.
+  static QByteArray qsoAdifRecord(const QVariantMap& entry);
+  static QByteArray adifFileHeader();
   Q_INVOKABLE bool worked(const QString& call, const QString& band, const QString& mode) const;
   bool workedDxcc(int dxcc, const QString& band, const QString& mode) const;
   bool workedGrid(const QString& grid, const QString& band, const QString& mode) const;
@@ -99,4 +107,5 @@ class StationStore final : public QObject {
   QString qrzKey_;
   QString qrzStatus_;
   QNetworkReply* qrzReply_ = nullptr;
+  std::unique_ptr<QrzLogbook> qrzLogbook_;
 };

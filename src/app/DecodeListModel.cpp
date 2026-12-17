@@ -63,6 +63,18 @@ QVariant DecodeListModel::data(const QModelIndex& index, const int role) const {
     }
     case LotwRole:
       return !row.transmitted && lotwLookup_ && !message.call2.empty() && lotwLookup_(QString::fromStdString(message.call2));
+    case HeardRole:
+    case HeardTextRole: {
+      const auto heard = !row.transmitted && heardLookup_ && !message.call2.empty()
+          ? heardLookup_(QString::fromStdString(message.call2), row.band) : std::nullopt;
+      if (role == HeardRole)
+        return !heard ? QString{} : !heard->snrDb ? QStringLiteral("unknown")
+            : *heard->snrDb >= 0 ? QStringLiteral("strong") : *heard->snrDb >= -10 ? QStringLiteral("medium") : QStringLiteral("weak");
+      if (!heard) return QString{};
+      return QStringLiteral("Heard you%1, %2").arg(
+          heard->snrDb ? QStringLiteral(" at %1 dB").arg(*heard->snrDb) : QString{},
+          heard->minutesAgo < 1 ? QStringLiteral("just now") : QStringLiteral("%1 min ago").arg(heard->minutesAgo));
+    }
     case CountryRole:
       return countryLookup_ && !row.transmitted ? countryLookup_(QString::fromStdString(message.call2), row.slotMilliseconds) : QString{};
     case SelectedRole: return index.row() == selectedRow_;
@@ -98,7 +110,9 @@ QHash<int, QByteArray> DecodeListModel::roleNames() const {
           {LotwRole, "lotwUser"},
           {BandRole, "band"},
           {TransmittedRole, "transmitted"},
-          {ApDecodedRole, "apDecoded"}};
+          {ApDecodedRole, "apDecoded"},
+          {HeardRole, "heardMe"},
+          {HeardTextRole, "heardMeText"}};
 }
 
 DecodeListModel::WorkedStatus DecodeListModel::workedFor(const Row& row) const {
@@ -239,6 +253,15 @@ void DecodeListModel::setLotwLookup(std::function<bool(const QString&)> lookup) 
 
 void DecodeListModel::refreshLotw() {
   if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {LotwRole});
+}
+
+void DecodeListModel::setHeardLookup(std::function<std::optional<Heard>(const QString&, const QString&)> lookup) {
+  heardLookup_ = std::move(lookup);
+  refreshHeard();
+}
+
+void DecodeListModel::refreshHeard() {
+  if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1), {HeardRole, HeardTextRole});
 }
 
 void DecodeListModel::setHomeGrid(const QString& grid) {

@@ -11,6 +11,7 @@
 #include "StationStore.hpp"
 #include "AlertSound.hpp"
 #include "DxCluster.hpp"
+#include "HeardMe.hpp"
 #include "LotwUsers.hpp"
 #include "SuperCheckPartial.hpp"
 #include "NtpClock.hpp"
@@ -74,6 +75,7 @@ class AppController final : public QObject {
   Q_PROPERTY(int txWatchdogMinutes READ txWatchdogMinutes NOTIFY operatingSettingsChanged)
   Q_PROPERTY(bool lotwEnabled READ lotwEnabled NOTIFY operatingSettingsChanged)
   Q_PROPERTY(QString lotwStatus READ lotwStatus NOTIFY lotwChanged)
+  Q_PROPERTY(bool heardMeEnabled READ heardMeEnabled WRITE setHeardMeEnabled NOTIFY operatingSettingsChanged)
   Q_PROPERTY(bool pskReporterEnabled READ pskReporterEnabled NOTIFY operatingSettingsChanged)
   Q_PROPERTY(bool dxClusterEnabled READ dxClusterEnabled NOTIFY operatingSettingsChanged)
   Q_PROPERTY(QString dxClusterHost READ dxClusterHost NOTIFY operatingSettingsChanged)
@@ -308,6 +310,9 @@ class AppController final : public QObject {
   [[nodiscard]] int txWatchdogMinutes() const { return txWatchdogMinutes_; }
   [[nodiscard]] bool lotwEnabled() const { return lotwEnabled_; }
   [[nodiscard]] QString lotwStatus() const { return lotw_.status(); }
+  [[nodiscard]] bool heardMeEnabled() const { return heardMeEnabled_; }
+  void setHeardMeEnabled(bool enabled);
+  [[nodiscard]] HeardMe& heardMe() { return heardMe_; }
   [[nodiscard]] bool pskReporterEnabled() const { return pskReporterEnabled_; }
   [[nodiscard]] bool dxClusterEnabled() const { return dxClusterEnabled_; }
   [[nodiscard]] QString dxClusterHost() const { return dxClusterHost_; }
@@ -652,6 +657,8 @@ class AppController final : public QObject {
   qint64 lastTxProgressMs_{};
   bool lotwEnabled_{true};
   LotwUsers lotw_;
+  bool heardMeEnabled_{};
+  HeardMe heardMe_;
   SuperCheckPartial scp_;
   AlertSound alertSound_;
   qint64 lastAlertMs_{};

@@ -43,7 +43,12 @@ StationStore::StationStore(QObject* parent, const QString& databasePath,
   const auto path = databasePath.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logbook.sqlite" : databasePath;
   if (path != ":memory:") QDir().mkpath(QFileInfo(path).absolutePath());
   db_.setDatabaseName(path);
-  if (!db_.open()) { fail("Cannot open logbook: " + db_.lastError().text()); return; }
+  const bool opened = db_.open();
+  qrzLogbook_ = std::make_unique<QrzLogbook>(db_, qrzNetwork_,
+      [this](const QString& key) { return qrzPendingBroadcasts_.contains(key); });
+  // A QSO is sent once its QRZ lookup is done, like the broadcast.
+  connect(this, &StationStore::qsoReadyForBroadcast, qrzLogbook_.get(), [this] { qrzLogbook_->sendNext(); });
+  if (!opened) { fail("Cannot open logbook: " + db_.lastError().text()); return; }
   QSqlQuery query(db_);
   if (!query.exec("CREATE TABLE IF NOT EXISTS qsos (id INTEGER PRIMARY KEY, event_key TEXT UNIQUE NOT NULL, started INTEGER NOT NULL, call TEXT NOT NULL, band TEXT NOT NULL, mode TEXT NOT NULL, data TEXT NOT NULL)")) {
     fail("Cannot initialize logbook: " + query.lastError().text()); return;
@@ -53,7 +58,7 @@ StationStore::StationStore(QObject* parent, const QString& databasePath,
   query.exec("CREATE INDEX IF NOT EXISTS started_idx ON qsos(started)");
   status_ = "Local logbook ready";
 }
-StationStore::~StationStore() { db_.close(); db_ = {}; QSqlDatabase::removeDatabase(connectionName_); }
+StationStore::~StationStore() { qrzLogbook_.reset(); db_.close(); db_ = {}; QSqlDatabase::removeDatabase(connectionName_); }
 bool StationStore::fail(const QString& text) { status_ = text; emit statusChanged(); return false; }
 QVariantMap StationStore::migrateProfile(QVariantMap profile) {
   if (!profile.contains("adapterId")) {
@@ -234,12 +239,20 @@ bool StationStore::saveQso(QVariantMap entry) {
   if (!query.exec() || (id > 0 && query.numRowsAffected() == 0)) return fail("QSO save failed: " + query.lastError().text());
   if (found) clearWorkedCaches(); else noteWorked(entry);
   status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged();
-  if (!found && id <= 0) queueQrz(entry);
+  if (found) qrzLogbook_->qsoEdited(key);
+  else if (id <= 0) {
+    qrzLogbook_->qsoLogged(key);
+    queueQrz(entry);
+  }
   return true;
 }
 bool StationStore::deleteQso(qint64 id) {
-  QSqlQuery query(db_); query.prepare("DELETE FROM qsos WHERE id=?"); query.addBindValue(id);
+  QSqlQuery query(db_);
+  query.prepare("SELECT event_key FROM qsos WHERE id=?"); query.addBindValue(id);
+  const auto key = query.exec() && query.next() ? query.value(0).toString() : QString{};
+  query.prepare("DELETE FROM qsos WHERE id=?"); query.addBindValue(id);
   if (!query.exec()) return fail("Cannot delete QSO: " + query.lastError().text());
+  qrzLogbook_->qsoDeleted(key);
   clearWorkedCaches();
   emit logChanged(); return true;
 }
@@ -384,6 +397,9 @@ QByteArray adifRecord(const QVariantMap& row) {
 QByteArray StationStore::qsoAdif(const QVariantMap& entry) {
   return adifHeader + adifRecord(entry);
 }
+
+QByteArray StationStore::qsoAdifRecord(const QVariantMap& entry) { return adifRecord(entry); }
+QByteArray StationStore::adifFileHeader() { return adifHeader; }
 
 std::optional<QByteArray> StationStore::adifExportData() {
   QByteArray output(adifHeader);

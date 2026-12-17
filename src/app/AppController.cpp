@@ -136,6 +136,15 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   auto lotwUser = [this](const QString& call) { return lotwEnabled_ && lotw_.active(call); };
   mainDecodes_.setLotwLookup(lotwUser);
   subDecodes_.setLotwLookup(lotwUser);
+  auto heard = [this](const QString& call, const QString& band) -> std::optional<DecodeListModel::Heard> {
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto report = heardMe_.report(call, band, now);
+    if (!report) return std::nullopt;
+    return DecodeListModel::Heard{report->snrDb, static_cast<int>(std::max<qint64>(0, now - report->utcMilliseconds) / 60'000)};
+  };
+  mainDecodes_.setHeardLookup(heard);
+  subDecodes_.setHeardLookup(heard);
+  connect(&heardMe_, &HeardMe::changed, this, [this] { mainDecodes_.refreshHeard(); subDecodes_.refreshHeard(); });
   connect(&lotw_, &LotwUsers::changed, this, [this] {
     mainDecodes_.refreshLotw(); subDecodes_.refreshLotw(); emit lotwChanged();
   });
@@ -226,6 +235,7 @@ AppController::AppController(QObject* parent, const QString& databasePath,
   txWatchdogMinutes_ = std::clamp(settings.value(QStringLiteral("qso/txWatchdogMinutes"), 6).toInt(), 0, 60);
   lotwEnabled_ = settings.value(QStringLiteral("aids/lotwUsers"), true).toBool();
   pskReporterEnabled_ = settings.value(QStringLiteral("aids/pskReporter"), false).toBool();
+  heardMeEnabled_ = settings.value(QStringLiteral("aids/heardMe"), false).toBool();
   dxClusterEnabled_ = settings.value(QStringLiteral("cluster/enabled"), false).toBool();
   dxClusterHost_ = settings.value(QStringLiteral("cluster/host")).toString();
   dxClusterPort_ = std::clamp(settings.value(QStringLiteral("cluster/port"), 7300).toInt(), 1, 65535);
@@ -4635,6 +4645,7 @@ void AppController::resolveHashedCalls(shdigi::DecodeBatch& batch) {
 }
 
 void AppController::showSentMessage(const shdigi::TxSequencePlan& plan) {
+  heardMe_.noteTransmission(QDateTime::currentMSecsSinceEpoch());
   auto& model = plan.route.receiver == "sub" ? subDecodes_ : mainDecodes_;
   model.appendTransmitted(plan.slotStartEpochNanoseconds / 1'000'000LL, QString::fromStdString(plan.message),
                           plan.route.audioFrequencyHz, plan.route.mode,
@@ -4923,6 +4934,7 @@ void AppController::checkHoundHealth() {
 
 void AppController::startBackgroundUpdates() {
   if (!stationStore_.backupDaily()) { errorText_ = stationStore_.status(); emit errorTextChanged(); }
+  stationStore_.qrzLogbook()->sendNext();
   countries_.updateIfNeeded();
   if (lotwEnabled_) lotw_.updateIfNeeded();
   backgroundStarted_ = true;
@@ -4993,7 +5005,16 @@ void AppController::setOperatingAids(int callerPolicy, int txWatchdogMinutes,
   emit callersChanged();
 }
 
+void AppController::setHeardMeEnabled(const bool enabled) {
+  if (enabled == heardMeEnabled_) return;
+  heardMeEnabled_ = enabled;
+  QSettings().setValue(QStringLiteral("aids/heardMe"), enabled);
+  heardMe_.configure(heardMeEnabled_, stationCallsign_);
+  emit operatingSettingsChanged();
+}
+
 void AppController::configurePskReporter() {
+  heardMe_.configure(heardMeEnabled_, stationCallsign_);
   const bool valid = shdigi::ftx::encodeMessage(shdigi::DigitalMode::ft8,
       QStringLiteral("CQ %1 %2").arg(stationCallsign_, stationGrid_.left(4)).toStdString()).succeeded();
   pskReporter_.configure(pskReporterEnabled_ && valid && aids::validGrid(stationGrid_),

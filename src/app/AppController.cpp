@@ -4687,6 +4687,22 @@ bool AppController::saveQsoLog(QVariantMap entry) {
   return true;
 }
 
+bool AppController::importAdifLog(const QUrl& file) {
+  // A large import holds up the thread that paces transmit audio.
+  if (radioTransmitting_ || transmitRequested() || callingCq() || autoReply() || automaticQso() ||
+      txPreviewRunning() || cwTransmitting() || rttyTransmitting()) {
+    errorText_ = QStringLiteral("Press HALT TX before importing a log.");
+    emit errorTextChanged();
+    return false;
+  }
+  const bool imported = stationStore_.importAdif(file, [this](const QString& call, qint64 utc) {
+    return countries_.lookup(call, utc);
+  });
+  errorText_ = stationStore_.status();
+  emit errorTextChanged();
+  return imported;
+}
+
 void AppController::loadRadioCalibration() {
   const auto profile = stationStore_.activeProfile();
   const auto calibration = profile.value("calibration").toMap();
@@ -4906,6 +4922,7 @@ void AppController::checkHoundHealth() {
 }
 
 void AppController::startBackgroundUpdates() {
+  if (!stationStore_.backupDaily()) { errorText_ = stationStore_.status(); emit errorTextChanged(); }
   countries_.updateIfNeeded();
   if (lotwEnabled_) lotw_.updateIfNeeded();
   backgroundStarted_ = true;

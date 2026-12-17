@@ -48,7 +48,9 @@ StationStore::StationStore(QObject* parent, const QString& databasePath,
   if (!query.exec("CREATE TABLE IF NOT EXISTS qsos (id INTEGER PRIMARY KEY, event_key TEXT UNIQUE NOT NULL, started INTEGER NOT NULL, call TEXT NOT NULL, band TEXT NOT NULL, mode TEXT NOT NULL, data TEXT NOT NULL)")) {
     fail("Cannot initialize logbook: " + query.lastError().text()); return;
   }
-  query.exec("CREATE INDEX IF NOT EXISTS worked_idx ON qsos(call, band, mode)");
+  query.exec("CREATE INDEX IF NOT EXISTS worked_time_idx ON qsos(call, band, mode, started)");
+  query.exec("DROP INDEX IF EXISTS worked_idx");  // covered by the one above
+  query.exec("CREATE INDEX IF NOT EXISTS started_idx ON qsos(started)");
   status_ = "Local logbook ready";
 }
 StationStore::~StationStore() { db_.close(); db_ = {}; QSqlDatabase::removeDatabase(connectionName_); }
@@ -167,20 +169,26 @@ QString StationStore::bandForFrequency(quint64 hz) {
   for (const auto& band : bands) if (hz >= band.low && hz <= band.high) return band.name;
   return {};
 }
+bool StationStore::validCallsign(const QString& call) {
+  static const QRegularExpression shape("^[A-Z0-9]+(?:/[A-Z0-9]+)*$"), letter("[A-Z]"), digit("[0-9]");
+  return shape.match(call).hasMatch() && call.contains(letter) && call.contains(digit);
+}
+void StationStore::clearWorkedCaches() { workedDxccCache_.clear(); workedGridCache_.clear(); }
+// Keeps the caches current for a new QSO: rebuilding them reads every QSO on
+// the band, which is slow with a large imported log.
+void StationStore::noteWorked(const QVariantMap& entry) {
+  const auto key = entry.value("band").toString() + '/' + entry.value("mode").toString();
+  if (const auto it = workedDxccCache_.find(key); it != workedDxccCache_.end())
+    if (const int dxcc = entry.value("dxcc").toInt(); dxcc > 0) it->insert(dxcc);
+  if (const auto it = workedGridCache_.find(key); it != workedGridCache_.end())
+    if (const auto grid = entry.value("grid").toString().left(4).toUpper(); grid.size() == 4) it->insert(grid);
+}
 bool StationStore::saveQso(QVariantMap entry) {
   entry["call"] = entry.value("call").toString().trimmed().toUpper();
   entry["mode"] = entry.value("mode").toString().trimmed().toUpper();
   const auto started = entry.value("started").toLongLong();
   const auto ended = entry.value("ended", started).toLongLong();
   const auto frequency = entry.value("frequencyHz").toULongLong();
-  if (!QRegularExpression("^[A-Z0-9]+(?:/[A-Z0-9]+)*$").match(entry.value("call").toString()).hasMatch() ||
-      !entry.value("call").toString().contains(QRegularExpression("[A-Z]")) ||
-      !entry.value("call").toString().contains(QRegularExpression("[0-9]")) ||
-      started <= 0 || ended < started || !frequency ||
-      !QStringList{"FT8", "FT4", "FT2", "CW", "RTTY"}.contains(entry.value("mode").toString()))
-    return fail("Check callsign, UTC start/end, frequency, and mode (FT8, FT4, FT2, CW, RTTY) before saving");
-  entry["ended"] = ended;
-  entry["band"] = bandForFrequency(frequency);
   auto key = entry.value("eventKey").toString();
   if (key.isEmpty()) key = QUuid::createUuid().toString(QUuid::WithoutBraces);
   const auto id = entry.value("id").toLongLong();
@@ -190,17 +198,29 @@ bool StationStore::saveQso(QVariantMap entry) {
   existing.addBindValue(id > 0 ? QVariant(id) : QVariant(key));
   if (!existing.exec()) return fail("QSO lookup failed: " + existing.lastError().text());
   const bool found = existing.next();
+  QVariantMap saved;
   if (found) {
     key = existing.value(0).toString();
+    saved = QJsonDocument::fromJson(existing.value(2).toByteArray()).object().toVariantMap();
     if (existing.value(1) == entry.value("call")) {
-      const auto saved = QJsonDocument::fromJson(existing.value(2).toByteArray()).object();
       for (const auto& field : qrzFields()) {
-        if (!entry.contains(field) && saved.contains(field))
-          entry[field] = saved.value(field).toVariant();
+        if (!entry.contains(field) && saved.contains(field)) entry[field] = saved.value(field);
       }
     }
   }
   existing.finish();
+  // Imported QSOs may have other modes, only a band, or a date before 1970;
+  // editing one keeps what it came with.
+  const bool sameMode = found && saved.value("mode") == entry.value("mode");
+  const bool sameFrequency = found && saved.value("frequencyHz").toULongLong() == frequency;
+  if (!validCallsign(entry.value("call").toString()) || ended < started ||
+      (started <= 0 && !(found && saved.value("started").toLongLong() == started)) ||
+      (!frequency && !sameFrequency) ||
+      (!sameMode && !QStringList{"FT8", "FT4", "FT2", "CW", "RTTY"}.contains(entry.value("mode").toString())))
+    return fail("Check callsign, UTC start/end, frequency, and mode (FT8, FT4, FT2, CW, RTTY) before saving");
+  if (!sameMode) entry.remove("submode");
+  entry["ended"] = ended;
+  entry["band"] = sameFrequency ? saved.value("band").toString() : bandForFrequency(frequency);
   entry["eventKey"] = key;
   QSqlQuery query(db_);
   if (id > 0) {
@@ -212,7 +232,7 @@ bool StationStore::saveQso(QVariantMap entry) {
   query.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(entry)).toJson(QJsonDocument::Compact)));
   query.addBindValue(id > 0 ? QVariant(id) : QVariant(key));
   if (!query.exec() || (id > 0 && query.numRowsAffected() == 0)) return fail("QSO save failed: " + query.lastError().text());
-  workedDxccCache_.clear(); workedGridCache_.clear();
+  if (found) clearWorkedCaches(); else noteWorked(entry);
   status_ = "QSO saved: " + entry.value("call").toString(); emit statusChanged(); emit logChanged();
   if (!found && id <= 0) queueQrz(entry);
   return true;
@@ -220,7 +240,7 @@ bool StationStore::saveQso(QVariantMap entry) {
 bool StationStore::deleteQso(qint64 id) {
   QSqlQuery query(db_); query.prepare("DELETE FROM qsos WHERE id=?"); query.addBindValue(id);
   if (!query.exec()) return fail("Cannot delete QSO: " + query.lastError().text());
-  workedDxccCache_.clear(); workedGridCache_.clear();
+  clearWorkedCaches();
   emit logChanged(); return true;
 }
 bool StationStore::worked(const QString& call, const QString& band, const QString& mode) const {
@@ -323,8 +343,9 @@ QByteArray adifRecord(const QVariantMap& row) {
   const auto mode = row.value("mode").toString();
   const bool mfsk = mode == "FT4" || mode == "FT2";
   output += field("MODE", mfsk ? "MFSK" : mode);
-  if (mfsk) output += field("SUBMODE", mode);
-  output += field("FREQ", QString::number(row.value("frequencyHz").toDouble() / 1e6, 'f', 6));
+  output += field("SUBMODE", mfsk ? mode : row.value("submode").toString());
+  if (row.value("frequencyHz").toDouble() > 0)
+    output += field("FREQ", QString::number(row.value("frequencyHz").toDouble() / 1e6, 'f', 6));
   for (const auto& [tag, key] : {qMakePair("BAND", "band"), qMakePair("GRIDSQUARE", "grid"),
                                 qMakePair("STATION_CALLSIGN", "stationCall"), qMakePair("MY_GRIDSQUARE", "stationGrid"),
                                 qMakePair("RST_SENT", "reportSent"), qMakePair("RST_RCVD", "reportReceived"),

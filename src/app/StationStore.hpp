@@ -10,6 +10,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QUrl>
+#include <functional>
 #include <optional>
 
 class StationStore final : public QObject {
@@ -46,6 +47,14 @@ class StationStore final : public QObject {
   Q_INVOKABLE bool exportAdif(const QUrl& file);
   // iPad: writes the logbook to a temporary .adi file and opens the share sheet.
   Q_INVOKABLE bool shareAdif();
+  // Adds the QSOs in an ADIF (.adi) file that are not in the log yet, after
+  // backing the logbook up. They are neither looked up on QRZ nor broadcast.
+  using CountryLookup = std::function<QVariantMap(const QString& call, qint64 utcMilliseconds)>;
+  bool importAdif(const QUrl& file, const CountryLookup& lookup = {});
+  static QList<QHash<QString, QString>> parseAdif(const QByteArray& data);
+  // Copies the logbook to backups/ beside it, once per UTC day.
+  bool backupDaily();
+  static bool validCallsign(const QString& call);
   static QByteArray qsoAdif(const QVariantMap& entry);
   Q_INVOKABLE bool worked(const QString& call, const QString& band, const QString& mode) const;
   bool workedDxcc(int dxcc, const QString& band, const QString& mode) const;
@@ -66,6 +75,9 @@ class StationStore final : public QObject {
   struct QrzJob { QString key; QString call; };
   bool fail(const QString& message);
   std::optional<QByteArray> adifExportData();
+  bool backup(const QString& name, const QString& pattern, int keep);
+  void clearWorkedCaches();
+  void noteWorked(const QVariantMap& entry);
   bool writeProfiles(QVariantList profiles);
   static QString passwordKey(const QString& profileId);
   void queueQrz(const QVariantMap& entry);

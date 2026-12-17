@@ -135,7 +135,7 @@ if(TARGET shdigi_app)
     ../src/app/WaterfallItem.cpp ../src/app/WaterfallItem.hpp
     ../src/app/SpectrumItem.cpp ../src/app/SpectrumItem.hpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
-    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp
+    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp ../src/app/StationStoreImport.cpp
     ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp
     ../src/app/OperatingAids.cpp ../src/app/OperatingAids.hpp
     ../src/app/NtpClock.cpp ../src/app/NtpClock.hpp
@@ -198,7 +198,7 @@ add_test(NAME shdigi_qso_sequencer_tests COMMAND shdigi_qso_sequencer_tests)
 if(TARGET shdigi_app)
   add_executable(shdigi_station_services_tests app/StationServicesTests.cpp
     ../src/app/CountryDatabase.cpp ../src/app/CountryDatabase.hpp
-    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp
+    ../src/app/StationStore.cpp ../src/app/StationStore.hpp ../src/app/StationStoreQrz.cpp ../src/app/StationStoreImport.cpp
     ../src/app/SecretStore.cpp ../src/app/SecretStore.hpp)
   target_include_directories(shdigi_station_services_tests PRIVATE ../src/app)
   if(APPLE)

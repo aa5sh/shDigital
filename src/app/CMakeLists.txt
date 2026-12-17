@@ -15,7 +15,7 @@ qt_add_executable(shdigi_app
   WaterfallItem.hpp
   SpectrumItem.cpp
   SpectrumItem.hpp
-  CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp
+  CountryDatabase.cpp CountryDatabase.hpp StationStore.cpp StationStore.hpp StationStoreQrz.cpp StationStoreImport.cpp
   SecretStore.cpp SecretStore.hpp OperatingAids.cpp OperatingAids.hpp NtpClock.cpp NtpClock.hpp
   LotwUsers.cpp LotwUsers.hpp DxCluster.cpp DxCluster.hpp AlertSound.cpp AlertSound.hpp
   SuperCheckPartial.cpp SuperCheckPartial.hpp

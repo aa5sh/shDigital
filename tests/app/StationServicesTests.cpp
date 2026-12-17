@@ -3,6 +3,8 @@
 #include "StationStore.hpp"
 #include <QBuffer>
 #include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QNetworkReply>
 #include <QSettings>
@@ -11,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QTimeZone>
 #include <zlib.h>
 
 namespace {
@@ -262,6 +265,161 @@ class StationServicesTests : public QObject {
     QVERIFY(reopened.saveQso(ft2));
     QVERIFY(StationStore::qsoAdif(reopened.logEntries().first().toMap()).contains("<SUBMODE:3>FT2"));
     QVERIFY(StationStore::qsoAdif(reopened.logEntries().first().toMap()).contains("<MODE:4>MFSK"));
+  }
+
+  void adifParsing() {
+    // Header text, mixed-case tags, type indicators, a '<' in free text, and a cut-off last record.
+    const auto records = StationStore::parseAdif(
+        "Exported log <x@y> <ADIF_VER:5>3.1.4 <PROGRAMID:4>Test <eoh>\n"
+        "<call:5>K1ABC<Mode:3:S>FT8 <COMMENT:9>a <b> <c> junk < text <eor>\n"
+        "<CALL:5>W1XYZ <NAME:5>Jos\xC3\xA9 <eor> <CALL:5>N1ABC <NAME:4>Jos\xE9 <EOR> <CALL:50>K2");
+    QCOMPARE(records.size(), 3);
+    QCOMPARE(records[0].value("CALL"), QString("K1ABC"));
+    QCOMPARE(records[0].value("MODE"), QString("FT8"));
+    QCOMPARE(records[0].value("COMMENT"), QString("a <b> <c>"));
+    QVERIFY(!records[0].contains("PROGRAMID"));
+    QCOMPARE(records[1].value("NAME"), QString::fromUtf8("José"));
+    QCOMPARE(records[2].value("NAME"), QString::fromUtf8("José"));
+    QVERIFY(StationStore::parseAdif("<?xml version=\"1.0\"?><ADX></ADX>").isEmpty());
+  }
+  void adifImport() {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("log.adi");
+    auto write = [&](const QByteArray& data) {
+      QFile file(path);
+      return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(data) == data.size();
+    };
+    StationStore store(nullptr, dir.filePath("log.sqlite"));
+    QSignalSpy broadcasts(&store, &StationStore::qsoReadyForBroadcast);
+    QSignalSpy changes(&store, &StationStore::logChanged);
+    QVERIFY(store.saveQso({{"call", "K1ABC"}, {"mode", "FT8"}, {"dxcc", 291},
+        {"frequencyHz", 14'074'000}, {"started", utc("2026-10-16T12:00:15Z")}}));
+    QVERIFY(!store.workedDxcc(29, "20m", "FT4"));  // fills the cache
+    broadcasts.clear(); changes.clear();
+    QVERIFY(write(
+        "<EOH><CALL:5>K1ABC<QSO_DATE:8>20261016<TIME_ON:4>1200<BAND:3>20M<MODE:3>FT8<EOR>"  // logged
+        "<CALL:5>K1ABC<QSO_DATE:8>20261017<TIME_ON:4>1200<BAND:3>20M<MODE:3>FT8<EOR>"
+        "<CALL:8>ea8/x1yz<QSO_DATE:8>20250101<TIME_ON:6>235950<TIME_OFF:6>000020<FREQ:7>14.0815"
+        "<MODE:4>MFSK<SUBMODE:3>FT4<GRIDSQUARE:4>il18<DXCC:2>29<RST_SENT:3>-10<LAT:11>N028 30.000<LON:11>W016 15.000<EOR>"
+        "<CALL:4>G3XX<QSO_DATE:8>19690704<TIME_ON:4>0101<BAND:3>40m<MODE:3>SSB<SUBMODE:3>LSB<EOR>"
+        "<CALL:5>K9BAD<MODE:3>FT8<EOR>"));
+    const auto lookup = [](const QString& call, qint64) {
+      return call.startsWith('K') ? QVariantMap{{"dxcc", 291}, {"country", "USA"}, {"continent", "NA"}}
+                                  : QVariantMap{{"dxcc", 999}, {"country", "Wrong"}};
+    };
+    QVERIFY2(store.importAdif(QUrl::fromLocalFile(path), lookup), qPrintable(store.status()));
+    QVERIFY2(store.status().startsWith("Imported 3 QSOs; 1 already in the log; 1 skipped"), qPrintable(store.status()));
+    QVERIFY(broadcasts.isEmpty());
+    QCOMPARE(changes.size(), 1);
+    QCOMPARE(QDir(dir.filePath("backups")).entryList({"logbook-before-import-*.sqlite"}).size(), 1);
+    const auto entries = store.logEntries();
+    QCOMPARE(entries.size(), 4);
+    QCOMPARE(entries[0].toMap().value("country").toString(), QString("USA"));
+    const auto ft4 = entries[2].toMap();
+    QCOMPARE(ft4.value("call").toString(), QString("EA8/X1YZ"));
+    QCOMPARE(ft4.value("mode").toString(), QString("FT4"));
+    QCOMPARE(ft4.value("band").toString(), QString("20m"));
+    QCOMPARE(ft4.value("ended").toLongLong(), utc("2025-01-02T00:00:20Z"));
+    QCOMPARE(ft4.value("lon").toDouble(), -16.25);
+    // The file's entity wins over the country data.
+    QCOMPARE(ft4.value("dxcc").toInt(), 29);
+    QVERIFY(!ft4.contains("country"));
+    QVERIFY(store.workedDxcc(29, "20m", "FT4"));
+    QVERIFY(store.workedGrid("IL18", "20m", "FT4"));
+    // A contact with another mode, no frequency and an old date can be edited and exported.
+    auto ssb = entries[3].toMap();
+    ssb["notes"] = "first contact"; ssb["frequencyHz"] = 0;
+    QVERIFY2(store.saveQso(ssb), qPrintable(store.status()));
+    ssb = store.logEntries().last().toMap();
+    QCOMPARE(ssb.value("band").toString(), QString("40m"));
+    const auto adif = StationStore::qsoAdif(ssb);
+    QVERIFY(adif.contains("<MODE:3>SSB <SUBMODE:3>LSB ")); QVERIFY(!adif.contains("<FREQ:"));
+    ssb["mode"] = "FT8";
+    QVERIFY(store.saveQso(ssb));
+    QVERIFY(!StationStore::qsoAdif(store.logEntries().last().toMap()).contains("LSB"));
+    // But a new QSO still needs a known mode and a frequency.
+    QVERIFY(!store.saveQso({{"call", "K1ABC"}, {"mode", "SSB"}, {"frequencyHz", 14'200'000}, {"started", 1000}}));
+    QVERIFY(!store.saveQso({{"call", "K1ABC"}, {"mode", "FT8"}, {"started", 1000}}));
+
+    // Our own export comes back without duplicates, and complete in an empty log.
+    const auto exported = dir.filePath("export.adi");
+    QVERIFY(store.exportAdif(QUrl::fromLocalFile(exported)));
+    QVERIFY(store.importAdif(QUrl::fromLocalFile(exported)));
+    QVERIFY2(store.status().startsWith("Imported 0 QSOs; 4 already"), qPrintable(store.status()));
+    StationStore other(nullptr, dir.filePath("other/log.sqlite"));
+    QVERIFY(other.importAdif(QUrl::fromLocalFile(exported)));
+    QCOMPARE(other.logEntries().size(), 4);
+    QVERIFY(other.exportAdif(QUrl::fromLocalFile(path)));
+    QFile first(exported), second(path);
+    QVERIFY(first.open(QIODevice::ReadOnly)); QVERIFY(second.open(QIODevice::ReadOnly));
+    QCOMPARE(second.readAll(), first.readAll());
+
+    second.close();
+    QVERIFY(write("not a log"));
+    QVERIFY(!store.importAdif(QUrl::fromLocalFile(path)));
+    QVERIFY(!store.importAdif(QUrl::fromLocalFile(dir.filePath("missing.adi"))));
+  }
+  void logbookBackups() {
+    QTemporaryDir dir;
+    const auto db = dir.filePath("log.sqlite");
+    const QDir backups(dir.filePath("backups"));
+    const auto today = "logbook-" + QDateTime::currentDateTimeUtc().toString("yyyy-MM-dd") + ".sqlite";
+    const QVariantMap qso{{"call", "K1ABC"}, {"mode", "FT8"}, {"frequencyHz", 14'074'000},
+                          {"started", utc("2026-10-16T12:00:00Z")}};
+    StationStore store(nullptr, db);
+    QVERIFY(store.backupDaily());
+    QVERIFY(!backups.exists());  // an empty log is not backed up
+    QVERIFY(store.saveQso(qso));
+    QVERIFY(QDir().mkpath(backups.path()));
+    for (int day = 1; day <= 12; ++day) {
+      QFile old(backups.filePath(QString("logbook-2020-01-%1.sqlite").arg(day, 2, 10, QChar('0'))));
+      QVERIFY(old.open(QIODevice::WriteOnly));
+    }
+    QFile import(backups.filePath("logbook-before-import-2020-01-01-000000.sqlite"));
+    QVERIFY(import.open(QIODevice::WriteOnly));
+    QVERIFY2(store.backupDaily(), qPrintable(store.status()));
+    const auto kept = backups.entryList({"logbook-2*.sqlite"}, QDir::Files, QDir::Name);
+    QCOMPARE(kept.size(), 10);
+    QCOMPARE(kept.first(), QString("logbook-2020-01-04.sqlite"));
+    QCOMPARE(kept.last(), today);
+    QVERIFY(import.exists());
+    QVERIFY(store.backupDaily());  // once a day
+    StationStore restored(nullptr, backups.filePath(today));
+    QCOMPARE(restored.logEntries().size(), 1);
+    QCOMPARE(restored.logEntries().first().toMap().value("call").toString(), QString("K1ABC"));
+    // Nothing is imported when the log cannot be backed up first.
+    QTemporaryDir blocked;
+    StationStore unsafe(nullptr, blocked.filePath("log.sqlite"));
+    QVERIFY(unsafe.saveQso(qso));
+    QFile inTheWay(blocked.filePath("backups")); QVERIFY(inTheWay.open(QIODevice::WriteOnly));
+    QFile adif(blocked.filePath("log.adi")); QVERIFY(adif.open(QIODevice::WriteOnly));
+    adif.write("<CALL:5>W1XYZ<QSO_DATE:8>20261016<TIME_ON:4>1200<BAND:3>20M<MODE:3>FT8<EOR>"); adif.close();
+    QVERIFY(!unsafe.importAdif(QUrl::fromLocalFile(adif.fileName())));
+    QCOMPARE(unsafe.logEntries().size(), 1);
+  }
+  void largeAdifImport() {
+    const int count = qEnvironmentVariableIntValue("SHDIGI_ADIF_TEST_COUNT");
+    if (count <= 0) QSKIP("Set SHDIGI_ADIF_TEST_COUNT to time a large import");
+    QTemporaryDir dir;
+    QFile file(dir.filePath("log.adi")); QVERIFY(file.open(QIODevice::WriteOnly));
+    const auto start = QDateTime::fromMSecsSinceEpoch(utc("2010-01-01T00:00:00Z"), QTimeZone::UTC);
+    for (int i = 0; i < count; ++i) {
+      const auto time = start.addSecs(i * 900LL);
+      const auto call = QString("K%1AB%2").arg(i % 10).arg(QChar('A' + i % 26)).toLatin1();
+      file.write("<CALL:" + QByteArray::number(call.size()) + ">" + call + "<QSO_DATE:8>" + time.toString("yyyyMMdd").toLatin1() +
+                 "<TIME_ON:6>" + time.toString("HHmmss").toLatin1() + "<FREQ:6>14.074<MODE:3>FT8<GRIDSQUARE:4>FN20<RST_SENT:3>-10<RST_RCVD:3>-12<NAME:4>Jane<QTH:8>Anywhere<EOR>\n");
+    }
+    file.close();
+    CountryDatabase countries;
+    StationStore store(nullptr, dir.filePath("log.sqlite"));
+    QElapsedTimer timer; timer.start();
+    QVERIFY(store.importAdif(QUrl::fromLocalFile(file.fileName()), [&](const QString& call, qint64 at) { return countries.lookup(call, at); }));
+    qInfo() << store.status() << "in" << timer.restart() << "ms";
+    QVERIFY(store.backupDaily()); qInfo() << "backup" << timer.restart() << "ms";
+    QVERIFY(store.workedDxcc(291, "20m", "FT8")); qInfo() << "entities" << timer.restart() << "ms";
+    QCOMPARE(store.logEntries().size(), 1000); qInfo() << "entries" << timer.restart() << "ms";
+    QVERIFY(store.saveQso({{"call", "W1XYZ"}, {"mode", "FT8"}, {"dxcc", 291}, {"frequencyHz", 14'074'000}, {"started", utc("2026-10-16T12:00:00Z")}}));
+    QVERIFY(store.workedDxcc(291, "20m", "FT8")); qInfo() << "save and check" << timer.restart() << "ms";
   }
 
   void qrzSettingsPersistAcrossSessions() {

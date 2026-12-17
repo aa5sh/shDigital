@@ -10,6 +10,22 @@ A draft captures the contact/station callsigns and grids, actual transmit start,
 
 The local SQLite database is `logbook.sqlite` under Qt's per-user `AppLocalDataLocation`. A unique exchange key makes completion/save retries update the same record. The on-screen logbook shows the newest 1,000 records and supports filtering; ADIF export includes the entire database. FT4 exports as `MODE=MFSK`, `SUBMODE=FT4`; FT8 exports as `MODE=FT8`. Start/end dates are UTC, including contacts that cross midnight. Logs remain local; no contact upload is implemented.
 
+### ADIF import
+
+**Logbook → Import ADIF…** adds the contacts in an `.adi` file from another logger, LoTW or Club Log, so the worked, new DXCC and new grid cues and Auto Reply know about them. Halt transmitting first.
+
+- A contact already logged with the same call, band and mode within 10 minutes is left alone, so a file can be imported again.
+- Records without a usable callsign, date and time, band or mode are skipped and counted.
+- All modes are kept. Cues compare by band and mode, so an SSB contact does not count as worked on FT8.
+- The file's DXCC entity is used when it has one; otherwise the country data decides by call and date.
+- Imported contacts are not looked up on QRZ or sent by UDP. ADIF fields shDigital does not use, such as QSL status, are not kept.
+
+### Backups
+
+The app copies the logbook to `backups/` beside `logbook.sqlite` at the first start of each UTC day (the last 10 are kept) and before each import (the last 5). An empty log is never backed up, and an import stops if its backup fails. **Station ▾ → Show log files** opens the folder that holds both on a desktop computer.
+
+To restore, quit shDigital, replace `logbook.sqlite` with a backup of your choice, and start again. The iPad app makes the same backups but has no way to restore them yet.
+
 ## Country data
 
 The supplied Club Log application key is internal and is not user-configurable. The app requests `https://cdn.clublog.org/cty.php` with the key, extracts gzip responses, validates Club Log XML, and atomically replaces its local `cty.xml` cache. Startup requests an update when the cache is missing or more than seven days old. A failed download or invalid update retains existing data. XML/gzip files can also be imported manually.

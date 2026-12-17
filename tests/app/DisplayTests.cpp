@@ -3561,6 +3561,24 @@ class DisplayTests : public QObject {
     controller.completeQsoTransmission(4, 360'000'000'000LL);
     QCOMPARE(controller.stationStore()->logEntries().size(), 1);
   }
+  void adifImportResolvesCountriesAndWaitsForTransmit() {
+    QTemporaryDir dir;
+    QFile file(dir.filePath("log.adi"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("<CALL:5>K1ABC<QSO_DATE:8>20250101<TIME_ON:4>1200<BAND:3>20M<MODE:3>FT8<EOR>");
+    file.close();
+    const auto url = QUrl::fromLocalFile(file.fileName());
+    AppController controller(nullptr, dir.filePath("log.sqlite"));
+    controller.operatingMode_ = AppController::OperatingMode::autoReply;
+    QVERIFY(!controller.importAdifLog(url));
+    QVERIFY(controller.errorText().contains("HALT TX"));
+    QVERIFY(controller.stationStore()->logEntries().isEmpty());
+    controller.operatingMode_ = AppController::OperatingMode::off;
+    QVERIFY2(controller.importAdifLog(url), qPrintable(controller.errorText()));
+    QCOMPARE(controller.stationStore()->logEntries().first().toMap().value("dxcc").toInt(), 291);
+    QVERIFY(controller.stationStore()->workedDxcc(291, "20m", "FT8"));
+  }
+
   void display() {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -3675,6 +3693,10 @@ class DisplayTests : public QObject {
     QTest::qWait(30);
     if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT"))
       window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + ".logEditor.png");
+    QVERIFY(QMetaObject::invokeMethod(editor, "openEntry", Q_ARG(QVariant, QVariant(QVariantMap{{"call", "K1ABC"}, {"mode", "SSB"}}))));
+    auto* mode = root->findChild<QObject*>("logMode");
+    QVERIFY(mode);
+    QCOMPARE(mode->property("currentText").toString(), QString("SSB"));
     QVERIFY(QMetaObject::invokeMethod(editor, "close"));
   }
 };

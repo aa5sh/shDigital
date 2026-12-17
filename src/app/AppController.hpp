@@ -237,6 +237,7 @@ class AppController final : public QObject {
   Q_INVOKABLE bool deleteRadioProfile(const QString& id);
   Q_INVOKABLE void saveLayout(const QVariantMap& layout);
   Q_INVOKABLE bool saveQsoLog(QVariantMap entry);
+  Q_INVOKABLE bool importAdifLog(const QUrl& file);
   bool transmitRequested() const { return requestedTxDeadline_ != 0; }
   bool callingCq() const { return operatingMode_ == OperatingMode::callingCq; }
   bool autoReply() const { return operatingMode_ == OperatingMode::autoReply; }

@@ -2213,6 +2213,7 @@ ApplicationWindow {
             RowLayout {
                 TextField { id: logFilter; placeholderText: "Filter callsign / name / country / mode"; Layout.fillWidth: true }
                 Button { text: "New QSO"; onClicked: logEditor.openEntry({stationCall: appController.stationCallsign, stationGrid: appController.stationGrid, mode: "FT8"}) }
+                Button { text: "Import ADIF…"; onClicked: adifImport.open() }
                 Button {
                     text: window.tabletWindow ? "Share ADIF…" : "Export ADIF…"
                     // iPadOS cannot save through the file dialog; use the share sheet.
@@ -2257,6 +2258,12 @@ ApplicationWindow {
         }
     }
     FileDialog {
+        id: adifImport
+        title: "Import ADIF log"
+        nameFilters: ["ADIF log (*.adi *.adif)", "All files (*)"]
+        onAccepted: appController.importAdifLog(selectedFile)
+    }
+    FileDialog {
         id: adifExport
         title: "Export QSO logbook"
         fileMode: FileDialog.SaveFile
@@ -2293,6 +2300,8 @@ ApplicationWindow {
             logQth.text = value.qth || ""
             logMyCall.text = value.stationCall || appController.stationCallsign
             logMyGrid.text = value.stationGrid || appController.stationGrid
+            // Imported QSOs can have modes this app does not operate, such as SSB.
+            logMode.model = logMode.modes.includes(value.mode) || !value.mode ? logMode.modes : logMode.modes.concat(value.mode)
             logMode.currentIndex = Math.max(0, logMode.model.indexOf(value.mode))
             logFrequency.text = value.frequencyHz ? (value.frequencyHz / 1000000).toFixed(6) : ""
             logStart.text = new Date(value.started || Date.now()).toISOString()
@@ -2321,7 +2330,12 @@ ApplicationWindow {
                 TextField { id: logEmail; placeholderText: "Contact email"; Layout.fillWidth: true }
                 TextField { id: logQth; placeholderText: "Contact town / city"; Layout.fillWidth: true }
                 RowLayout {
-                    ComboBox { id: logMode; model: ["FT8", "FT4", "FT2", "CW", "RTTY"] }
+                    ComboBox {
+                        id: logMode
+                        objectName: "logMode"
+                        readonly property var modes: ["FT8", "FT4", "FT2", "CW", "RTTY"]
+                        model: modes
+                    }
                     TextField { id: logFrequency; placeholderText: "Frequency MHz"; Layout.fillWidth: true }
                     TextField { id: logPower; placeholderText: "Power W"; Layout.preferredWidth: 100 }
                 }

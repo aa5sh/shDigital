@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QUrlQuery>
 #include <QXmlStreamReader>
 
@@ -89,12 +90,14 @@ void HeardMe::tick(qint64 now) {
 bool HeardMe::load(const QByteArray& body) {
   QXmlStreamReader xml(body);
   if (!xml.readNextStartElement() || xml.name() != QLatin1String("receptionReports")) return false;
+  // Stations with several receivers number them: K1ABC-2 is K1ABC on the air.
+  static const QRegularExpression receiverNumber(QStringLiteral("-[0-9]+$"));
   QHash<QString, Report> reports;
   while (xml.readNextStartElement()) {
     if (xml.name() == QLatin1String("receptionReport")) {
       const auto item = xml.attributes();
       const auto band = StationStore::bandForFrequency(item.value("frequency").toULongLong());
-      const auto receiver = item.value("receiverCallsign").toString().trimmed().toUpper();
+      const auto receiver = item.value("receiverCallsign").toString().trimmed().toUpper().remove(receiverNumber);
       const Report report{[&]() -> std::optional<int> {
                             bool ok = false;
                             const int snr = item.value("sNR").toInt(&ok);

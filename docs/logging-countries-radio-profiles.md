@@ -47,7 +47,7 @@ To restore, quit shDigital, replace `logbook.sqlite` with a backup of your choic
 | Orange | below -10 dB |
 | Grey | heard, no strength given |
 
-Hover over the line for the exact report and its age. After you transmit, the app looks up your callsign on [PSK Reporter](https://pskreporter.info) at most every five minutes, so dots appear a few minutes late. Many stations do not send reports: no dot does not mean you were not heard. The dots never affect Auto Reply.
+Hover over the line for the exact report and its age. After you transmit, the app looks up your callsign on [PSK Reporter](https://pskreporter.info) at most every five minutes, so dots appear a few minutes late. A numbered receiver such as `K1ABC-2` counts as `K1ABC`; the newest report is shown. Many stations do not send reports: no dot does not mean you were not heard. The dots never affect Auto Reply.
 
 ## Country data
 

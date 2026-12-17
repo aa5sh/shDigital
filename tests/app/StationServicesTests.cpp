@@ -558,7 +558,10 @@ class StationServicesTests : public QObject {
     const QByteArray answer = "<?xml version=\"1.0\"?><receptionReports ><lastSequenceNumber value=\"1\"/>" +
         row("K1ABC", "W1AW", 14'075'000, now - minute, "-12") + row("K1ABC", "W1AW", 14'075'000, now - 9 * minute, "3") +
         row("K1ABC", "W1AW", 7'075'000, now - minute, "5") + row("K2ABC", "W1AW", 14'075'000, now - minute, "") +
-        row("K3ABC", "W9XYZ", 14'075'000, now - minute, "1") + "</receptionReports>";
+        row("K3ABC", "W9XYZ", 14'075'000, now - minute, "1") +
+        row("K4ABC-2", "W1AW", 14'075'000, now - 3 * minute, "-4") + row("K4ABC-12", "W1AW", 14'075'000, now - 2 * minute, "7") +
+        row("K4ABC", "W1AW", 14'075'000, now - 4 * minute, "-20") +
+        row("K5ABC/P", "W1AW", 14'075'000, now - minute, "2") + "</receptionReports>";
     QrzNetwork network;
     HeardMe heard(nullptr, &network);
     // Off, or before transmitting, nothing is asked.
@@ -584,6 +587,9 @@ class StationServicesTests : public QObject {
     QVERIFY(found && found->snrDb == -12);
     QCOMPARE(heard.report("K1ABC", "40m", now)->snrDb, std::optional<int>(5));
     QVERIFY(heard.report("K2ABC", "20m", now) && !heard.report("K2ABC", "20m", now)->snrDb);
+    // Numbered receivers are the station itself, the newest report counting; a portable call is not.
+    QCOMPARE(heard.report("K4ABC", "20m", now)->snrDb, std::optional<int>(7));
+    QVERIFY(heard.report("K5ABC/P", "20m", now) && !heard.report("K5ABC", "20m", now));
     QVERIFY(!heard.report("K3ABC", "20m", now) && !heard.report("K1ABC", "15m", now));
 
     // Never more than every five minutes, even when the setting is toggled.

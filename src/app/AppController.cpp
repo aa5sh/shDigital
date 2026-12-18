@@ -2491,6 +2491,7 @@ void AppController::selectStation(bool mainReceiver, const DecodeListModel::Sele
                                   : QStringLiteral("VFO B");
   selectedTarget_ = targetCall(selected->message);
   selectedMessage_ = QString::fromStdString(selected->message.text);
+  noteFoxActivity(selected->message, mainReceiver ? mainDecodeMode_ : subDecodeMode_);
   callerQueue_.remove(selectedTarget_);
   emit callersChanged();
   selectedSnrDb_ = selected->message.estimatedSnrDb;
@@ -2544,6 +2545,7 @@ void AppController::resetSelection() {
   qsoMessages_.clear();
   qsoMessageIndex_ = -1;
   qsoSequencer_.reset();
+  if (!foxSuggestion_.isEmpty()) { foxSuggestion_.clear(); emit foxSuggestionChanged(); }
   emit qsoMessagePlanChanged();
   emit selectionChanged();
   emit onAirSafetyChanged();
@@ -4138,6 +4140,8 @@ void AppController::completeQsoTransmission(int messageIndex, qint64 slotStart) 
 
 void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
   if (houndMode_) { processHoundBatch(batch); return; }
+  if (batch.succeeded() && decodeSelected_ && batch.receiver == decodeReceiverId(selectedMainReceiver_))
+    for (const auto& message : batch.messages) noteFoxActivity(message, batch.mode);
   if (!decodeSelected_ || !batch.succeeded() ||
       batch.receiver != decodeReceiverId(selectedMainReceiver_) ||
       batch.mode != (selectedMainReceiver_ ? mainDecodeMode_ : subDecodeMode_)) return;
@@ -4170,15 +4174,28 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
   const auto slotDuration = shdigi::slotNanoseconds(batch.mode);
   if (!qsoSequencer_.beginReceivePeriod(batch.slotStartEpochNanoseconds, slotDuration)) return;
   // Evaluate competing activity before any reply, independent of decode order.
-  bool busyInBatch = false;
-  for (const auto& message : batch.messages) {
+  // A clean decode of the target calling us means a multi-stream station
+  // (one sending to several callers at once) is working us too: answer it.
+  // An AP-only one could be invented from our own calls, so it still yields.
+  const auto addressedUs = [&](const shdigi::DecodedMessage& message) {
+    return !message.apDecoded() && shdigi::QsoSequencer::addressesMe(
+        message.text, stationCallsign_.toStdString(), selectedTarget_.toStdString());
+  };
+  const bool workingUs = std::ranges::any_of(batch.messages, addressedUs);
+  const auto otherActivity = [&](const shdigi::DecodedMessage& message) {
     const auto activity = shdigi::QsoSequencer::targetActivity(
         message.text, stationCallsign_.toStdString(), selectedTarget_.toStdString());
-    if (activity && !activity->empty()) {
+    return activity && !activity->empty();
+  };
+  bool busyInBatch = false;
+  for (const auto& message : batch.messages) {
+    if (otherActivity(message) && !workingUs) {
       static_cast<void>(qsoSequencer_.observeDecode(message.text));
       busyInBatch = true;
     }
   }
+  if (workingUs && std::ranges::any_of(batch.messages, otherActivity))
+    logSequenceEvent(QStringLiteral("note   %1 is calling us while working others (multi-stream)").arg(selectedTarget_));
   // When calling CQ, offer the best queued caller first (by the operator's
   // caller policy); otherwise decode order decides.
   std::optional<aids::Caller> preferred;
@@ -4199,6 +4216,7 @@ void AppController::processQsoReceiveBatch(const shdigi::DecodeBatch& batch) {
   for (const auto* candidate : ordered) {
     const auto& message = *candidate;
     if (busyInBatch) break;
+    if (workingUs && otherActivity(message)) continue;
     captureQsoReply(QString::fromStdString(message.text));
     if (const auto response = qsoSequencer_.observeDecode(message.text)) {
       noteTxProgress();
@@ -4284,20 +4302,24 @@ bool AppController::targetBusy(bool mainReceiver, const QString& target,
   const qint64 period = shdigi::slotMilliseconds(mainReceiver ? mainDecodeMode_ : subDecodeMode_);
   qint64 latest = -1;
   bool busy = false;
+  bool workingUs = false;
   const auto inspect = [&](qint64 slot, const shdigi::DecodedMessage& message) {
     if (slot > now || now - slot > 2 * period || slot < latest) return;
     const auto activity = shdigi::QsoSequencer::targetActivity(
         message.text, stationCallsign_.toStdString(), target.toStdString());
     if (!activity) return;
-    if (slot > latest) { latest = slot; busy = false; }
-    // Conflicting messages in one period: yield rather than call over a QSO.
+    if (slot > latest) { latest = slot; busy = false; workingUs = false; }
+    // Conflicting messages in one period: yield rather than call over a QSO,
+    // unless a clean decode shows a multi-stream target calling us as well.
     busy = busy || !activity->empty();
+    workingUs = workingUs || (!message.apDecoded() && shdigi::QsoSequencer::addressesMe(
+        message.text, stationCallsign_.toStdString(), target.toStdString()));
   };
   for (int row = 0; row < model.rowCount(); ++row)
     if (const auto selection = model.selectionAt(row)) inspect(selection->slotMilliseconds, selection->message);
   if (batch) for (const auto& message : batch->messages)
     inspect(batch->slotStartEpochNanoseconds / 1'000'000LL, message);
-  return busy;
+  return busy && !workingUs;
 }
 
 void AppController::processAutoReplyBatch(const shdigi::DecodeBatch& batch) {
@@ -4741,8 +4763,39 @@ bool AppController::profileEditable() const {
          radioControl_->connectionState() == shdigi::RadioConnectionState::error;
 }
 
+void AppController::noteFoxActivity(const shdigi::DecodedMessage& message, shdigi::DigitalMode mode) {
+  // Only real Fox protocol counts: the DXpedition "A RR73; B <FOX> -NN"
+  // (type 0.1) that WSJT-X Fox mode sends. A multi-stream station sending
+  // ordinary messages (MSHV multi-answer) is worked in normal mode.
+  if (houndMode_ || mode != shdigi::DigitalMode::ft8 || message.messageType != 0 || message.subtype != 1)
+    return;
+  const auto fox = targetCall(message);
+  if (fox.isEmpty() || fox.startsWith('<') || fox != selectedTarget_ ||
+      foxSuggestion_ == fox || foxSuggestionsDismissed_.contains(fox)) return;
+  foxSuggestion_ = fox;
+  logSequenceEvent(QStringLiteral("note   %1 is sending Fox (DXpedition) messages; Hound mode suggested").arg(fox));
+  emit foxSuggestionChanged();
+}
+
+void AppController::acceptFoxSuggestion() {
+  if (foxSuggestion_.isEmpty()) return;
+  foxSuggestion_.clear();
+  emit foxSuggestionChanged();
+  setHoundMode(true);
+  errorText_ = QStringLiteral("Hound mode: click a fresh Fox decode to call.");
+  emit errorTextChanged();
+}
+
+void AppController::dismissFoxSuggestion() {
+  if (foxSuggestion_.isEmpty()) return;
+  foxSuggestionsDismissed_.append(foxSuggestion_);
+  foxSuggestion_.clear();
+  emit foxSuggestionChanged();
+}
+
 void AppController::setHoundMode(bool enabled) {
   if (enabled == houndMode_) return;
+  if (!foxSuggestion_.isEmpty()) { foxSuggestion_.clear(); emit foxSuggestionChanged(); }
   haltTx();
   if (txPreviewRunning()) cancelTxPreview();
   houndMode_ = enabled;

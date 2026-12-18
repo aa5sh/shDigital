@@ -2679,6 +2679,30 @@ ApplicationWindow {
             wrapMode: Text.Wrap
         }
 
+        Rectangle {
+            visible: appController.foxSuggestion.length > 0
+            Layout.fillWidth: true
+            implicitHeight: foxRow.implicitHeight + 12
+            radius: 6
+            color: "#3a3418"
+            border.color: "#e8c547"
+            RowLayout {
+                id: foxRow
+                anchors.fill: parent
+                anchors.margins: 6
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: "#f5e3a0"
+                    text: appController.foxSuggestion + " is running Fox/Hound (DXpedition) mode. "
+                          + "Normal-mode calls go unanswered; switch to Hound to work it."
+                }
+                Button { text: "Switch to Hound"; onClicked: appController.acceptFoxSuggestion() }
+                Button { text: "Not now"; flat: true; onClicked: appController.dismissFoxSuggestion() }
+            }
+        }
+
         SplitView {
             id: receiverSplit
             Layout.fillWidth: true

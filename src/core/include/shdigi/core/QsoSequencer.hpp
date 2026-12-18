@@ -29,6 +29,11 @@ class QsoSequencer {
   // otherwise: target is addressing the returned station.
   [[nodiscard]] static std::optional<std::string> targetActivity(
       const std::string& text, const std::string& myCall, const std::string& target);
+  // True when the text is target sending to myCall. A multi-stream station
+  // (MSHV multi-answer, a DXpedition) sends this alongside messages to
+  // other callers in the same period, so it outranks their busy activity.
+  [[nodiscard]] static bool addressesMe(
+      const std::string& text, const std::string& myCall, const std::string& target);
   // A DXpedition (type 0.1) message "A RR73; B FOX +NN" is two messages in
   // one: "A FOX RR73" and "B FOX +NN". Returns the half addressed to myCall,
   // else the report half; any other text is returned unchanged.

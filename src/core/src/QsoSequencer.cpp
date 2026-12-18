@@ -116,6 +116,13 @@ std::optional<std::string> QsoSequencer::targetActivity(
   return words[0];
 }
 
+bool QsoSequencer::addressesMe(
+    const std::string& text, const std::string& myCall, const std::string& target) {
+  const auto words = fields(directedPart(text, myCall));
+  return words.size() >= 3 && !normalized(myCall).empty() && !normalized(target).empty() &&
+      sameCall(words[0], myCall) && sameCall(words[1], target);
+}
+
 bool QsoSequencer::start(std::string myCall, std::string dxCall,
                          const int messageIndex) {
   reset();

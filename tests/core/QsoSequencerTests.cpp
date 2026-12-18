@@ -189,6 +189,13 @@ void verifyAutomatic(std::int64_t period) {
               !qso.pausedForOtherQso() && qso.nextAutomaticMessage() == 0,
           "target closing the competing QSO resumes the pending call");
 
+  require(shdigi::QsoSequencer::addressesMe("AA5SH K1ABC R+02", "AA5SH", "K1ABC") &&
+              shdigi::QsoSequencer::addressesMe("<AA5SH> K1ABC -07", "AA5SH", "K1ABC") &&
+              shdigi::QsoSequencer::addressesMe("AA5SH RR73; W1XYZ <K1ABC> -10", "AA5SH", "K1ABC") &&
+              !shdigi::QsoSequencer::addressesMe("W1XYZ K1ABC R+02", "AA5SH", "K1ABC") &&
+              !shdigi::QsoSequencer::addressesMe("AA5SH W9XYZ R+02", "AA5SH", "K1ABC") &&
+              !shdigi::QsoSequencer::addressesMe("CQ K1ABC FN20", "AA5SH", "K1ABC"),
+          "addressesMe recognizes only the target sending to us");
   require(shdigi::QsoSequencer::targetActivity("CQ DX K1ABC FN20", "AA5SH", "K1ABC") == std::string{},
           "qualified CQ identifies the actual sender");
   require(shdigi::QsoSequencer::targetActivity("<W1XYZ> <K1ABC> R-07", "AA5SH", "K1ABC") == "W1XYZ",

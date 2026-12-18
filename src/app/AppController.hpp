@@ -100,6 +100,9 @@ class AppController final : public QObject {
   Q_PROPERTY(int qsoMessageIndex READ qsoMessageIndex NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(QString selectedQsoMessage READ selectedQsoMessage NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(bool houndMode READ houndMode WRITE setHoundMode NOTIFY qsoMessagePlanChanged)
+  // A call heard sending Fox (DXpedition) messages while we are in normal
+  // mode: offer to switch to Hound. Empty when there is nothing to offer.
+  Q_PROPERTY(QString foxSuggestion READ foxSuggestion NOTIFY foxSuggestionChanged)
   Q_PROPERTY(bool automaticQso READ automaticQso NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(bool callingCq READ callingCq NOTIFY qsoMessagePlanChanged)
   Q_PROPERTY(bool autoReply READ autoReply NOTIFY qsoMessagePlanChanged)
@@ -245,6 +248,9 @@ class AppController final : public QObject {
   bool autoReply() const { return operatingMode_ == OperatingMode::autoReply; }
   bool houndMode() const { return houndMode_; }
   Q_INVOKABLE void setHoundMode(bool enabled);
+  QString foxSuggestion() const { return foxSuggestion_; }
+  Q_INVOKABLE void acceptFoxSuggestion();
+  Q_INVOKABLE void dismissFoxSuggestion();
   bool replyListening() const { return houndMode_ ? hound_.active() : qsoSequencer_.listening(); }
   bool automaticQso() const { return houndMode_ ? hound_.active() : qsoSequencer_.automatic(); }
   QString decodeTiming() const { return mainDecodeTiming_ + (subEnabled_ ? " / " + subDecodeTiming_ : QString{}); }
@@ -455,6 +461,7 @@ class AppController final : public QObject {
                        const QVariantList& levels);
   void connectionStateChanged();
   void errorTextChanged();
+  void foxSuggestionChanged();
   void radioStateChanged();
   void streamHealthChanged();
   void passwordConsumed();
@@ -756,6 +763,9 @@ class AppController final : public QObject {
   int qsoMessageIndex_{-1};
   shdigi::QsoSequencer qsoSequencer_;
   bool houndMode_{};
+  QString foxSuggestion_;
+  QStringList foxSuggestionsDismissed_;
+  void noteFoxActivity(const shdigi::DecodedMessage& message, shdigi::DigitalMode mode);
   shdigi::HoundSequencer hound_;
   shdigi::HoundCallbook houndCalls_;
   // Calls whose hashes resolve <...> in decodes: this station, the current

@@ -1248,17 +1248,77 @@ class DisplayTests : public QObject {
     QVERIFY(controller.qsoSequencer_.start("AA5SH", "K1ABC", 1));
     controller.qsoSequencer_.enableAutomatic(3);
     QVERIFY(controller.qsoSequencer_.noteTransmitCompleted(1, 300'000'000'000LL));
+    // An AP-only decode of the reply could be invented from our own calls.
     busy.slotStartEpochNanoseconds = 315'000'000'000LL;
-    busy.messages.insert(busy.messages.begin(), {.text = "AA5SH K1ABC R-08"});
+    busy.messages.insert(busy.messages.begin(), {.text = "AA5SH K1ABC R-08", .flags = 1U << 19});
     controller.processQsoReceiveBatch(busy);
     QVERIFY(controller.qsoSequencer_.pausedForOtherQso());
     QVERIFY(!controller.txPreviewRunning());
     QVERIFY(!controller.qsoLogSaved_);
     QCOMPARE(controller.qsoMessageIndex_, 1);
+    // A clean decode of a multi-stream station (MSHV multi-answer) calling
+    // us while it works others in the same period is answered, whichever
+    // order the decodes arrive in.
+    for (const bool replyFirst : {true, false}) {
+      controller.qsoSequencer_.reset();
+      controller.qsoMessageIndex_ = 1;
+      QVERIFY(controller.qsoSequencer_.start("AA5SH", "K1ABC", 1));
+      controller.qsoSequencer_.enableAutomatic(3);
+      QVERIFY(controller.qsoSequencer_.noteTransmitCompleted(1, 300'000'000'000LL));
+      auto multi = busy;
+      multi.messages = {{.text = "W1XYZ K1ABC R-07", .call2 = "K1ABC"},
+                        {.text = "AA5SH K1ABC R+02", .call2 = "K1ABC"},
+                        {.text = "VE6PAU K1ABC -01", .call2 = "K1ABC"}};
+      if (!replyFirst) std::swap(multi.messages[0], multi.messages[1]);
+      else std::swap(multi.messages[0], multi.messages[2]);
+      controller.processQsoReceiveBatch(multi);
+      QVERIFY(!controller.qsoSequencer_.pausedForOtherQso());
+      QCOMPARE(controller.qsoMessageIndex_, 3);
+      if (controller.txPreviewRunning()) controller.cancelTxPreview();
+    }
     // Another receiver and a stale decode cannot block a current CQ.
     busy.slotStartEpochNanoseconds = cq.slotStartEpochNanoseconds - 60'000'000'000LL;
     controller.mainDecodes_.append(busy);
     QVERIFY(!controller.targetBusy(true, "K1ABC"));
+    controller.mainDecodes_.clear();
+  }
+  void foxSuggestion() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    AppController controller(nullptr, settings.filePath("fox.sqlite"));
+    controller.setStationIdentity("AA5SH", "EM13");
+    controller.mainFrequencyHz_ = 14'074'000;
+    shdigi::DecodeBatch cq;
+    cq.receiver = controller.decodeReceiverId(true);
+    cq.slotStartEpochNanoseconds = (QDateTime::currentMSecsSinceEpoch() / 15000 - 1) * 15'000'000'000LL;
+    cq.messages = {{.text = "CQ A33AA RH70", .call2 = "A33AA", .estimatedSnrDb = -12}};
+    controller.mainDecodes_.append(cq);
+    controller.selectDecode(true, 0);
+    QVERIFY(controller.foxSuggestion().isEmpty());
+    // Ordinary messages to several callers (multi-stream) are no Fox.
+    auto multi = cq;
+    multi.messages = {{.text = "W1XYZ A33AA -07", .call2 = "A33AA"},
+                      {.text = "KW7E A33AA RR73", .call2 = "A33AA"}};
+    controller.processQsoReceiveBatch(multi);
+    QVERIFY(controller.foxSuggestion().isEmpty());
+    // A DXpedition (type 0.1) message from the target is.
+    auto fox = cq;
+    fox.messages = {{.text = "KW7E RR73; W1XYZ <A33AA> -10", .call1 = "KW7E", .call2 = "W1XYZ",
+                     .messageType = 0, .subtype = 1}};
+    controller.processQsoReceiveBatch(fox);
+    QCOMPARE(controller.foxSuggestion(), QString("A33AA"));
+    controller.dismissFoxSuggestion();
+    QVERIFY(controller.foxSuggestion().isEmpty());
+    controller.processQsoReceiveBatch(fox);
+    QVERIFY(controller.foxSuggestion().isEmpty());  // Not asked twice.
+    controller.foxSuggestionsDismissed_.clear();
+    controller.processQsoReceiveBatch(fox);
+    QCOMPARE(controller.foxSuggestion(), QString("A33AA"));
+    controller.acceptFoxSuggestion();
+    QVERIFY(controller.houndMode());
+    QVERIFY(controller.foxSuggestion().isEmpty());
+    controller.setHoundMode(false);
     controller.mainDecodes_.clear();
   }
   void earlyQsoLoggingAndPeriodCounts_data() {

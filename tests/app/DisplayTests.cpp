@@ -55,6 +55,38 @@ bool runEventLoopUntil(const std::function<bool()>& done, int timeoutMillisecond
 class DisplayTests : public QObject {
   Q_OBJECT
  private slots:
+  void blockedTransmitNamesTheCause() {
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings().setValue("radio/profiles", QVariantList{QVariantMap{
+        {"id", "ftx"}, {"name", "FTX-1"}, {"radioType", "Yaesu FTX-1"},
+        {"connectionMethod", "Serial CAT + USB audio"}, {"adapterId", "yaesu.ftx1"},
+        {"pathId", "usb-audio-cat"}, {"audioInput", "input"}, {"audioOutput", ""}}});
+    QSettings().setValue("radio/activeProfile", "ftx");
+    auto fake = std::make_unique<HoundTestWaveformSession>();
+    auto* session = fake.get();
+    AppController controller(nullptr, settings.filePath("log.sqlite"), std::move(fake));
+    controller.decodePollTimer_.stop();
+    QCOMPARE(controller.radioAdapter_->id(), std::string_view("yaesu.ftx1"));
+    controller.setStationIdentity("AA5SH", "EM40");
+    // Connected and identified, but the profile has no USB transmit output.
+    session->outputAvailable = false;
+    QVERIFY(controller.connected());
+    controller.requestSelectedTransmission();
+    QVERIFY2(controller.errorText().contains("USB transmit output"), qPrintable(controller.errorText()));
+    QVERIFY(!controller.errorText().contains("callsign"));
+    session->outputAvailable = true;
+    controller.requestSelectedTransmission();
+    QVERIFY2(controller.errorText().contains("select a decoded station"), qPrintable(controller.errorText()));
+    controller.setStationIdentity("", "");
+    controller.requestSelectedTransmission();
+    QVERIFY2(controller.errorText().contains("callsign and grid"), qPrintable(controller.errorText()));
+    session->ready = false;
+    controller.requestSelectedTransmission();
+    QVERIFY2(controller.errorText().contains("Connect to the radio"), qPrintable(controller.errorText()));
+    QCOMPARE(session->starts, 0);
+  }
   void houndWorkflow_data() {
     QTest::addColumn<bool>("icom");
     QTest::addColumn<bool>("retry");
@@ -3792,6 +3824,14 @@ class DisplayTests : public QObject {
       QTest::qWait(30);
       if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT"))
         window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT") + "." + name + ".png");
+      if (QLatin1String(name) == QLatin1String("profileDialog")) {
+        // An unsaved output must not look selected, and a locked dialog says so.
+        auto* outputs = root->findChild<QObject*>("profileOutputDevices");
+        auto* notice = root->findChild<QObject*>("profileLockedNotice");
+        QVERIFY(outputs && notice);
+        QCOMPARE(outputs->property("currentIndex").toInt(), -1);
+        QCOMPARE(notice->property("visible").toBool(), !controller.profileEditable());
+      }
       QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
     }
     auto* editor = root->findChild<QObject*>("logEditor");

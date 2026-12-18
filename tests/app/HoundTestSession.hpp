@@ -55,7 +55,7 @@ class HoundTestWaveformSession final
   shdigi::WaveformTransmitState state{shdigi::WaveformTransmitState::idle};
   shdigi::TxSafetySnapshot lastSafety;
   std::int64_t lastEpoch{};
-  bool partial{}, restored{true};
+  bool partial{}, restored{true}, outputAvailable{true};
   bool startTransmitWaveform(std::span<const float> samples, std::uint32_t rate,
                              double, const shdigi::TxSafetySnapshot& safety,
                              std::int64_t epoch, bool allowPartial) override {
@@ -67,7 +67,7 @@ class HoundTestWaveformSession final
     state = shdigi::WaveformTransmitState::streaming;
     return true;
   }
-  bool waveformTransmitAvailable() const override { return ready; }
+  bool waveformTransmitAvailable() const override { return ready && outputAvailable; }
   bool receiveRestored() const override { return restored; }
   void haltTransmitWaveform() override {
     ++stops;

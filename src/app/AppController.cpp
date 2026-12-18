@@ -988,7 +988,17 @@ bool AppController::ensureTargetAvailable() {
 void AppController::requestSelectedTransmission() {
   if (!ensureTargetAvailable()) return;
   if (!connected() || !transmitSupported() || selectedQsoMessage().isEmpty()) {
-    errorText_ = QStringLiteral("Connect and set your callsign/grid before transmitting.");
+    // Name the actual cause: a USB radio receives fine without a TX audio output.
+    if (!connected())
+      errorText_ = QStringLiteral("Connect to the radio before transmitting.");
+    else if (!transmitSupported())
+      errorText_ = radioAdapter_->capabilities().localTxAudio
+          ? QStringLiteral("No USB transmit output: choose the radio's USB audio device in Radio profiles, then reconnect.")
+          : QStringLiteral("Transmit is not available for this radio connection.");
+    else if (stationCallsign_.isEmpty() || stationGrid_.size() < 4)
+      errorText_ = QStringLiteral("Set your callsign and grid in Settings before transmitting.");
+    else
+      errorText_ = QStringLiteral("No message to send: select a decoded station or call CQ.");
     emit errorTextChanged();
     stopAutomaticOperation();
     return;

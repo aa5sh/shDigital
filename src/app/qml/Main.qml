@@ -2055,6 +2055,13 @@ ApplicationWindow {
             })
             profileInputDevices.model = appController.usbAudioInputs()
             profileOutputDevices.model = appController.usbAudioOutputs()
+            // Show the saved device, or none: never a first entry that is not saved.
+            profileInputDevices.currentIndex = profileInputDevices.model.findIndex(function(device) {
+                return device.id === profileAudioIn.text
+            })
+            profileOutputDevices.currentIndex = profileOutputDevices.model.findIndex(function(device) {
+                return device.id === profileAudioOut.text
+            })
         }
         function edit(profile) {
             editing = profile
@@ -2152,6 +2159,7 @@ ApplicationWindow {
                     visible: profileDialog.usbPath
                     Layout.fillWidth: true
                     id: profileOutputDevices
+                    objectName: "profileOutputDevices"
                     model: appController.usbAudioOutputs(); textRole: "name"
                     onActivated: function(index) { profileAudioOut.text = model[index].id }
                 }
@@ -2162,6 +2170,14 @@ ApplicationWindow {
                     SpinBox { id: profileOutputLatency; from: 0; to: 500; editable: true }
                 }
                 Label { text: "K4 and IC-705 Network support RX/TX. IC-705 USB: CI-V on USB port 1 (CI-V Address A4), TX needs USB-D and MENU › SET › Connectors › MOD Input › DATA MOD = USB; TX audio goes to both USB channels. FTX-1: Main RX channel 1, Sub RX channel 2; only one HF receiver. TX requires MODE DATA source USB and DATA SHIFT 1500 Hz; TX audio is sent on the left channel. Start with low TX audio; verify output latency on hardware. Disable RTS/DTR PTT and VOX on the radio. Profiles switch without restarting."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                RowLayout {
+                    objectName: "profileLockedNotice"
+                    visible: !appController.profileEditable
+                    Layout.fillWidth: true
+                    // Disconnecting keeps the edits made above.
+                    Label { text: "Profiles can't be saved while connected."; color: "#ffb35c"; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Button { text: "Disconnect to save"; onClicked: appController.disconnectK4() }
+                }
                 RowLayout {
                     Button { text: "New"; enabled: appController.profileEditable; onClicked: profileDialog.edit({}) }
                     Button {

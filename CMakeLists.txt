@@ -2,7 +2,7 @@
 
 cmake_minimum_required(VERSION 3.24)
 
-project(shDigital VERSION 0.1.4 LANGUAGES C CXX)
+project(shDigital VERSION 0.1.5 LANGUAGES C CXX)
 if(IOS)
   enable_language(OBJCXX) # iPadOS audio routing (AVAudioSession)
 endif()

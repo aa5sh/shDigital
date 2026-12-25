@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """List eQSL inbox cards that have no matching QSO in a QLog ADIF backup.
 
-  python3 scripts/eqsl_missing.py                      # newest IAA*.adi* in Downloads
+  python3 scripts/eqsl_missing.py                      # newest IAA*.adi* in Downloads, $QLOG_BACKUP
   python3 scripts/eqsl_missing.py inbox.adi backup.adi -o missing.adi
 
 A card matches a QSO with the same call, band and mode group (phone, CW,
@@ -13,6 +13,7 @@ listeners are not QSOs, so they are only counted (--show-swl lists them).
 The input files are only read. Standard library only.
 """
 import argparse
+import os
 import re
 import sys
 from collections import defaultdict
@@ -20,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DOWNLOADS = Path.home() / "Downloads"
-BACKUP = Path.home() / "Library/CloudStorage/Dropbox/Log Backup Mac Mini Home.adi"
+BACKUP = os.environ.get("QLOG_BACKUP")
 TAG = re.compile(rb"<([A-Za-z0-9_]+)(?::(\d+)(?::[^>]*)?)?>")
 PHONE = {"SSB", "USB", "LSB", "AM", "FM", "PHONE", "DIGITALVOICE", "DV", "DSTAR", "C4FM", "DMR"}
 GENERIC_DATA = {"DATA", "DIGITAL", "MFSK"}
@@ -168,7 +169,7 @@ def describe(r):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inbox", nargs="?", type=Path, help="eQSL inbox ADIF (default: newest IAA*.adi* in Downloads)")
-    parser.add_argument("backup", nargs="?", type=Path, default=BACKUP, help=f"QLog ADIF export (default: {BACKUP})")
+    parser.add_argument("backup", nargs="?", type=Path, default=BACKUP, help="QLog ADIF export (default: $QLOG_BACKUP)")
     parser.add_argument("-o", "--output", type=Path, help="default: eQSL_missing_<date>.adi in Downloads")
     parser.add_argument("--minutes", type=int, default=30, help="allowed time difference (default 30)")
     parser.add_argument("--since", metavar="YYYYMMDD", default="", help="only cards for QSOs on or after this date")
@@ -179,6 +180,8 @@ def main():
     inbox = args.inbox or max(DOWNLOADS.glob("IAA*.adi*"), key=lambda p: p.stat().st_mtime, default=None)
     if not inbox:
         sys.exit("No eQSL inbox file (IAA*.adi*) in Downloads; give its path.")
+    if not args.backup:
+        sys.exit("No QLog backup given; pass its path or set QLOG_BACKUP.")
     for path in (inbox, args.backup):
         if not path.is_file():
             sys.exit(f"File not found: {path}")

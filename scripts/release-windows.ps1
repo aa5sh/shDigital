@@ -140,6 +140,7 @@ try {
     Copy-Item "$root/NOTICE" "$notices/shDigital-NOTICE.txt"
     Copy-Item "$root/LICENSES/AGPL-3.0.txt" "$notices/DeepCW-AGPL-3.0.txt"
     Copy-Item "$root/LICENSES/LGPL-3.0.txt" "$notices/Qt-LGPL-3.0.txt"
+    Copy-Item "$root/LICENSES/LGPL-2.1.txt" "$notices/FFmpeg-LGPL-2.1.txt"
     Copy-Item "$root/third_party/ggmorse/LICENSE" "$notices/ggmorse-LICENSE.txt"
     Copy-Item "$root/third_party/deepfist/LICENSE" "$notices/DeepFist-LICENSE.txt"
     Copy-Item "$root/src/app/data/country-files-copyright.txt" "$notices/country-files.txt"
@@ -159,7 +160,8 @@ try {
     Compress-Archive -Path $appStage -DestinationPath "$OutputDir/$name-portable.zip"
     foreach ($artifact in @("$OutputDir/$name-setup.exe", "$OutputDir/$name-portable.zip")) {
         $hash = (Get-FileHash $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $([IO.Path]::GetFileName($artifact))" | Set-Content "$artifact.sha256" -Encoding ascii
+        # LF ending: shasum -c on macOS/Linux takes a CR as part of the file name.
+        "$hash  $([IO.Path]::GetFileName($artifact))`n" | Set-Content "$artifact.sha256" -Encoding ascii -NoNewline
     }
     Write-Host "Release artifacts: $OutputDir"
     if (-not $SigningThumbprint) { Write-Host 'Installer and app are unsigned (no Windows signing identity configured).' }

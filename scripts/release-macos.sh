@@ -79,7 +79,11 @@ else
   # LastTestsFailed.log may survive a later successful CTest run. Inspect the
   # latest complete run instead, and require a pass for every selected test.
   TEST_LOG="$BUILD_DIR/Testing/Temporary/LastTest.log"
+  # Recent CMake empties LastTest.log even for --show-only, so put it back.
+  SAVED_LOG="$(mktemp)"
+  cp -p "$TEST_LOG" "$SAVED_LOG"
   EXPECTED_TESTS="$(ctest "${CTEST_SELECTION[@]}" --show-only | sed -n 's/^Total Tests: //p')"
+  mv "$SAVED_LOG" "$TEST_LOG"
   PASSED_TESTS="$(grep -c '^Test Passed\.$' "$TEST_LOG" || true)"
   if [[ -z "$EXPECTED_TESTS" || "$EXPECTED_TESTS" == 0 || "$PASSED_TESTS" != "$EXPECTED_TESTS" ]] ||
       grep -q '^Test Failed\.' "$TEST_LOG" || ! grep -q '^End testing:' "$TEST_LOG"; then
@@ -314,5 +318,6 @@ notarize "$ARTIFACT.dmg" "$ARTIFACT-dmg-notary.plist"
 xcrun stapler staple "$ARTIFACT.dmg"
 xcrun stapler validate "$ARTIFACT.dmg"
 hdiutil verify "$ARTIFACT.dmg"
-shasum -a 256 "$ARTIFACT.dmg" > "$ARTIFACT.dmg.sha256"
+# Record the bare file name so the checksum verifies wherever it is downloaded.
+(cd "$OUTPUT_DIR" && shasum -a 256 "$(basename "$ARTIFACT.dmg")") > "$ARTIFACT.dmg.sha256"
 echo "Release ready: $ARTIFACT.dmg"

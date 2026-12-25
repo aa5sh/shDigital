@@ -231,9 +231,13 @@ fi
 
 # Declare the newest minimum macOS of anything in the bundle, so an older system
 # explains the problem instead of failing to load a library.
-BUNDLE_MIN="$(while IFS= read -r -d '' binary; do
-  case "$(file -b "$binary")" in *Mach-O*) otool -l "$binary" | sed -n 's/^ *minos //p' ;; esac
-done < <(find "$APP/Contents" -type f -print0) | sort -uV | tail -1)"
+MINIMUMS="$STAGE/minimum-versions.txt"
+while IFS= read -r -d '' binary; do
+  case "$(file -b "$binary")" in *Mach-O*) ;; *) continue ;; esac
+  otool -l "$binary" | sed -n 's/^ *minos //p'
+done < <(find "$APP/Contents" -type f -print0) > "$MINIMUMS"
+BUNDLE_MIN="$(sort -uV "$MINIMUMS" | tail -1)"
+[[ -n "$BUNDLE_MIN" ]] || { echo 'Cannot determine the minimum macOS version.' >&2; exit 1; }
 plutil -replace LSMinimumSystemVersion -string "$BUNDLE_MIN" "$APP/Contents/Info.plist"
 echo "Minimum macOS: $BUNDLE_MIN"
 

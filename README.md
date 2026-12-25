@@ -17,7 +17,7 @@ Get the latest version from
 
 | System | File | Notes |
 | --- | --- | --- |
-| Mac, Apple silicon, macOS 27 or newer | `.dmg` | Signed and notarized. Drag shDigital to Applications. |
+| Mac, Apple silicon, macOS 27.2 or newer | `.dmg` | Signed and notarized. Drag shDigital to Applications. |
 | Windows 10/11, 64-bit | `-setup.exe` or `-portable.zip` | Not code-signed, so SmartScreen may warn: choose **More info → Run anyway**. |
 
 Each file has a `.sha256` checksum beside it. Intel Macs and older macOS versions

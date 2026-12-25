@@ -5,7 +5,7 @@ Two manually triggered workflows use the same scripts as local builds:
 | Workflow | Runner | Download |
 | --- | --- | --- |
 | Build Windows release | Windows 2022, MSVC x64, Qt 6.8.3 | Unsigned setup EXE and portable ZIP |
-| Build signed macOS release | macOS 15, Homebrew Qt, runner's architecture | Signed/notarized/stapled DMG |
+| Build signed macOS release | macOS 15, Qt 6.12.0, Apple silicon | Signed/notarized/stapled DMG |
 
 The macOS job runs the tests before packaging; the Windows job skips them (see
 [Windows](WINDOWS_RELEASE.md)). Both upload workflow artifacts with
@@ -49,9 +49,8 @@ Connect API key authentication can be added separately if preferred.
 
 The runner build does not exercise physical radios or USB drivers. Test artifacts
 on each target OS before distribution. The macOS job produces the runner's native
-architecture; it is not a universal Intel/Apple Silicon build. Homebrew Qt tracks
-its current formula, while Windows pins its Qt version; toolchain updates may
-need another compatibility pass. Windows signing can be added once the signing
+architecture; it is not a universal Intel/Apple Silicon build. Both
+pin their Qt version; toolchain updates may need another compatibility pass. Windows signing can be added once the signing
 certificate/provider is chosen. Public release publication remains a separate
 explicit step.
 

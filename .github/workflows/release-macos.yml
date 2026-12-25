@@ -10,7 +10,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
-        run: brew install cmake ninja qt opus onnxruntime pkg-config
+        run: brew install cmake ninja pkg-config
+      # Homebrew's Qt would limit the app to the runner's own macOS version.
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.0'
+          modules: qtserialport qtmultimedia qtshadertools
+          cache: true
       - name: Import certificate, build and notarize
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
@@ -20,6 +27,7 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NOTARY_PROFILE: shdigital-ci-notary
+          QT_PREFIX: ${{ env.QT_ROOT_DIR }}
           # Shared GitHub runners cannot reliably meet loopback UDP audio deadlines.
           # Deterministic tests still gate signing; local releases run every test.
           CTEST_EXCLUDE_LABEL: realtime

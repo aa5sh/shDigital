@@ -76,14 +76,15 @@ shDigital.app/Contents/Resources/Notices).
 - Opus, Copyright Xiph.Org, Skype Limited and others, BSD 3-Clause License.
   https://opus-codec.org
 - zlib, Copyright (C) Jean-loup Gailly and Mark Adler, zlib License.
-- FFmpeg (Windows only, as shipped with Qt Multimedia), Copyright (c) the FFmpeg
-  developers, LGPL-2.1-or-later (LICENSES/LGPL-2.1.txt). https://ffmpeg.org
+- FFmpeg (as shipped with Qt Multimedia), Copyright (c) the FFmpeg developers,
+  LGPL-2.1-or-later (LICENSES/LGPL-2.1.txt). https://ffmpeg.org
 - Mesa llvmpipe (opengl32sw.dll, MIT License, https://mesa3d.org) and Microsoft's
   Direct3D and DirectX shader compilers and Visual C++ runtime (Windows only), as
   deployed by Qt.
-- The macOS app also carries libraries those depend on, as built by Homebrew
-  (https://brew.sh), including Abseil, Protocol Buffers, OpenSSL, GLib, ICU,
-  HarfBuzz and FreeType. Notices/libraries.txt lists each with its version.
+- On macOS, Notices/libraries.txt lists the bundled libraries and versions. An
+  app packaged with Homebrew's Qt (https://brew.sh), as release 0.1.4 was, also
+  carries libraries those depend on, including Abseil, Protocol Buffers, OpenSSL,
+  GLib, ICU, HarfBuzz and FreeType, with their licenses in the same folder.
 
 Protocol and interoperability references
 ----------------------------------------

@@ -9,12 +9,17 @@ Build, deploy Qt, sign, notarize, and create a stapled shDigital DMG.
   SIGN_IDENTITY='Developer ID Application: Name (TEAMID)' \
   NOTARY_PROFILE='shdigital-notary' ./scripts/release-macos.sh
 
-Required: macOS, Xcode command-line tools, CMake, Ninja, Qt 6.5+,
-Opus, pkg-config, Developer ID certificate/private key in Keychain,
+Required: macOS, Xcode command-line tools, CMake, Ninja, pkg-config, Qt 6.5+
+from the Qt online installer, Developer ID certificate/private key in Keychain,
 and a notarytool Keychain profile. See docs/MACOS_RELEASE.md.
 
+With the online installer's Qt the app runs on every macOS that Qt supports;
+ONNX Runtime and Opus are fetched by scripts/macos-deps.sh. Homebrew's Qt also
+works, but the app then only runs on about the same macOS as this Mac.
+
 Optional environment variables:
-  QT_PREFIX       Qt installation prefix (defaults to Homebrew qt)
+  QT_PREFIX       Qt installation prefix (default: newest ~/Qt/6.*/macos,
+                  otherwise Homebrew qt)
   BUILD_DIR       Build directory (default: build/macos-release)
   OUTPUT_DIR      Artifact directory (default: dist)
   ARCH            arm64 or x86_64 (default: current Mac architecture)
@@ -38,7 +43,18 @@ fi
 : "${SIGN_IDENTITY:?Set SIGN_IDENTITY to your Developer ID Application identity}"
 : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to your notarytool Keychain profile}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-QT_PREFIX="${QT_PREFIX:-$(brew --prefix qt)}"
+if [[ -z "${QT_PREFIX:-}" ]]; then
+  QT_PREFIX="$(ls -d "$HOME"/Qt/6.*/macos 2>/dev/null | sort -V | tail -1 || true)"
+  [[ -x "$QT_PREFIX/bin/macdeployqt" ]] || QT_PREFIX="$(brew --prefix qt)"
+fi
+# Homebrew's libraries are built for this Mac's macOS version only. Any other
+# Qt gets matching dependencies instead, and must not pick up Homebrew's.
+BREW_PREFIX=''
+if command -v brew >/dev/null; then BREW_PREFIX="$(brew --prefix)"; fi
+HOMEBREW_QT=false
+if [[ -n "$BREW_PREFIX" && "$(cd "$QT_PREFIX" && pwd -P)" == "$(cd "$BREW_PREFIX" && pwd -P)"/* ]]; then
+  HOMEBREW_QT=true
+fi
 BUILD_DIR="${BUILD_DIR:-$ROOT/build/macos-release}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist}"
 ARCH="${ARCH:-$(uname -m)}"
@@ -50,7 +66,7 @@ if [[ -n "$CTEST_EXCLUDE_LABEL" ]]; then
   echo "Excluding CTest labels matching: $CTEST_EXCLUDE_LABEL"
 fi
 case "$ARCH" in arm64|x86_64) ;; *) echo 'ARCH must be arm64 or x86_64.' >&2; exit 1;; esac
-for command in cmake ninja codesign hdiutil ditto xcrun plutil shasum xattr file find tee grep otool install_name_tool sed; do
+for command in cmake ninja pkg-config lipo codesign hdiutil ditto xcrun plutil shasum xattr file find tee grep otool install_name_tool sed; do
   command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
 done
 [[ -x "$QT_PREFIX/bin/macdeployqt" ]] || { echo 'QT_PREFIX must contain bin/macdeployqt.' >&2; exit 1; }
@@ -63,11 +79,27 @@ xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null
 QT_CORE="$QT_PREFIX/lib/QtCore.framework/QtCore"
 [[ -e "$QT_CORE" ]] || QT_CORE="$(brew --prefix qtbase)/lib/QtCore.framework/QtCore"
 MACOS_MIN="${MACOS_MIN:-$(otool -l "$QT_CORE" | sed -n 's/^ *minos //p' | head -1)}"
+echo "Qt: $QT_PREFIX (macOS $MACOS_MIN or newer)"
+CMAKE_DEPENDENCIES=()
+if [[ "$HOMEBREW_QT" == false ]]; then
+  DEPS="$("$ROOT/scripts/macos-deps.sh" "$ARCH" "$MACOS_MIN" | tail -1)"
+  export PKG_CONFIG_LIBDIR="$DEPS/opus/lib/pkgconfig"
+  CMAKE_DEPENDENCIES=(-DONNXRUNTIME_ROOT="$DEPS/onnxruntime"
+    "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local"
+    -DCMAKE_MAKE_PROGRAM="$(command -v ninja)"
+    -DPKG_CONFIG_EXECUTABLE="$(command -v pkg-config)")
+fi
 if [[ "$PACKAGE_ONLY" == false ]]; then
+# Cached library paths would survive a change of Qt, so start clean then.
+if [[ -f "$BUILD_DIR/CMakeCache.txt" ]] &&
+    ! grep -qxE "CMAKE_PREFIX_PATH:[A-Z]+=$QT_PREFIX" "$BUILD_DIR/CMakeCache.txt"; then
+  CMAKE_DEPENDENCIES+=(--fresh)
+fi
 cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DSHDIGI_BUILD_APP=ON -DSHDIGI_BUILD_TESTS=ON \
   -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
-  -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN" -DSHDIGI_REQUIRE_CW_NEURAL=ON
+  -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN" -DSHDIGI_REQUIRE_CW_NEURAL=ON \
+  ${CMAKE_DEPENDENCIES[@]+"${CMAKE_DEPENDENCIES[@]}"}
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
   ctest "${CTEST_SELECTION[@]}" --output-on-failure
@@ -116,16 +148,12 @@ ARTIFACT="$OUTPUT_DIR/shDigital-$VERSION-macos-$ARCH-$(date -u +%Y%m%dT%H%M%SZ)"
 # occur in the executable's LC_RPATH entries. Give macdeployqt explicit search
 # locations, including the aggregate Qt lib directory and installed modules.
 QT_LIBRARY_DIRS=("$QT_PREFIX/lib")
-if command -v brew >/dev/null; then
-  BREW_PREFIX="$(brew --prefix)"
-  BREW_QT_PREFIX="$(brew --prefix qt 2>/dev/null || true)"
-  # Do not mix Homebrew modules into a separately installed Qt SDK.
-  if [[ -n "$BREW_QT_PREFIX" && "$(cd "$QT_PREFIX" && pwd -P)" == "$(cd "$BREW_QT_PREFIX" && pwd -P)" ]]; then
-    for library_dir in "$BREW_PREFIX"/opt/qt[a-z]*/lib "$BREW_PREFIX"/opt/qt@6/lib; do
-      [[ -d "$library_dir" ]] || continue
-      QT_LIBRARY_DIRS+=("$library_dir")
-    done
-  fi
+# Do not mix Homebrew modules into a separately installed Qt SDK.
+if [[ "$HOMEBREW_QT" == true ]]; then
+  for library_dir in "$BREW_PREFIX"/opt/qt[a-z]*/lib "$BREW_PREFIX"/opt/qt@6/lib; do
+    [[ -d "$library_dir" ]] || continue
+    QT_LIBRARY_DIRS+=("$library_dir")
+  done
 fi
 
 # Qt's @rpath resolver does not consult -libpath for every QML dependency.
@@ -191,12 +219,22 @@ xattr -cr "$APP"
 DEPLOY_LOG="$ARTIFACT-deploy.log"
 "$QT_PREFIX/bin/macdeployqt" "$APP" -qmldir="$ROOT/src/app/qml" \
   -always-overwrite -no-codesign "-libpath=$QT_LOOKUP" -verbose=1 2>&1 | tee "$DEPLOY_LOG"
+# The logbook uses SQLite. Qt's other database drivers need client libraries
+# that are not on this Mac, which macdeployqt reports as errors; drop them.
+find "$APP/Contents/PlugIns/sqldrivers" -type f ! -name 'libqsqlite.dylib' -delete
+rm -f "$APP/Contents/Frameworks"/lib{iodbc,iodbcinst,pq,mimerapi}.*dylib
 # Some macdeployqt versions report errors but still return success.
-if grep -Eq '^[[:space:]]*ERROR:' "$DEPLOY_LOG"; then
+if grep -E '^[[:space:]]*ERROR:' "$DEPLOY_LOG" | grep -Evq 'lib(iodbc|pq|mimerapi)\.'; then
   echo "Qt deployment failed; see $DEPLOY_LOG. Signing/notarization stopped." >&2
   exit 1
 fi
 xattr -cr "$APP"
+# The Qt installer's libraries hold both architectures; ship only this one.
+while IFS= read -r -d '' binary; do
+  case "$(file -b "$binary")" in *'universal binary'*) ;; *) continue ;; esac
+  lipo "$binary" -thin "$ARCH" -output "$STAGE/thin"
+  cat "$STAGE/thin" > "$binary"
+done < <(find "$APP/Contents" -type f -print0)
 # macdeployqt normally replaces the temporary lookup rpath, but with ONNX
 # Runtime's large dependency tree it can leave it behind; copied Homebrew
 # libraries also keep rpaths into the Homebrew Cellar. Every dependency is in
@@ -238,14 +276,34 @@ while IFS= read -r -d '' binary; do
 done < <(find "$APP/Contents" -type f -print0) > "$MINIMUMS"
 BUNDLE_MIN="$(sort -uV "$MINIMUMS" | tail -1)"
 [[ -n "$BUNDLE_MIN" ]] || { echo 'Cannot determine the minimum macOS version.' >&2; exit 1; }
+if [[ "$HOMEBREW_QT" == false && "$(printf '%s\n' "$BUNDLE_MIN" "$MACOS_MIN" | sort -V | tail -1)" != "$MACOS_MIN" ]]; then
+  echo "A bundled library needs macOS $BUNDLE_MIN, newer than the intended $MACOS_MIN." >&2; exit 1
+fi
 plutil -replace LSMinimumSystemVersion -string "$BUNDLE_MIN" "$APP/Contents/Info.plist"
 echo "Minimum macOS: $BUNDLE_MIN"
 
 # Every non-Qt library shipped in the app needs its license text beside it.
-# Homebrew keeps each formula's license in its keg, so copy it from there.
-if command -v brew >/dev/null; then
-  NOTICES="$APP/Contents/Resources/Notices"
-  LIBRARY_LIST="$NOTICES/libraries.txt"
+NOTICES="$APP/Contents/Resources/Notices"
+LIBRARY_LIST="$NOTICES/libraries.txt"
+if [[ "$HOMEBREW_QT" == false ]]; then
+  # Everything here comes from Qt (including FFmpeg) or macos-deps.sh.
+  for library in "$APP/Contents/Frameworks"/*.dylib; do
+    name="$(basename "$library")"
+    [[ -e "$DEPS/onnxruntime/lib/$name" || -e "$QT_PREFIX/lib/$name" ]] ||
+      { echo "Unexpected bundled library without a license: $name" >&2; exit 1; }
+  done
+  ditto --noextattr --norsrc "$DEPS/onnxruntime/LICENSE" "$NOTICES/onnxruntime-LICENSE.txt"
+  ditto --noextattr --norsrc "$DEPS/onnxruntime/ThirdPartyNotices.txt" "$NOTICES/onnxruntime-ThirdPartyNotices.txt"
+  ditto --noextattr --norsrc "$DEPS/opus/COPYING" "$NOTICES/opus-COPYING.txt"
+  ditto --noextattr --norsrc "$ROOT/LICENSES/LGPL-2.1.txt" "$NOTICES/FFmpeg-LGPL-2.1.txt"
+  {
+    echo 'Libraries bundled with this build:'
+    echo "Qt $("$QT_PREFIX/bin/qmake" -query QT_VERSION), with the FFmpeg it ships"
+    echo "ONNX Runtime $(tr -d '\r\n' < "$DEPS/onnxruntime/VERSION_NUMBER")"
+    echo "Opus $(sed -n 's/^Version: //p' "$DEPS/opus/lib/pkgconfig/opus.pc")"
+  } > "$LIBRARY_LIST"
+else
+  # Homebrew keeps each formula's license in its keg, so copy it from there.
   KEGS="$STAGE/kegs.txt"
   for library in "$APP/Contents/Frameworks"/*.dylib; do
     [[ -e "$library" ]] || continue

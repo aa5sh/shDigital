@@ -15,8 +15,26 @@ Install Xcode command-line tools and dependencies:
 
 ```bash
 xcode-select --install
-brew install cmake ninja qt opus onnxruntime pkg-config
+brew install cmake ninja pkg-config
 ```
+
+Install Qt for macOS with the [Qt online installer](https://www.qt.io/download-qt-installer),
+including **Qt Multimedia**, **Qt Serial Port** and **Qt Shader Tools**.
+
+### Which macOS versions the app supports
+
+The app runs on the oldest macOS that every bundled library supports. Qt 6.12 from
+the online installer sets that to **macOS 14.4**. Homebrew's libraries are built
+only for the build Mac's own macOS, so the script does not use them with that Qt.
+Instead [macos-deps.sh](../scripts/macos-deps.sh) downloads Microsoft's ONNX Runtime
+and the Opus source, checks their pinned SHA-256 values, and keeps the results in
+`build-deps/`. The script stops if any bundled file needs a newer macOS than Qt
+does, and records the minimum in the app.
+
+The newest `~/Qt/6.*/macos` is used by default. An older Qt can reach further back,
+but ONNX Runtime 1.32 itself needs macOS 14.0. Without the online installer's Qt the
+script falls back to Homebrew's (`brew install qt opus onnxruntime`), and the app then
+needs about the same macOS as the build Mac.
 
 An Apple Developer Program membership and a **Developer ID Application**
 certificate with its private key installed in Keychain are required. Find the
@@ -43,10 +61,10 @@ NOTARY_PROFILE='shdigital-notary' \
 ./scripts/release-macos.sh
 ```
 
-Set `QT_PREFIX` if Qt is not Homebrew's `qt`. `ARCH` defaults to the current Mac's
-architecture; Intel releases require x86_64 Qt, Opus, and other dependencies,
-and Apple Silicon releases require arm64 dependencies. This script builds one
-architecture at a time, not an assumed universal binary. See `--help` for build
+Set `QT_PREFIX` to choose another Qt. `ARCH` defaults to the current Mac's
+architecture. Microsoft publishes ONNX Runtime 1.32 for Apple silicon only, so an
+Intel release would need its own x86_64 ONNX Runtime. This script builds one
+architecture at a time and removes the other from Qt's universal libraries. See `--help` for build
 and output overrides. The version comes from the root CMake project; change it
 before a new numbered release. Artifact names include UTC time to distinguish builds.
 

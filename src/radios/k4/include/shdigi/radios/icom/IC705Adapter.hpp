@@ -40,7 +40,13 @@ class IC705WaveformTransport : public IRadioWaveformTransport {
 // Passing enableTransmit=false creates an explicitly receive-only session.
 using IC705DatagramWriter = std::function<qint64(
     QUdpSocket&, std::span<const std::uint8_t>, const QHostAddress&, std::uint16_t)>;
+// Sends transmit audio on the audio channel's socket descriptor. Called from the
+// audio thread, never the session's. Sets nativeError when the send fails.
+using IC705AudioDatagramSender = std::function<qint64(
+    qintptr descriptor, std::span<const std::uint8_t>, const QHostAddress&,
+    std::uint16_t port, int& nativeError)>;
 [[nodiscard]] std::unique_ptr<RadioEventSource> createIC705NetworkSession(
-    IC705DatagramWriter writer = {}, bool enableTransmit = true);
+    IC705DatagramWriter writer = {}, bool enableTransmit = true,
+    IC705AudioDatagramSender audioSender = {});
 
 }  // namespace shdigi::icom

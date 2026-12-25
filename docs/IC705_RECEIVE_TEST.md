@@ -89,7 +89,10 @@ skip elapsed samples after PTT confirmation, retaining the original slot endpoin
 Explicit partial starts are bounded by the waveform's remaining samples;
 ordinary scheduled starts over 100 ms late and wall-clock jumps over 100 ms relative to the
 monotonic clock cancel the attempt. Missed 20 ms audio deadlines abort instead
-of sending a burst of delayed audio.
+of sending a burst of delayed audio. Packets are paced on
+their own high-priority thread, so a brief stall in the application does not make
+them late. The application still makes every safety check and approves at most
+500 ms of audio ahead; if it hangs, audio stops on its own.
 
 RX+TX LPCM is negotiated once at login. Hardware testing of the previous
 per-transmission renegotiation path ended with a receive-only restoration

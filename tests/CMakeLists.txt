@@ -54,6 +54,8 @@ endif()
 
 if(TARGET shdigi_radio_k4_qt)
   add_executable(shdigi_ic705_transmit_tests radios/icom/IC705TransmitSessionTests.cpp)
+  target_include_directories(shdigi_ic705_transmit_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/radios/k4/src")
   target_link_libraries(shdigi_ic705_transmit_tests PRIVATE
     shdigi_radio_k4_qt Qt6::Test Qt6::Network)
   add_test(NAME shdigi_ic705_transmit_tests COMMAND shdigi_ic705_transmit_tests

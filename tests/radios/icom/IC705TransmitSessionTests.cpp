@@ -4,13 +4,18 @@
 #include <QSignalSpy>
 #include <QDateTime>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 #include <QUdpSocket>
 #include <QtEndian>
 #include <cerrno>
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <optional>
 
 #include "IC705TestRadio.hpp"
+#include "IC705TxAudioPacer.hpp"
 
 using namespace shdigi;
 using namespace shdigi::icom;
@@ -18,8 +23,13 @@ using namespace shdigi::icom;
 namespace {
 struct Harness {
   FakeRadio radio;
-  bool failAudio{}, shortAudio{}, failKey{}, freezeInputAfterKey{};
-  QList<QByteArray> audioChannelWrites;
+  const quint16 audioPort{radio.audio.localPort()};
+  std::atomic<bool> failAudio{}, shortAudio{};  // Read by the audio thread.
+  bool failKey{}, freezeInputAfterKey{};
+  std::mutex audioMutex;
+  QList<QByteArray> audioWrites;
+  QList<qint64> audioTimes;  // When each audio packet was sent, in nanoseconds.
+  QElapsedTimer clock;
   std::unique_ptr<RadioEventSource> session;
   IRadioControl* control{};
   IC705WaveformTransport* tx{};
@@ -28,6 +38,7 @@ struct Harness {
       .route = {.radio = "icom.ic705", .receiver = "main", .vfoOrSlice = "A",
           .dialFrequencyHz = 14'074'000, .audioFrequencyHz = 1500}};
   explicit Harness(bool enabled = true) {
+    clock.start();
     radio.radioMode = QByteArray::fromHex("0101");
     radio.radioData = QByteArray::fromHex("060101");
     session = createIC705NetworkSession(
@@ -35,15 +46,19 @@ struct Harness {
              const QHostAddress& address, std::uint16_t port) -> qint64 {
         if (freezeInputAfterKey && p.size() == 29 && p[25] == 0x1c && p[27] == 1)
           radio.ignoreInputQueries = true;
-        if (port == radio.audio.localPort())
-          audioChannelWrites.append(QByteArray(reinterpret_cast<const char*>(p.data()), p.size()));
-        if ((failAudio && p.size() == 504) ||
-            (failKey && p.size() == 29 && p[25] == 0x1c && p[27] == 1)) {
+        if (port == audioPort) recordAudioChannel(p);
+        if (failKey && p.size() == 29 && p[25] == 0x1c && p[27] == 1) {
           errno = EIO; return -1;
         }
-        if (shortAudio && p.size() == 504) return p.size() - 1;
         return socket.writeDatagram(reinterpret_cast<const char*>(p.data()), p.size(), address, port);
-      }, enabled);
+      }, enabled,
+      [this](qintptr descriptor, std::span<const std::uint8_t> p, const QHostAddress& address,
+             std::uint16_t port, int& nativeError) -> qint64 {
+        recordAudioChannel(p);
+        if (p.size() == 504 && failAudio) { nativeError = EIO; return -1; }
+        if (p.size() == 504 && shortAudio) return p.size() - 1;
+        return sendIC705AudioDatagram(descriptor, p, address, port, nativeError);
+      });
     control = dynamic_cast<IRadioControl*>(session.get());
     tx = dynamic_cast<IC705WaveformTransport*>(session.get());
     source = dynamic_cast<IC705TxPreflightSource*>(session.get());
@@ -51,6 +66,13 @@ struct Harness {
     control->connectNetwork("127.0.0.1", radio.control.localPort(), "password");
   }
   ~Harness() { session.reset(); }
+  void recordAudioChannel(std::span<const std::uint8_t> p) {
+    const std::lock_guard lock(audioMutex);
+    audioWrites.append(QByteArray(reinterpret_cast<const char*>(p.data()), p.size()));
+    if (p.size() == 504) audioTimes.append(clock.nsecsElapsed());
+  }
+  QList<QByteArray> audioChannelWrites() { const std::lock_guard lock(audioMutex); return audioWrites; }
+  QList<qint64> audioSendTimes() { const std::lock_guard lock(audioMutex); return audioTimes; }
   bool ready() const {
     const auto o = source->transmitObservation(requirements);
     return o.safety.routeConfirmed && o.feedbackFresh;
@@ -104,31 +126,75 @@ class IC705TransmitSessionTests : public QObject {
     QVERIFY(h.tx->receiveRestored());
     QVERIFY(!h.radio.transmitting);
   }
+  void shortInterfaceStallsDoNotStopTransmit() {
+    Harness h;
+    QTRY_VERIFY(h.radio.audioId != 0); h.radio.sendAudio(1);
+    QTRY_VERIFY(h.ready());
+    QVERIFY(h.start(24'000));
+    QTRY_VERIFY(!h.radio.transmitAudio.empty());
+    // Drawing, file writes or a busy computer hold up the session's thread for
+    // longer than the 20 ms packet deadline.
+    for (int i = 0; i < 6; ++i) { QThread::msleep(i % 2 ? 60 : 200); QTest::qWait(20); }
+    QTRY_VERIFY(h.tx->transmitState() != TxSessionState::streaming);
+    QTRY_VERIFY(h.tx->receiveRestored());
+    QVERIFY2(h.tx->transmitError().empty(), h.tx->transmitError().c_str());
+    QCOMPARE(h.tx->transmitState(), TxSessionState::complete);
+    QCOMPARE(h.radio.transmitAudio.size(), 100);
+    for (int i = 0; i < 100; ++i)
+      QCOMPARE(qFromBigEndian<quint16>(h.radio.transmitAudio[i].constData() + 18), quint16(i));
+    const auto times = h.audioSendTimes();
+    for (int i = 1; i < times.size(); ++i)
+      QVERIFY2(times[i] - times[i - 1] < 40'000'000, qPrintable(QString::number(times[i] - times[i - 1])));
+    QCOMPARE(h.radio.keyRequests, 1);
+    QVERIFY(!h.radio.transmitting);
+  }
+  void longInterfaceStallStopsAudioAndForcesReceive() {
+    Harness h;
+    QTRY_VERIFY(h.radio.audioId != 0); h.radio.sendAudio(1);
+    QTRY_VERIFY(h.ready());
+    QVERIFY(h.start(60'000));
+    QTRY_VERIFY(!h.radio.transmitAudio.empty());
+    const auto before = h.audioSendTimes().size();
+    // Nothing can check SWR, ALC or HALT during this, so audio must not run on.
+    QThread::msleep(1500);
+    QTRY_COMPARE(h.tx->transmitState(), TxSessionState::fault);
+    QTRY_VERIFY(h.tx->receiveRestored());
+    QVERIFY(!h.radio.transmitting);
+    QVERIFY(h.radio.unkeyRequests >= 1);
+    const auto extra = h.audioSendTimes().size() - before;
+    QVERIFY2(extra <= 26, qPrintable(QString::number(extra)));
+    QVERIFY(!h.tx->transmitError().empty());
+  }
   void audioTrafficSuppressesIdlePackets() {
     Harness h;
     QTRY_VERIFY(h.radio.audioId != 0); h.radio.sendAudio(1);
     QTRY_VERIFY(h.ready());
     QVERIFY(h.start());
     QTRY_VERIFY(h.radio.transmitAudio.size() >= 30);
-    auto first = std::find_if(h.audioChannelWrites.cbegin(), h.audioChannelWrites.cend(),
+    const auto writes = h.audioChannelWrites();
+    auto first = std::find_if(writes.cbegin(), writes.cend(),
                              [](const QByteArray& p) { return p.size() == 504; });
-    QVERIFY(first != h.audioChannelWrites.cend());
-    for (auto it = first; it != h.audioChannelWrites.cend(); ++it)
+    QVERIFY(first != writes.cend());
+    for (auto it = first; it != writes.cend(); ++it)
       QVERIFY2(!(it->size() == 16 && qFromLittleEndian<quint16>(it->constData() + 4) == 0),
                "Idle packet interleaved with continuous TX audio");
     QTRY_COMPARE(h.tx->transmitState(), TxSessionState::complete);
     QVERIFY(h.tx->receiveRestored());
-    const auto count = h.audioChannelWrites.size();
-    QTRY_VERIFY(h.audioChannelWrites.size() > count);
-    bool idleResumed = false;
-    for (auto i = count; i < h.audioChannelWrites.size(); ++i) {
-      const auto& p = h.audioChannelWrites[i];
-      idleResumed |= p.size() == 16 && qFromLittleEndian<quint16>(p.constData() + 4) == 0;
+    const auto count = h.audioChannelWrites().size();
+    QTRY_VERIFY(([&] {
+      const auto later = h.audioChannelWrites().mid(count);
+      return std::any_of(later.cbegin(), later.cend(), [](const QByteArray& p) {
+        return p.size() == 16 && qFromLittleEndian<quint16>(p.constData() + 4) == 0;
+      });
+    }()));
+    // Data packets keep one unbroken numbering across the hand-over and back.
+    std::optional<quint16> previous;
+    for (const auto& p : h.audioChannelWrites()) {
+      if (qFromLittleEndian<quint16>(p.constData() + 4) != 0) continue;
+      const auto sequence = qFromLittleEndian<quint16>(p.constData() + 6);
+      if (previous) QCOMPARE(sequence, quint16(*previous + 1));
+      previous = sequence;
     }
-    QTRY_VERIFY(idleResumed || std::any_of(h.audioChannelWrites.cbegin() + count,
-        h.audioChannelWrites.cend(), [](const QByteArray& p) {
-          return p.size() == 16 && qFromLittleEndian<quint16>(p.constData() + 4) == 0;
-        }));
   }
   void selectedAlcCeilingIsLatchedAndBounded() {
     Harness h;
@@ -414,7 +480,8 @@ class IC705TransmitSessionTests : public QObject {
     QTRY_VERIFY_WITH_TIMEOUT(h.tx->transmitState() == TxSessionState::complete ||
                             h.tx->transmitState() == TxSessionState::fault, 14000);
     QVERIFY2(h.tx->transmitState() == TxSessionState::complete,
-             failures.empty() ? "TX fault without diagnostic" : qPrintable(failures.back().front().toString()));
+             h.tx->transmitError().empty() ? "TX fault without diagnostic" : h.tx->transmitError().c_str());
+    QVERIFY(failures.empty());
     QTRY_COMPARE(h.radio.streamRequests.size(), 1);
     QCOMPARE(h.control->connectionState(), RadioConnectionState::ready);
     QCOMPARE(h.radio.transmitAudio.size(), 550);

@@ -4,6 +4,7 @@
 #include "shdigi/radios/icom/IcomNetworkPacketCodec.hpp"
 #include "shdigi/radios/icom/IcomTxReadback.hpp"
 #include "shdigi/radios/icom/IcomTxAudioStream.hpp"
+#include "IC705TxAudioPacer.hpp"
 
 #include <QDateTime>
 #include <algorithm>
@@ -43,8 +44,11 @@ class IC705NetworkSession final : public RadioEventSource,
                                   public IC705WaveformTransport,
                                   public IRadioCwKeyer {
  public:
-  explicit IC705NetworkSession(IC705DatagramWriter writer, bool enableTransmit)
-      : writer_(std::move(writer)), transmitEnabled_(enableTransmit) {
+  IC705NetworkSession(IC705DatagramWriter writer, bool enableTransmit,
+                      IC705AudioDatagramSender audioSender)
+      : writer_(std::move(writer)), audioSender_(std::move(audioSender)),
+        transmitEnabled_(enableTransmit) {
+    if (!audioSender_) audioSender_ = sendIC705AudioDatagram;
     if (!writer_) writer_ = [](QUdpSocket& socket, std::span<const std::uint8_t> bytes,
                               const QHostAddress& address, std::uint16_t port) {
       return socket.writeDatagram(reinterpret_cast<const char*>(bytes.data()),
@@ -78,8 +82,7 @@ class IC705NetworkSession final : public RadioEventSource,
   TxSessionState transmitState() const override { return txGuard_.state(); }
   std::string transmitError() const override {
     auto detail = txGuard_.error();
-    if (txAudioStarted_ && txAudio_.state() == TxAudioState::fault && !txAudio_.error().empty())
-      detail += ": " + txAudio_.error();
+    if (!txAudioError_.empty()) detail += ": " + txAudioError_;
     return detail;
   }
   bool waveformTransmitAvailable() const override {
@@ -130,7 +133,9 @@ class IC705NetworkSession final : public RadioEventSource,
     rxRestored_ = false;
     txErrorReported_ = false;
     txAudioStarted_ = false;
+    txAudioError_.clear();
     txAudioDrainUntil_ = 0;
+    txAudio_.prepare();
     txTimer_.start();
     updateTransmit();
     return true;
@@ -147,7 +152,7 @@ class IC705NetworkSession final : public RadioEventSource,
   }
   void haltTransmitWaveform() override {
     if (!elapsed_.isValid() || !txBusy()) return;
-    txAudio_.cancel(); txWaveform_.clear();
+    releaseTxAudio(); txWaveform_.clear();
     txGuard_.halt(elapsed_.nsecsElapsed());
     updateTransmit();
   }
@@ -193,7 +198,7 @@ class IC705NetworkSession final : public RadioEventSource,
   }
   void disconnect() override {
     closing_ = true;
-    txTimer_.stop(); txAudio_.cancel(); txWaveform_.clear();
+    txTimer_.stop(); releaseTxAudio(); txWaveform_.clear();
     if (elapsed_.isValid()) txGuard_.transportFailure(elapsed_.nsecsElapsed());
     // Best effort before sockets close; failure must not recurse through fail().
     if (txKeyMayBeActive_ && channels_[1].ready) sendPtt(false);
@@ -405,6 +410,25 @@ class IC705NetworkSession final : public RadioEventSource,
     // Key commands are never cached: a late UDP retransmit must not re-key.
     return query(CivCodec::buildFrame(civAddress_, 0x1c, Bytes{0, static_cast<std::uint8_t>(transmit)}), false);
   }
+  // Stops the audio thread's sending and takes back the audio channel.
+  void releaseTxAudio() {
+    txAudio_.cancel();
+    if (!txAudioOwnsChannel_) return;
+    txAudioOwnsChannel_ = false;
+    channels_[2].sequence = txAudio_.status().nextSequence;
+    channels_[2].lastDataSentAt = elapsed_.elapsed();
+  }
+  void failTxAudioSend(const IC705TxAudioPacer::Status& audio) {
+    auto detail = QStringLiteral("IC-705 audio UDP send to %1:%2 failed")
+        .arg(address_.toString()).arg(channels_[2].port);
+    if (audio.sendResult.nativeError)
+      detail += QStringLiteral("; OS error %1: %2").arg(audio.sendResult.nativeError)
+          .arg(QString::fromStdString(std::system_category().message(audio.sendResult.nativeError)));
+    if (audio.sendResult.sent >= 0)
+      detail += QStringLiteral("; short datagram write (%1 of %2 bytes)")
+          .arg(audio.sendResult.sent).arg(audio.sendSize);
+    fail(detail);
+  }
   void updateTransmit() {
     if (closing_ || state_ != RadioConnectionState::ready) return;
     const auto now = elapsed_.nsecsElapsed();
@@ -423,7 +447,7 @@ class IC705NetworkSession final : public RadioEventSource,
           if (!sendPtt(true) || !queryTxRoute()) return;
           break;
         case TxSessionAction::forceReceive:
-          txAudio_.cancel(); txWaveform_.clear();
+          releaseTxAudio(); txWaveform_.clear();
           if (!sendPtt(false) || !queryTxRoute()) return;
           break;
       }
@@ -431,28 +455,47 @@ class IC705NetworkSession final : public RadioEventSource,
     const auto txState = txGuard_.state();
     if (txState == TxSessionState::streaming) {
       if (!txAudioStarted_) {
-        const auto start = txAudioScheduled_ ? txAudioStart_ : now;
-        const auto late = std::max<qint64>(0, now - start);
-        const auto skipped = static_cast<std::size_t>(late * 12000 / 1'000'000'000LL);
-        if ((!txAllowPartialStart_ && late > 100'000'000) || skipped >= txWaveform_.size() ||
-            !txAudio_.start(std::span(txWaveform_).subspan(skipped), 12000, txGain_,
-                            std::max(start, now),
-                            channels_[2].localId, channels_[2].remoteId)) {
+        // The first packet is due shortly from now at the earliest, to leave the
+        // audio thread time to wake. Skip what should have been sent by then.
+        const auto earliest = now + TxAudioStream::frameNanoseconds;
+        const auto start = txAudioScheduled_ ? txAudioStart_ : earliest;
+        const auto begin = std::max(start, earliest);
+        const auto skipped = static_cast<std::size_t>((begin - start) * 12000 / 1'000'000'000LL);
+        if ((!txAllowPartialStart_ && now - start > 100'000'000) || skipped >= txWaveform_.size() ||
+            !txAudio_.start(std::span(txWaveform_).subspan(skipped), txGain_,
+                            begin,
+                            channels_[2].localId, channels_[2].remoteId,
+                            channels_[2].sequence, elapsed_,
+                            [send = audioSender_, descriptor = channels_[2].socket.socketDescriptor(),
+                             address = address_, port = channels_[2].port](auto packet) {
+                              IC705TxAudioPacer::SendResult result;
+                              result.sent = send(descriptor, packet, address, port, result.nativeError);
+                              return result;
+                            })) {
           txGuard_.transportFailure(now); return;
         }
-        txWaveform_.clear(); txAudioStarted_ = true;
+        txPacketsToApprove_ = (txWaveform_.size() - skipped + 239) / 240;
+        txWaveform_.clear(); txAudioStarted_ = txAudioOwnsChannel_ = true;
       }
-      auto& c = channels_[2];
-      if (auto packet = txAudio_.poll(now, c.sequence)) {
-        if (!txGuard_.authorizeAudio(currentTxObservation(), now)) {
-          txAudio_.cancel(); return;
+      auto audio = txAudio_.status();
+      // The guards passed just above. Approve audio up to the look-ahead, so a
+      // brief stall here does not stop it but a hung application does.
+      if (audio.state == TxAudioState::active) {
+        const auto observation = currentTxObservation();
+        std::size_t approved = 0;
+        while (txPacketsToApprove_ && audio.approvedAhead + approved < txApprovalLookahead) {
+          if (!txGuard_.authorizeAudio(observation, now)) { releaseTxAudio(); return; }
+          --txPacketsToApprove_; ++approved;
         }
-        ++c.sequence;
-        // Audio is deadline-bound and deliberately absent from resend history.
-        if (!write(c, *packet)) return;
+        if (approved) txAudio_.approve(approved);
       }
-      if (txAudio_.state() == TxAudioState::fault) txGuard_.transportFailure(now);
-      else if (txAudio_.state() == TxAudioState::complete) {
+      if (audio.sendFailed) { failTxAudioSend(audio); return; }
+      if (audio.state == TxAudioState::fault) {
+        txAudioError_ = audio.error;
+        releaseTxAudio();
+        txGuard_.transportFailure(now);
+      } else if (audio.state == TxAudioState::complete) {
+        releaseTxAudio();
         // The last UDP packet has left the app, but the radio may still have
         // buffered audio. Keep all guards live while it drains. HALT/faults
         // continue to force RX immediately rather than waiting here.
@@ -461,9 +504,9 @@ class IC705NetworkSession final : public RadioEventSource,
         if (now >= txAudioDrainUntil_) txGuard_.finish(now);
       }
     } else if (txState == TxSessionState::stopping) {
-      txAudio_.cancel(); txWaveform_.clear();
+      releaseTxAudio(); txWaveform_.clear();
     } else if (txState == TxSessionState::complete || txState == TxSessionState::fault) {
-      txAudio_.cancel(); txWaveform_.clear();
+      releaseTxAudio(); txWaveform_.clear();
       if (txGuard_.shutdownUnconfirmed()) {
         fail("IC-705 RX shutdown was not confirmed; transmit session closed."); return;
       }
@@ -529,8 +572,10 @@ class IC705NetworkSession final : public RadioEventSource,
     }
     ++ticks_;
     if (txBusy() && channels_[1].ready && !queryTxRoute()) return;
-    for (auto& c : channels_)
+    for (auto& c : channels_) {
+      if (&c == &channels_[2] && txAudioOwnsChannel_) continue;  // The audio thread numbers these.
       if (c.ready && now - c.lastDataSentAt >= 100 && !tracked(c, header(c, 16))) return;
+    }
     if (ticks_ % 5 == 0) {
       for (auto& c : channels_) {
         if (!c.port) continue;
@@ -701,8 +746,10 @@ class IC705NetworkSession final : public RadioEventSource,
     civCodec_.append(p.subspan(21));
     while (auto frame = civCodec_.takeFrame()) {
       if (frame->source != civAddress_) continue;
-      if (frame->destination == controllerAddress && frame->command == 0xfa && txBusy())
+      if (frame->destination == controllerAddress && frame->command == 0xfa && txBusy()) {
+        releaseTxAudio();
         txGuard_.transportFailure(elapsed_.nsecsElapsed());
+      }
       const auto readbackTime = elapsed_.nsecsElapsed();
       const bool validReadback = txReadback_.accept(*frame, readbackTime, civAddress_);
       if (validReadback) civReadbackSeen_ = true;
@@ -786,11 +833,17 @@ class IC705NetworkSession final : public RadioEventSource,
     if (state_ != RadioConnectionState::ready) { setState(RadioConnectionState::ready); emit connected(); }
     emit receiveAudioFrame(frame);
   }
+  // 500 ms of audio: the longest it can run on without the guards being checked.
+  static constexpr std::size_t txApprovalLookahead{25};
   IC705DatagramWriter writer_;
+  IC705AudioDatagramSender audioSender_;
   bool transmitEnabled_{};
   QTimer txTimer_;
   TxSessionGuard txGuard_;
-  TxAudioStream txAudio_;
+  IC705TxAudioPacer txAudio_;
+  std::string txAudioError_;
+  std::size_t txPacketsToApprove_{};
+  bool txAudioOwnsChannel_{};
   TxSafetySnapshot txRequirements_;
   std::vector<float> txWaveform_;
   Bytes radioIdentity_;
@@ -827,7 +880,9 @@ class IC705NetworkSession final : public RadioEventSource,
 };
 }  // namespace
 std::unique_ptr<RadioEventSource> createIC705NetworkSession(IC705DatagramWriter writer,
-                                                          bool enableTransmit) {
-  return std::make_unique<IC705NetworkSession>(std::move(writer), enableTransmit);
+                                                          bool enableTransmit,
+                                                          IC705AudioDatagramSender audioSender) {
+  return std::make_unique<IC705NetworkSession>(std::move(writer), enableTransmit,
+                                               std::move(audioSender));
 }
 }  // namespace shdigi::icom

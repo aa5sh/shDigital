@@ -57,6 +57,8 @@ if(TARGET Qt6::Network AND TARGET shdigi_radio_k4_audio)
     include/shdigi/radios/icom/IC705Adapter.hpp
     src/IC705Adapter.cpp
     src/IC705NetworkSession.cpp
+    src/IC705TxAudioPacer.cpp
+    src/IC705TxAudioPacer.hpp
     src/K4SessionFactory.cpp
     include/shdigi/radios/k4/K4DiscoveryService.hpp
     include/shdigi/radios/k4/K4NetworkSession.hpp
@@ -65,6 +67,9 @@ if(TARGET Qt6::Network AND TARGET shdigi_radio_k4_audio)
   target_include_directories(shdigi_radio_k4_qt PUBLIC include)
   target_link_libraries(shdigi_radio_k4_qt PUBLIC
     shdigi_radio_common shdigi_radio_k4 shdigi_radio_k4_audio shdigi_radio_icom Qt6::Core Qt6::Network)
+  if(WIN32)
+    target_link_libraries(shdigi_radio_k4_qt PRIVATE ws2_32)
+  endif()
 
   if(NOT IOS)
     add_executable(shdigi_k4_probe tools/K4Probe.cpp)

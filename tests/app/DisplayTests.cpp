@@ -1112,6 +1112,12 @@ class DisplayTests : public QObject {
     AppController controller(nullptr, settings.filePath("log.sqlite"));
     controller.connectK4("127.0.0.1", radio.control.localPort(), "password", "FT8", "FT8");
     QTRY_VERIFY(radio.audioId != 0); radio.sendAudio(1);
+    // The session disconnects after 10 s without receive audio, which a slow
+    // computer can take to get through this test.
+    quint16 audioSequence = 1;
+    QTimer receiveAudio;
+    QObject::connect(&receiveAudio, &QTimer::timeout, [&] { radio.sendAudio(++audioSequence); });
+    receiveAudio.start(1000);
     QTRY_VERIFY(controller.connected());
     QTRY_COMPARE(controller.mainFrequencyHz_, 7'074'000ULL);
     QTRY_VERIFY(controller.txWorkflowStatus().contains("DATA input: WLAN"));

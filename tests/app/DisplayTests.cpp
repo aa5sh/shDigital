@@ -3817,7 +3817,7 @@ class DisplayTests : public QObject {
     if (qEnvironmentVariableIsSet("SHDIGI_TEST_SCREENSHOT"))
       window->grabWindow().save(qEnvironmentVariable("SHDIGI_TEST_SCREENSHOT"));
     QCOMPARE(window->height(), 760);
-    for (const auto* name : {"countryDialog", "profileDialog", "logbookDialog", "qrzDialog", "qrzLogbookDialog"}) {
+    for (const auto* name : {"countryDialog", "profileDialog", "logbookDialog", "qrzDialog", "qrzLogbookDialog", "aboutDialog"}) {
       auto* dialog = root->findChild<QObject*>(name);
       QVERIFY(dialog);
       QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
@@ -3831,6 +3831,12 @@ class DisplayTests : public QObject {
         QVERIFY(outputs && notice);
         QCOMPARE(outputs->property("currentIndex").toInt(), -1);
         QCOMPARE(notice->property("visible").toBool(), !controller.profileEditable());
+      }
+      if (QLatin1String(name) == QLatin1String("aboutDialog")) {
+        // WSJT-X's authors require their copyright notice to be displayed.
+        auto* notice = root->findChild<QObject*>("aboutNotice");
+        QVERIFY(notice);
+        QVERIFY(notice->property("text").toString().contains("Joseph Taylor, K1JT"));
       }
       QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
     }

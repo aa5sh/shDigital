@@ -138,7 +138,10 @@ try {
     New-Item -ItemType Directory $notices | Out-Null
     Copy-Item "$root/LICENSE" "$notices/shDigital-LICENSE.txt"
     Copy-Item "$root/NOTICE" "$notices/shDigital-NOTICE.txt"
-    Copy-Item "$root/native/decoder/LICENSE" "$notices/decoder-LICENSE.txt"
+    Copy-Item "$root/LICENSES/AGPL-3.0.txt" "$notices/DeepCW-AGPL-3.0.txt"
+    Copy-Item "$root/LICENSES/LGPL-3.0.txt" "$notices/Qt-LGPL-3.0.txt"
+    Copy-Item "$root/third_party/ggmorse/LICENSE" "$notices/ggmorse-LICENSE.txt"
+    Copy-Item "$root/third_party/deepfist/LICENSE" "$notices/DeepFist-LICENSE.txt"
     Copy-Item "$root/src/app/data/country-files-copyright.txt" "$notices/country-files.txt"
     Copy-Item "$onnxRoot/LICENSE" "$notices/onnxruntime-LICENSE.txt"
     if (Test-Path "$onnxRoot/ThirdPartyNotices.txt") {

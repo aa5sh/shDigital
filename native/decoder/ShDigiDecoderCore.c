@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Parts of this file are ported from WSJT-X, Copyright (C) 2001-2026 Joe Taylor,
+   K1JT, and the WSJT Development Group (GPL-3.0-or-later). See PROVENANCE.md
+   and the repository's NOTICE. */
 
 #include "ShDigiDecoderCore.h"
 #include "ShDigiLDPC17491Matrix.h"

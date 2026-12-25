@@ -2009,6 +2009,44 @@ ApplicationWindow {
     }
 
     Dialog {
+        id: aboutDialog
+        objectName: "aboutDialog"
+        title: "About shDigital"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(640, window.width - 40)
+        height: Math.min(600, window.height - 40)
+        standardButtons: Dialog.Close
+        ColumnLayout {
+            anchors.fill: parent
+            Label { text: "shDigital " + Qt.application.version; font.bold: true; font.pixelSize: 18 }
+            Label {
+                text: "© 2026 Michael Morgan, AA5SH. Free software under the GNU GPL, version 3 or later, "
+                      + "with no warranty. FT8 and FT4 decoding is based on WSJT-X, © 2001-2026 Joe Taylor, K1JT, "
+                      + "and the WSJT Development Group."
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Label {
+                text: '<a href="https://github.com/aa5sh/shDigital">github.com/aa5sh/shDigital</a>'
+                linkColor: "#65c7e8"
+                onLinkActivated: link => Qt.openUrlExternally(link)
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                TextArea {
+                    objectName: "aboutNotice"
+                    readOnly: true
+                    wrapMode: TextEdit.Wrap
+                    font.family: fixedFontFamily
+                    font.pixelSize: 11
+                    text: appController.noticeText()
+                }
+            }
+        }
+    }
+    Dialog {
         id: countryDialog
         objectName: "countryDialog"
         title: "Country database — Club Log"
@@ -2682,6 +2720,7 @@ ApplicationWindow {
                         }
                         MenuSeparator {}
                         MenuItem { text: "Clear decodes"; onTriggered: appController.clearDecodes() }
+                        MenuItem { text: "About shDigital…"; onTriggered: aboutDialog.open() }
                     }
                 }
             }

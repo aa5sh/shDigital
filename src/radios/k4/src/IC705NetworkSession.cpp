@@ -253,7 +253,7 @@ class IC705NetworkSession final : public RadioEventSource,
     frame[2] = civAddress_;
     return query(frame);
   }
-  // Icom CI-V CW keying (IC-705 CI-V Reference Guide, docs/IC-705_ENG_CI-V_4b.pdf):
+  // Icom CI-V CW keying (Icom IC-705 CI-V Reference Guide, revision 4b):
   // 0x17 sends up to 30 characters ("^" joins characters with no gap, used
   // for prosigns), 0x17 0xFF stops; 0x14 0x0C sets the keying speed (0000-0255
   // BCD for 6-48 WPM); mode 0x06 03 is CW. In CW mode the radio transmits the

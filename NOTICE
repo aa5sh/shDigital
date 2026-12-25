@@ -1,23 +1,33 @@
 shDigital
-Copyright 2026 Michael Morgan (AA5SH)
+Copyright (C) 2026 Michael Morgan (AA5SH)
+https://github.com/aa5sh/shDigital
 
 shDigital is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
-version. See LICENSE.
+version. It is distributed WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE.
 
-shDigital was previously released under the Apache License, Version 2.0. It was
-relicensed to GPL-3.0-or-later so it can include the GPL/AGPL CW receive
-decoders listed below. The ShDigiDecoderCore component in native/decoder keeps
-its own Apache-2.0 license (see native/decoder/LICENSE), which is compatible
-with GPLv3.
+shDigital is an independent program. It is not endorsed by or affiliated with
+the projects, services or manufacturers named below; their names and trademarks
+belong to their owners.
 
-Reference and bundled third-party material retain their respective licenses and
-copyright notices.
+WSJT-X
+------
 
-The offline country lookup data in src/app/data/cty.csv is from Contest Country
-Files #3617 (10 May 2026). Its permission notice is reproduced in
-src/app/data/country-files-copyright.txt and included in application resources.
+shDigital's FT8/FT4 decoder and encoder (native/decoder and src/ftx) contain
+code ported to C and C++ from WSJT-X (https://wsjt.sourceforge.io), which is
+licensed GPL-3.0-or-later. native/decoder/PROVENANCE.md lists which parts.
+The FT2 mode reuses that code. WSJT-X's authors ask that this be displayed:
+
+  The algorithms, source code, look-and-feel of WSJT-X and related programs,
+  and protocol specifications for the modes FSK441, FST4, FST4W, FT4, FT8, JT4,
+  JT6M, JT9, JT44, JT65, JTMS, Q65, QRA64, ISCAT, and MSK144 are Copyright (C)
+  2001-2026 by one or more of the following authors: Joseph Taylor, K1JT; Bill
+  Somerville, G4WJS; Steven Franke, K9AN; Nico Palermo, IV3NWV; Uwe Risse,
+  DG2YCB; Brian Moran, N9ADG; John Nelson, G4KLA; Charles Suckling, DL3WDG;
+  Roger Rehr, W3SZ; Greg Beam, KI7MT; Michael Black, W9MDB; Edson Pereira,
+  PY2SDR; Philip Karn, KA9Q; and other members of the WSJT Development Group.
 
 CW receive decoders
 -------------------
@@ -27,7 +37,7 @@ CW receive decoders
   The snapshot carries AetherSDR's local patches, described in
   third_party/ggmorse/AETHERSDR-PATCHES.md.
 
-- DeepFist native helpers, Copyright (C) 2026 Brent Crier (N9BC), MIT License.
+- DeepFist native helpers, Copyright (c) 2026 Brent Crier (N9BC), MIT License.
   Imported via AetherSDR from Lyra-SDR-cpp; see third_party/deepfist/README.md.
   The DeepFist model weights (https://github.com/n9bc/DeepFist, release
   exp27_bt-champion) are GPL-3.0-or-later. They are not bundled; shDigital
@@ -35,13 +45,67 @@ CW receive decoders
 
 - DeepCW. The spectrogram and greedy-CTC decoder in src/cw/src/DeepCwEngine.cpp
   is a C++ port of decode_morse.py from https://github.com/e04/deepcw-engine,
-  licensed AGPL-3.0-or-later. GPLv3 section 13 permits combining it with this
-  GPL-3.0 work; the combined program is subject to AGPL section 13 for that
-  part. The model weights are not bundled; shDigital downloads them on first
-  use and verifies their SHA-256.
+  licensed AGPL-3.0-or-later (LICENSES/AGPL-3.0.txt). GPLv3 section 13 permits
+  combining it with this GPL-3.0 work; the combined program is subject to AGPL
+  section 13 for that part. The model weights are not bundled; shDigital
+  downloads them on first use and verifies their SHA-256.
 
 - The streaming wrappers for DeepFist and DeepCW (DeepFistStream,
   DeepFistCommitter, DeepCwCommitter) and the ggmorse worker logic are adapted
   from AetherSDR (https://github.com/aethersdr/AetherSDR), GPL-3.0-or-later.
 
-- ONNX Runtime (Microsoft), MIT License, is linked when available at build time.
+Bundled data
+------------
+
+- src/app/data/cty.csv is from Contest Country Files #3617 (10 May 2026),
+  https://www.country-files.com. Its permission notice is reproduced in
+  src/app/data/country-files-copyright.txt and in the application.
+
+Libraries in the binary releases
+--------------------------------
+
+License texts for these are in the application's Notices folder (on macOS,
+shDigital.app/Contents/Resources/Notices).
+
+- Qt 6, Copyright (C) The Qt Company Ltd. and other contributors, used under
+  LGPL-3.0 (LICENSES/LGPL-3.0.txt) and, for modules such as Qt Virtual Keyboard
+  and Qt Quick Timeline, GPL-3.0. Qt is dynamically linked and may be replaced.
+  Source: https://download.qt.io/official_releases/qt/
+- ONNX Runtime, Copyright (c) Microsoft Corporation, MIT License.
+  https://github.com/microsoft/onnxruntime
+- Opus, Copyright Xiph.Org, Skype Limited and others, BSD 3-Clause License.
+  https://opus-codec.org
+- zlib, Copyright (C) Jean-loup Gailly and Mark Adler, zlib License.
+- The macOS app also carries libraries those depend on, as built by Homebrew
+  (https://brew.sh), including Abseil, Protocol Buffers, OpenSSL, GLib, ICU,
+  HarfBuzz and FreeType. Notices/libraries.txt lists each with its version.
+
+Protocol and interoperability references
+----------------------------------------
+
+No source code from these is included. They were consulted, and are thanked:
+
+- "The FT4 and FT8 Communication Protocols", Franke K9AN, Somerville G4WJS and
+  Taylor K1JT, QEX, July/August 2020.
+- Decodium by IU8LMC, which introduced FT2.
+- JTDX and MTft8, compared against when tuning the FT8 decoder.
+- wfview, for Icom's network protocol, and Hamlib, for Icom meter calibration
+  points.
+- QK4, for Elecraft K4 network behavior.
+- Manufacturers' published CAT and CI-V references from Elecraft, Icom and
+  Yaesu.
+
+Online services
+---------------
+
+shDigital can use Club Log country data, ARRL's LoTW user list, Super Check
+Partial's MASTER.SCP, QRZ.com, PSK Reporter and DX cluster nodes. Their data is
+downloaded by each user under those services' own terms and is not distributed
+with shDigital.
+
+License history
+---------------
+
+shDigital was first released under the Apache License, Version 2.0, and was
+relicensed to GPL-3.0-or-later in November 2026. The native/decoder component
+followed in December 2026 because it contains code derived from WSJT-X.

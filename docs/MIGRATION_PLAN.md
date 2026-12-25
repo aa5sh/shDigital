@@ -1,5 +1,8 @@
 # shDigital Qt Migration Plan
 
+> Historical planning document. Its Apache 2.0 statements are superseded:
+> shDigital is GPL-3.0-or-later. See [NOTICE](../NOTICE).
+
 Status: product direction confirmed, 2026-10-14; progress updated 2026-10-17.
 
 ## Current progress and next order

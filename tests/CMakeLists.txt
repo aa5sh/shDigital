@@ -161,6 +161,8 @@ if(TARGET shdigi_app)
   target_link_libraries(shdigi_display_tests PRIVATE shdigi_core shdigi_cw shdigi_rtty shdigi_decoder
     shdigi_ftx shdigi_radio_k4_qt shdigi_radio_yaesu shdigi_wsjt_udp Qt6::Core Qt6::Gui
     Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Test Qt6::Sql Qt6::Multimedia ZLIB::ZLIB)
+  qt_add_resources(shdigi_display_tests legal_test PREFIX "/legal"
+    BASE ${PROJECT_SOURCE_DIR} FILES ${PROJECT_SOURCE_DIR}/NOTICE)
   qt_add_resources(shdigi_display_tests country_data_test PREFIX "/countries"
     BASE ../src/app/data FILES ../src/app/data/cty.csv)
   # Keep a report even when the Windows runner does not capture QtTest stdout.

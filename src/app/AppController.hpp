@@ -415,6 +415,8 @@ class AppController final : public QObject {
   Q_INVOKABLE void moveToClearFrequency();
   // Shows ALL.TXT and sequence.log in Finder (Explorer on Windows).
   Q_INVOKABLE void openLogFolder() const;
+  // The bundled NOTICE file, shown in the About box.
+  Q_INVOKABLE QString noticeText() const;
   Q_INVOKABLE void setCallAttempts(int callAttempts);
   Q_INVOKABLE void selectDecode(bool mainReceiver, int row);
   Q_INVOKABLE void clearSelection();

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The GFSK pulse and waveform shaping follow WSJT-X (gfsk_pulse, gen_ft8wave),
+// Copyright (C) Joe Taylor, K1JT, and the WSJT Development Group. See NOTICE.
 #include "shdigi/ftx/WaveformGenerator.hpp"
 
 #include <algorithm>

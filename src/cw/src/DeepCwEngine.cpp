@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Adapted for shDigital from AetherSDR src/core/DeepCwEngine.cpp (GPL-3.0-or-later).
 // Provenance: ported from decode_morse.py in e04/deepcw-engine (AGPL-3.0).
-// See the header and THIRD_PARTY_LICENSES for the attribution.
+// See the header, NOTICE and LICENSES/AGPL-3.0.txt.
 // Modified for AetherSDR, 2026-09: per-character emissions with frame timing
 // (inferLogProbs, greedyEmissions); 2026-10: both inference paths validate the
 // output tensor before reading it.

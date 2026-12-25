@@ -2312,6 +2312,11 @@ void AppController::openLogFolder() const {
   if (!folder.isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
 }
 
+QString AppController::noticeText() const {
+  QFile file(QStringLiteral(":/legal/NOTICE"));
+  return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+}
+
 void AppController::startClockCheck() {
   clockCheckStarted_ = true;
   if (ntpClockCheck_ && !ntpClock_.running()) ntpClock_.start();

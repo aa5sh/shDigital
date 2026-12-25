@@ -15,7 +15,7 @@ Install Xcode command-line tools and dependencies:
 
 ```bash
 xcode-select --install
-brew install cmake ninja qt opus pkg-config
+brew install cmake ninja qt opus onnxruntime pkg-config
 ```
 
 An Apple Developer Program membership and a **Developer ID Application**

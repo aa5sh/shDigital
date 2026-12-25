@@ -19,7 +19,6 @@ July/August 2020. The matrix has 522 edges: every one of the 174 coded bits
 participates in exactly three parity checks, and each of the 83 checks has six
 or seven variables.
 
-Only the canonical adjacency data was transcribed. No WSJT-X decoder,
-belief-propagation, ordered-statistics, CRC, or message-unpacking source was
-copied or translated. ShDigi's implementation of those algorithms is original
-and lives in `ShDigiDecoderCore.c` under Apache-2.0.
+This file covers the matrix data only. The decoding algorithms are in
+`ShDigiDecoderCore.c` (GPL-3.0-or-later); see `PROVENANCE.md` for which of them
+are ported from WSJT-X.

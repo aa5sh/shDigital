@@ -29,7 +29,7 @@ Connecting alone never starts TX. A profile without an output device remains RX 
 
 ## Protocol evidence
 
-Reference: [FTX-1 CAT manual](FTX-1_CAT_OM_ENG_2507-B.pdf), cover (MAIN firmware
+Reference: Yaesu's FTX-1 CAT Operation Reference Manual (2507-B, from yaesu.com), cover (MAIN firmware
 **1.08+** required); printed pp. 1–4 (ports/framing); p. 9 and MODE DATA menu table
 (`EX`); p. 15 (`FA`/`FB`); p. 16 (`FT`); p. 18 (`MD`); p. 21 (`PC`); p. 23 (`RM`);
 p. 25 (`TX`). Command headings are authoritative if PDF page numbering differs.

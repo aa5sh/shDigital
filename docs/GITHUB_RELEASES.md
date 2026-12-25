@@ -7,10 +7,11 @@ Two manually triggered workflows use the same scripts as local builds:
 | Build Windows release | Windows 2022, MSVC x64, Qt 6.8.3 | Unsigned setup EXE and portable ZIP |
 | Build signed macOS release | macOS 15, Homebrew Qt, runner's architecture | Signed/notarized/stapled DMG |
 
-Both build and run tests before packaging, upload workflow artifacts with
+The macOS job runs the tests before packaging; the Windows job skips them (see
+[Windows](WINDOWS_RELEASE.md)). Both upload workflow artifacts with
 SHA-256 files, and retain diagnostics on failure. Neither publishes a GitHub
 Release, pushes a tag, nor runs automatically on a pull request. Repository
-permissions are read-only. The first real Actions runs remain pending.
+permissions are read-only.
 
 Once the workflow and script files are committed and pushed to the default
 branch, open the repository's **Actions** tab, select a workflow, and click

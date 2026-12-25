@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The FT8/FT4 protocol, LDPC generator rows and scramble vector are from WSJT-X,
+// Copyright (C) Joe Taylor, K1JT, and the WSJT Development Group. See NOTICE.
 #include "shdigi/ftx/MessageEncoder.hpp"
 
 #include "shdigi/core/HoundProtocol.hpp"

@@ -18,6 +18,7 @@ Optional environment variables:
   BUILD_DIR       Build directory (default: build/macos-release)
   OUTPUT_DIR      Artifact directory (default: dist)
   ARCH            arm64 or x86_64 (default: current Mac architecture)
+  MACOS_MIN       Oldest macOS to support (default: what the selected Qt needs)
   JOBS            Parallel build jobs (default: sysctl hw.ncpu)
   CTEST_EXCLUDE_LABEL
                   Optional CTest label regex to exclude. By default all tests run.
@@ -57,10 +58,16 @@ xcrun --find notarytool >/dev/null
 xcrun --find stapler >/dev/null
 # Check credentials before spending time building. No secrets are printed.
 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null
+# Without this the app would require the build Mac's own macOS version. The
+# bundled libraries set the real floor; Qt's is used and checked again below.
+QT_CORE="$QT_PREFIX/lib/QtCore.framework/QtCore"
+[[ -e "$QT_CORE" ]] || QT_CORE="$(brew --prefix qtbase)/lib/QtCore.framework/QtCore"
+MACOS_MIN="${MACOS_MIN:-$(otool -l "$QT_CORE" | sed -n 's/^ *minos //p' | head -1)}"
 if [[ "$PACKAGE_ONLY" == false ]]; then
 cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DSHDIGI_BUILD_APP=ON -DSHDIGI_BUILD_TESTS=ON \
-  -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DCMAKE_OSX_ARCHITECTURES="$ARCH"
+  -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN" -DSHDIGI_REQUIRE_CW_NEURAL=ON
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
   ctest "${CTEST_SELECTION[@]}" --output-on-failure
@@ -93,7 +100,10 @@ ditto --noextattr --norsrc --noqtn "$BUILD_DIR/src/app/shdigi_app.app" "$APP"
 mkdir -p "$APP/Contents/Resources/Notices"
 ditto "$ROOT/LICENSE" "$APP/Contents/Resources/Notices/shDigital-LICENSE.txt"
 ditto "$ROOT/NOTICE" "$APP/Contents/Resources/Notices/shDigital-NOTICE.txt"
-ditto "$ROOT/native/decoder/LICENSE" "$APP/Contents/Resources/Notices/decoder-LICENSE.txt"
+ditto "$ROOT/LICENSES/AGPL-3.0.txt" "$APP/Contents/Resources/Notices/DeepCW-AGPL-3.0.txt"
+ditto "$ROOT/LICENSES/LGPL-3.0.txt" "$APP/Contents/Resources/Notices/Qt-LGPL-3.0.txt"
+ditto "$ROOT/third_party/ggmorse/LICENSE" "$APP/Contents/Resources/Notices/ggmorse-LICENSE.txt"
+ditto "$ROOT/third_party/deepfist/LICENSE" "$APP/Contents/Resources/Notices/DeepFist-LICENSE.txt"
 ditto "$ROOT/src/app/data/country-files-copyright.txt" "$APP/Contents/Resources/Notices/country-files.txt"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 ARTIFACT="$OUTPUT_DIR/shDigital-$VERSION-macos-$ARCH-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -213,6 +223,46 @@ if [[ -s "$LEAKS" ]]; then
   cat "$LEAKS" >&2
   echo 'Qt deployment left references outside the app bundle; refusing to sign.' >&2
   exit 1
+fi
+
+# Declare the newest minimum macOS of anything in the bundle, so an older system
+# explains the problem instead of failing to load a library.
+BUNDLE_MIN="$(while IFS= read -r -d '' binary; do
+  case "$(file -b "$binary")" in *Mach-O*) otool -l "$binary" | sed -n 's/^ *minos //p' ;; esac
+done < <(find "$APP/Contents" -type f -print0) | sort -uV | tail -1)"
+plutil -replace LSMinimumSystemVersion -string "$BUNDLE_MIN" "$APP/Contents/Info.plist"
+echo "Minimum macOS: $BUNDLE_MIN"
+
+# Every non-Qt library shipped in the app needs its license text beside it.
+# Homebrew keeps each formula's license in its keg, so copy it from there.
+if command -v brew >/dev/null; then
+  NOTICES="$APP/Contents/Resources/Notices"
+  LIBRARY_LIST="$NOTICES/libraries.txt"
+  KEGS="$STAGE/kegs.txt"
+  for library in "$APP/Contents/Frameworks"/*.dylib; do
+    [[ -e "$library" ]] || continue
+    source_library=''
+    for candidate in "$BREW_PREFIX/lib/$(basename "$library")" "$BREW_PREFIX"/opt/*/lib/"$(basename "$library")"; do
+      if [[ -e "$candidate" ]]; then source_library="$(realpath "$candidate")"; break; fi
+    done
+    keg="$(sed -nE 's#^(.*/Cellar/[^/]+/[^/]+)/.*#\1#p' <<< "$source_library")"
+    [[ -n "$keg" ]] || { echo "No Homebrew formula found for bundled $(basename "$library"); cannot include its license." >&2; exit 1; }
+    echo "$keg"
+  done | sort -u > "$KEGS"
+  echo 'Libraries bundled with this build (Homebrew formula and version):' > "$LIBRARY_LIST"
+  echo "Qt $("$QT_PREFIX/bin/qmake" -query QT_VERSION)" >> "$LIBRARY_LIST"
+  while IFS= read -r keg; do
+    formula="$(basename "$(dirname "$keg")")"
+    echo "$formula $(basename "$keg")" >> "$LIBRARY_LIST"
+    found=false
+    while IFS= read -r -d '' license; do
+      name="$(basename "$license")"
+      ditto --noextattr --norsrc "$license" "$NOTICES/$formula-${name%.txt}.txt"
+      found=true
+    done < <(find "$keg" -maxdepth 1 -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' \
+      -o -iname 'copyright*' -o -iname 'notice*' -o -iname '*gpl*.txt' \) -print0)
+    [[ "$found" == true ]] || { echo "No license file found in $keg" >&2; exit 1; }
+  done < "$KEGS"
 fi
 
 # Sign actual Mach-O files first, then enclosing bundles from the inside out.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #ifndef SHDIGI_DECODER_CORE_H
 #define SHDIGI_DECODER_CORE_H

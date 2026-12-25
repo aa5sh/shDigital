@@ -55,11 +55,11 @@ The supplied Club Log application key is internal and is not user-configurable. 
 
 Lookups prefer dated exact callsign exceptions, reject dated invalid operations, then use the longest matching prefix. Portable operating prefixes such as `EA8/AA5SH` and `W1AW/EA8` take priority over the home call; `/P` and `/QRP` are suffixes. `/MM` and `/AM` have no assumed land DXCC. Country names appear in both receive lists, in the selected contact/Transmit area, and in the QSO form/logbook.
 
-The existing Xojo reference in this repository uses cty.csv rather than the newer Club Log API. Its bundled Contest Country Files #3617 provide offline fallback data before the first successful Club Log update. The original license is preserved in `src/app/data/country-files-copyright.txt` and included in app resources. Club Log data is downloaded to the user's cache rather than bundled in the repository.
+The bundled Contest Country Files #3617 (`src/app/data/cty.csv`) provide offline fallback data before the first successful Club Log update. The original license is preserved in `src/app/data/country-files-copyright.txt` and included in app resources. Club Log data is downloaded to the user's cache rather than bundled in the repository.
 
 ## Radio profiles and layout
 
-Each profile has a stable ID and schema version, name, radio type, connection method, host/port, saved password, and fields for future username/serial/audio transports. The current transport supports **Elecraft K4 + Network**; other profiles can be stored but cannot connect yet.
+Each profile has a stable ID and schema version, name, radio type, connection method, host/port, saved password, and fields for future username/serial/audio transports. Supported connections are the Elecraft K4 over the network, the Icom IC-705 over the network or USB, and the Yaesu FTX-1 over USB.
 
 Connection credentials save to that profile when Connect RX is pressed and are restored when the profile is selected. Radio credentials are local settings data, not embedded application defaults. Profiles can be created, edited, or deleted while disconnected; one profile is always retained. Existing single-radio host/port settings migrate to the initial K4 profile.
 

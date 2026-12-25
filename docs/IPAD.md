@@ -1,9 +1,9 @@
 # iPad development
 
 The initial iPad target uses the existing Qt Quick UI and K4/IC-705 network
-connections. FTX-1 USB CAT is excluded because Qt SerialPort is unavailable on
-iOS. This is build groundwork; an iPad build and on-device operation have not
-yet been verified.
+connections. The FTX-1 and IC-705 also work over USB on M-series iPads through a
+[DriverKit extension](../ios/usb-serial-driver/README.md) that the build embeds.
+There is no packaged iPad download; build it yourself as below.
 
 ## Build on a Mac
 

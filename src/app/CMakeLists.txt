@@ -44,6 +44,8 @@ elseif(WIN32)
 endif()
 qt_add_resources(shdigi_app country_data PREFIX "/countries" BASE data
   FILES data/cty.csv data/country-files-copyright.txt)
+qt_add_resources(shdigi_app legal PREFIX "/legal" BASE ${PROJECT_SOURCE_DIR}
+  FILES ${PROJECT_SOURCE_DIR}/NOTICE)
 qt_add_resources(shdigi_app app_icons PREFIX "/icons" BASE resources/icons
   FILES resources/icons/shDigital-256.png)
 

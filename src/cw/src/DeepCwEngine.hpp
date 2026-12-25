@@ -7,7 +7,7 @@
 // of decode_morse.py from e04/deepcw-engine (https://github.com/e04/deepcw-engine),
 // licensed AGPL-3.0. AetherSDR is GPL-3.0; GPLv3 §13 permits the combination.
 // The ported code ships in the binary; the trained weights do not (download-on-
-// demand, SHA-256 pinned). See THIRD_PARTY_LICENSES for the AGPL-3.0 entry.
+// demand, SHA-256 pinned). See NOTICE and LICENSES/AGPL-3.0.txt.
 // Modified for AetherSDR, 2026-09: per-character emissions with frame timing
 // (inferLogProbs, greedyEmissions); 2026-10: both inference paths validate the
 // output tensor before reading it.

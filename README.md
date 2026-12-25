@@ -1,12 +1,75 @@
 # shDigital
 
-shDigital is a Qt 6 desktop application for FT8/FT4/FT2 operation with Elecraft K4
-radios and Icom IC-705 network receive and shared automatic QSO sequencing. It
-includes native decoding, dual-receiver audio handling, logging, country lookup,
-and WSJT-X UDP reporting. See [IC-705 hardware testing](docs/IC705_RECEIVE_TEST.md)
-for the transmit test procedure. RF power is selected on the radio by the operator.
+shDigital is a desktop program for operating FT8, FT4, FT2, CW and RTTY on
+amateur radio. It connects directly to the radio, over the network or USB, and
+does its own decoding, so no virtual audio cables, `rigctld` or separate decoder
+program are needed. It runs on macOS and Windows, with an iPad build for people
+who compile it themselves.
 
-## FT2
+<img src="docs/images/dual-receive.jpg" width="820" alt="shDigital receiving 40 m FT4 on the K4's main receiver and FT8 on its sub receiver, with new countries and grids highlighted">
+
+*Live with an Elecraft K4: 40 m FT4 on the main receiver, FT8 on the sub.*
+
+## Download
+
+Get the latest version from
+[Releases](https://github.com/aa5sh/shDigital/releases):
+
+| System | File | Notes |
+| --- | --- | --- |
+| Mac, Apple silicon, macOS 27 or newer | `.dmg` | Signed and notarized. Drag shDigital to Applications. |
+| Windows 10/11, 64-bit | `-setup.exe` or `-portable.zip` | Not code-signed, so SmartScreen may warn: choose **More info → Run anyway**. |
+
+Each file has a `.sha256` checksum beside it. Intel Macs and older macOS versions
+need a [build from source](#build-from-source).
+
+## Radios
+
+| Radio | Network | USB |
+| --- | --- | --- |
+| Elecraft K4 | Receive and transmit, both receivers | – |
+| Icom IC-705 | Receive and transmit | Receive and transmit |
+| Yaesu FTX-1 (firmware 1.08+) | – | Receive and transmit |
+
+You need an amateur license to transmit, and you are the control operator: try
+the first transmissions into a dummy load, watch ALC and SWR, and keep **HALT TX**
+in reach. You set RF power on the radio. Setup notes:
+[IC-705](docs/IC705_RECEIVE_TEST.md), [FTX-1](docs/FTX1_USB_INTEGRATION.md).
+
+## Getting started
+
+1. Open **Station ▾ → Station settings…** and enter your callsign and grid.
+2. Open **Station ▾ → Radio profiles…**, choose your radio, and enter its address
+   and password (network) or its serial port and audio devices (USB).
+3. Press **Connect RX**, then pick a band and mode.
+4. Click a decoded station to call it, press **Call CQ**, or turn on **Auto Reply**.
+
+## Features
+
+- **FT8, FT4 and FT2 decoding** built in, modelled on WSJT-X, with a priori
+  decoding of weak replies and decoding of stations' expected next messages.
+- **Two receivers at once** on the K4, each with its own band and mode.
+- **Automatic sequencing**: Call CQ, Auto Reply that skips stations already worked
+  today, and moving to a clear TX frequency.
+- **Hound mode** for conventional FT8 DXpeditions (not SuperFox).
+- **Contests**: ARRL Field Day and RTTY Roundup exchanges in FT8/FT4.
+- **CW and RTTY** receive and transmit, with macros, serial numbers and callsign
+  highlighting. See [CW and RTTY](docs/CW_RTTY.md).
+- **Logbook** with ADIF import and export, daily backups, QRZ lookup and QRZ Logbook
+  upload. See [Logging, countries and profiles](docs/logging-countries-radio-profiles.md).
+- **Operating aids**: new DXCC and grid alerts, distance and bearing, LoTW users,
+  DX cluster spots, and dots on stations that heard you (PSK Reporter).
+- **WSJT-X UDP** for GridTracker, JTAlert and loggers such as QLog.
+
+<img src="docs/images/ft4-qso.jpg" width="480" alt="FT4 contacts in progress, with sent messages in yellow and replies to AA5SH in red">
+
+*Working stations on 40 m FT4: sent messages in yellow, replies in red.*
+
+![CW view with highlighted callsigns, contact fields and F1–F8 macros](docs/images/cw.png)
+
+*CW view with macros and callsign highlighting (simulated signals).*
+
+### FT2
 
 Either receiver's mode selector offers **FT2**, the fast mode from IU8LMC's
 Decodium (ADIF submode `FT2`). It is FT4 at twice the symbol rate: the same
@@ -17,115 +80,21 @@ asynchronous transmit is not supported. Choosing FT2 moves the dial to
 Decodium's default frequency on the current band (for example 14.084, 7.062 and
 3.578 MHz). Fox/Hound stays FT8-only.
 
-## CW receive
+### Internet use
 
-Either receiver's mode selector also offers **CW**. It replaces that receiver's
-FT8/FT4 decode list with a running CW text view; FT8/FT4 transmit is disabled
-on a receiver while it is in CW mode. Three decoders are available, as in
-AetherSDR:
+shDigital downloads Club Log country data and ARRL's LoTW user list, and checks the
+computer's clock against an internet time server. The last two can be turned off. MASTER.SCP and the neural CW models
+download when you first use CW or RTTY. QRZ, PSK Reporter and DX cluster connections
+are off until you turn them on. Passwords are kept in the
+system keychain.
 
-- **ggmorse**: classic DSP decoder. Shows and can lock the pitch and speed.
-  Left-click the waterfall to search within ±150 Hz of a tone; right-click to
-  return to the 200–1200 Hz search.
-- **DeepFist** and **DeepCW**: neural decoders, built when ONNX Runtime is
-  installed. Their models (about 13 MB and 15 MB) download on first use into
-  the application data folder and are checked against pinned SHA-256 hashes.
+## Build from source
 
-Text brightness follows decoder confidence. Choosing CW on Main also puts the
-radio in CW; use a narrow filter for best results. When the radio reports its CW pitch (K4 `CW`,
-IC-705 CI-V `14 09`, FTX-1 `KP`), decoding starts within ±150 Hz of that
-pitch and follows it when the pitch is changed on the radio.
+You need CMake 3.24+, Ninja, a C++20 compiler, Qt 6.5+ (with Qt Multimedia and
+Qt SerialPort), Opus and zlib.
 
-## CW transmit, macros and logging
-
-With Main in CW mode, the CW panel sends through the radio's own keyer: the
-K4 `KY` command, Icom CI-V `0x17` on the IC-705, or keyer memory 5 on the
-FTX-1 (written with `KM`, played with `KY`; this overwrites that memory). Put
-the radio in CW mode (**Set radio to CW** does it) with break-in on; split must
-be off because CW is sent on VFO A. Long text is paced to the radio in
-keyer-sized chunks. **Stop**, Esc and **HALT TX** stop sending.
-
-- **Contact row**: Call (double-click a callsign in the decoded text to fill
-  it in), Name, Sent/Rcvd RST, Exch, and **Nr**, the next serial number. **Log**
-  saves the QSO (sent to qLog over UDP like FT8 contacts, with STX/SRX), then
-  advances the serial and clears the contact. ↺ resets the serial to 001.
-- **Macros** F1–F8 (buttons or function keys) are editable for CW and RTTY
-  with **Edit…**. Tokens: `{MYCALL}` `{MYGRID}` `{MYNAME}` `{CALL}` `{NAME}`
-  `{RST}` `{RSTR}` `{EXCH}` `{NR}` `{CUTNR}` (cut numbers: 0→T, 9→N) and
-  `{LOG}` (log after sending). Prosigns: `<AR>` `<SK>` `<BT>` `<KN>` `<AS>`.
-  A macro that needs an empty field is not sent; the status line says which.
-- **Type-ahead**: type and press Enter; text queues behind anything sending.
-  Sent text appears in red in the CW window.
-
-## RTTY transmit
-
-With Main in RTTY mode, the same contact row, F1–F8 macros (the RTTY set),
-type-ahead, **Log**, **Stop**/Esc and **HALT TX** work as for CW. How the
-text goes out depends on the radio:
-
-- **K4**: the K4's own FSK encoder (`KY` text in DATA mode, FSK D sub-mode).
-  Choosing RTTY on Main selects it (as does **Set radio to DATA / FSK D**). Text goes in 60-character pieces
-  and ends with EOT (`|`) so the K4 returns to receive; `RX` follows as a
-  safety net once the text should be done. The baud rate (45 or 75) is set
-  to match the receiver. Leaving RTTY puts the K4 back to DATA A, and FT8/FT4
-  transmit is blocked while the K4 is in any sub-mode other than DATA A.
-- **IC-705 and FTX-1**: AFSK audio, generated here on the tones being decoded
-  (the same mark, space and polarity), through the same transmit path and
-  safety checks as FT8. The radio must be in its data mode (IC-705 USB-D,
-  FTX-1 DATA-U), not its own RTTY mode, which cannot be keyed over this
-  connection. Choosing RTTY on Main selects the data mode, unless the radio is
-  already in its own RTTY mode (kept for listening, e.g. with the twin peak
-  filter); **Set radio to …** switches it when you want to transmit. One transmission may last up to 60 s (FT8/FT4 stay limited to
-  15 s); text typed while sending goes out as the next transmission.
-
-Line breaks are sent as CR LF on AFSK and as spaces on the K4. Not yet tried
-on the air: check the first transmissions into a dummy load.
-
-## Callsigns in CW and RTTY text
-
-Finished words that read as callsigns are highlighted, dimmer when the
-decoder was less sure of their letters: bold cyan when the call is in the
-Super Check Partial database (MASTER.SCP, downloaded from supercheckpartial.com
-the first time CW or RTTY is used and refreshed weekly), underlined amber when
-it only looks like a callsign, and bold pink for your own call. Double-click a
-call to put it in the contact row.
-
-## RTTY receive
-
-The mode selector also offers **RTTY**. It decodes 45.45, 50
-and 75 baud with 170, 200, 425 or 850 Hz shift, using matched filters with
-automatic threshold correction and a squelch that keeps noise off the screen.
-Left-click a signal's centre on the waterfall to tune and snap to it;
-right-click tunes exactly where you click. **Rev** swaps mark and space (use it
-for LSB, or when text is garbled) and **AFC** follows slow drift. Settings are
-remembered per receiver.
-
-When Main's radio is in its own RTTY mode, the decoder takes the radio's tones:
-IC-705 RTTY mark and shift (CI-V `1A 05 0050`/`0051`; RTTY-R swaps), FTX-1
-MENU 05-14/05-15 (RTTY-L, or RTTY-U swapped), and the K4's FSK Mark-Tone menu
-with space 170 Hz above it (DATA REV taken as swapped). The K4 does not
-document its mark-tone values, so shDigital reads the menu value as hertz or
-as a position in the list from its menu definition; when neither works it
-keeps the current setting and says so. The K4's dual-tone RX filter (915 Hz
-mark only) works in FSK D, which is also how it transmits here. The IC-705's
-twin peak filter works only in its RTTY mode (mark 2125, shift 170), so use it
-for listening and switch to USB-D to transmit.
-
-shDigital is licensed GPL-3.0-or-later; see [NOTICE](NOTICE) for the CW
-decoder licenses, including DeepCW's AGPL-3.0 code.
-
-## Requirements
-
-- CMake 3.24 or newer
-- Ninja
-- A C++20 compiler
-- Opus development files
-- Qt 6.5 or newer for the application and GUI tests
-- zlib for the application
-
-### macOS setup
-
-Install Apple's command-line developer tools and the Homebrew dependencies:
+On a Mac, install Apple's command-line developer tools and the Homebrew
+dependencies:
 
 ```bash
 xcode-select --install
@@ -136,7 +105,7 @@ brew install cmake ninja qt opus onnxruntime
 
 Run all commands below from the repository root.
 
-## Build and test the full macOS application
+### Build and test the full macOS application
 
 Configure the project. Supplying `CMAKE_PREFIX_PATH` ensures CMake can find the
 Homebrew Qt installation:
@@ -183,7 +152,7 @@ cmake --build --preset macos-app
 ctest --preset macos-app
 ```
 
-## Fast native test build
+### Fast native test build
 
 The `dev` preset builds the decoder and non-GUI tests without the Qt
 application. It is useful for a quicker core-development cycle:
@@ -194,7 +163,7 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
-## Useful test commands
+### Useful test commands
 
 List the tests in a configured build:
 
@@ -221,7 +190,7 @@ SHDIGI_CTY_TEST_DOWNLOAD=1 ctest --test-dir build/macos-app \
   -R shdigi_station_services_tests --output-on-failure
 ```
 
-## Build options
+### Build options
 
 The primary CMake options are:
 
@@ -236,3 +205,42 @@ The primary CMake options are:
   `shdigi_cw_tests`.
 
 Build output is written beneath `build/` and is ignored by Git.
+
+### Release and iPad builds
+
+- [Signed macOS DMG](docs/MACOS_RELEASE.md)
+- [Windows installer](docs/WINDOWS_RELEASE.md) and [GitHub Actions](docs/GITHUB_RELEASES.md)
+- [iPad](docs/IPAD.md)
+
+## License and credits
+
+shDigital is Copyright © 2026 Michael Morgan, AA5SH, and licensed
+[GPL-3.0-or-later](LICENSE). It comes with no warranty.
+
+It builds on the work of others. [NOTICE](NOTICE) has the full list; chief among
+them:
+
+- **[WSJT-X](https://wsjt.sourceforge.io)** by Joe Taylor, K1JT, and the WSJT
+  Development Group (GPL-3.0-or-later). The FT8/FT4 decoder and encoder include
+  code ported from it. As its authors ask:
+
+  > The algorithms, source code, look-and-feel of WSJT-X and related programs, and
+  > protocol specifications for the modes FSK441, FST4, FST4W, FT4, FT8, JT4, JT6M,
+  > JT9, JT44, JT65, JTMS, Q65, QRA64, ISCAT, and MSK144 are Copyright (C) 2001-2026
+  > by one or more of the following authors: Joseph Taylor, K1JT; Bill Somerville,
+  > G4WJS; Steven Franke, K9AN; Nico Palermo, IV3NWV; Uwe Risse, DG2YCB; Brian
+  > Moran, N9ADG; John Nelson, G4KLA; Charles Suckling, DL3WDG; Roger Rehr, W3SZ;
+  > Greg Beam, KI7MT; Michael Black, W9MDB; Edson Pereira, PY2SDR; Philip Karn,
+  > KA9Q; and other members of the WSJT Development Group.
+
+- **[AetherSDR](https://github.com/aethersdr/AetherSDR)** (GPL-3.0-or-later): CW
+  decoder integration.
+- **[ggmorse](https://github.com/ggerganov/ggmorse)** by Georgi Gerganov (MIT),
+  **[DeepFist](https://github.com/n9bc/DeepFist)** by Brent Crier, N9BC (MIT code,
+  GPL model), and **[DeepCW](https://github.com/e04/deepcw-engine)** (AGPL-3.0):
+  CW decoding.
+- **[Country Files](https://www.country-files.com)**: offline country data.
+- **[Qt](https://www.qt.io)**, **[ONNX Runtime](https://onnxruntime.ai)** and
+  **[Opus](https://opus-codec.org)**.
+
+shDigital is independent and not affiliated with WSJT-X, Elecraft, Icom or Yaesu.

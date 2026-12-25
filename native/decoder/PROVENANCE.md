@@ -1,15 +1,17 @@
 # ShDigiDecoderCore provenance and implementation boundary
 
 ShDigiDecoderCore and its component-specific build and test files are licensed
-under the Apache License, Version 2.0. See `LICENSE` in this directory. This
-license applies to the new decoder component only; it does not relicense the
-rest of the shDigital repository or any third-party material bundled with shDigital.
+GPL-3.0-or-later, like the rest of shDigital. See `LICENSE` in this directory.
+It was labelled Apache-2.0 until December 2026. That label was withdrawn because
+the stages below marked "faithful port" are derived from WSJT-X, which is
+Copyright (C) 2001-2026 Joe Taylor, K1JT, and the WSJT Development Group and
+licensed GPL-3.0-or-later. The full WSJT-X notice is in the repository's `NOTICE`.
 
 ShDigiDecoderCore began as a source-independent receiver implementation. From
 milestone 25 onward, selected behavior is intentionally being aligned with the
-WSJT-X reference decoder. Each such change is identified below. The C source
-remains independently written; no Fortran source is embedded or compiled into
-this component.
+WSJT-X reference decoder. Each such change is identified below. Those parts were
+written in C from the WSJT-X Fortran source and are derived from it; no Fortran
+source is embedded or compiled into this component.
 
 ## Protocol facts used by milestone 1
 
